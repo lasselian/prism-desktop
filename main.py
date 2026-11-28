@@ -489,6 +489,7 @@ class PrismDesktopApp(QObject):
         # Connect signals
         self.dashboard.button_clicked.connect(self.on_button_clicked)
         self.dashboard.add_button_clicked.connect(self.on_edit_button_requested)
+        self.dashboard.quick_search_opened.connect(self._on_quick_search_opened)
         self.dashboard.edit_button_requested.connect(self.on_edit_button_requested)
         self.dashboard.duplicate_button_requested.connect(self.on_duplicate_button_requested)
         self.dashboard.clear_button_requested.connect(self.on_clear_button_requested)
@@ -1013,7 +1014,7 @@ class PrismDesktopApp(QObject):
         try:
             entities = await self.ha_client.get_entities()
             if entities:
-                self._available_entities = entities
+                self._set_available_entities(entities)
                 logger.info(f"[Main] Prefetched {len(entities)} entities from Home Assistant.")
         except Exception as e:
             logger.warning(f"[Main] Failed to prefetch entities: {e}")
@@ -1023,11 +1024,30 @@ class PrismDesktopApp(QObject):
         try:
             entities = await self.ha_client.get_entities()
             if entities:
-                self._available_entities = entities
+                self._set_available_entities(entities)
                 if self.dashboard:
                     self.dashboard.update_edit_entities(entities)
         except Exception as e:
             logger.warning(f"[Main] Failed to refresh entities for slot {slot}: {e}")
+
+    def _set_available_entities(self, entities: list):
+        self._available_entities = entities
+        if self.dashboard:
+            self.dashboard.set_quick_search_entities(entities)
+
+    def _on_quick_search_opened(self):
+        # Show the cached list at once, then swap in a fresh one.
+        self.dashboard.set_quick_search_entities(self._available_entities)
+        _create_task_safe(self._refresh_quick_search_entities())
+
+    async def _refresh_quick_search_entities(self):
+        try:
+            entities = await self.ha_client.get_entities()
+        except Exception as e:
+            logger.warning(f"[Main] Failed to refresh entities for quick search: {e}")
+            return
+        if entities:
+            self._set_available_entities(entities)
 
     def _current_page(self) -> int:
         """Return the active dashboard page index."""
