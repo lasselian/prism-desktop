@@ -42,6 +42,8 @@ from PyQt6.QtWidgets import QGraphicsOpacityEffect
 from core.localization_manager import t, current_language, supported_languages, init_localization
 
 from core.build_info import APP_VERSION, get_display_version
+from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
+from ui.utils.key_events import shortcut_from_event
 from core.worker_threads import ConnectionTestThread
 from ui.icons import Icons, get_mdi_font
 from ui.utils.wayland_blur import is_glass_ui_supported, is_gnome_glass_supported
@@ -993,6 +995,8 @@ class SettingsWidget(QWidget):
         assist_form.addRow(t("settings.assist_shortcut.label"), assist_shortcut_container)
         vbox.addWidget(assist_shortcut_frame)
 
+        vbox.addWidget(self._build_quick_search_shortcut_pill())
+
         # Button shortcuts pill
         btn_sc_frame, _ = self._make_pill_panel()
         btn_sc_vbox = btn_sc_frame.layout()
@@ -1546,6 +1550,8 @@ class SettingsWidget(QWidget):
         self.assist_shortcut_display.setText(assist_sc.get('value', ''))
         self._update_assist_shortcut_controls()
 
+        self._stop_quick_search_recording()
+
         assist_cfg = self.config.get('assist', {})
         self.assist_enabled_check.setChecked(assist_cfg.get('enabled', False))
         self.assist_show_footer_check.setChecked(assist_cfg.get('show_in_footer', True))
@@ -1821,6 +1827,94 @@ class SettingsWidget(QWidget):
         self.style().unpolish(self.assist_shortcut_display)
         self.style().polish(self.assist_shortcut_display)
         self.assist_shortcut_display.update()
+
+    # ── Quick search shortcut (in-window only, so recorded from Qt key events) ──
+
+    def _build_quick_search_shortcut_pill(self) -> QWidget:
+        frame, form = self._make_pill_panel()
+        container = QWidget()
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        self.quick_search_shortcut_display = QLineEdit()
+        self.quick_search_shortcut_display.setReadOnly(True)
+        self.quick_search_shortcut_display.setPlaceholderText(t("settings.assist_shortcut.placeholder"))
+        self.quick_search_shortcut_display.installEventFilter(self)
+
+        self.quick_search_record_btn = QPushButton()
+        self.quick_search_record_btn.setObjectName("recordBtn")
+        self.quick_search_record_btn.setCheckable(True)
+        self.quick_search_record_btn.setFixedSize(40, 32)
+        self.quick_search_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quick_search_record_btn.clicked.connect(self.toggle_quick_search_recording)
+        btn_layout = QHBoxLayout(self.quick_search_record_btn)
+        btn_layout.setContentsMargins(0, 0, 0, 0)
+        btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.quick_search_record_icon = QWidget()
+        self.quick_search_record_icon.setObjectName("recordIcon")
+        self.quick_search_record_icon.setFixedSize(12, 12)
+        self.quick_search_record_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        btn_layout.addWidget(self.quick_search_record_icon)
+
+        row.addWidget(self.quick_search_shortcut_display)
+        row.addSpacing(8)
+        row.addWidget(self.quick_search_record_btn)
+        column.addLayout(row)
+
+        hint = QLabel(t("settings.quick_search_shortcut.hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet(HINT_LABEL_STYLE)
+        column.addWidget(hint)
+
+        form.addRow(t("settings.quick_search_shortcut.label"), container)
+        return frame
+
+    def eventFilter(self, obj, event):
+        recording = (
+            obj is getattr(self, 'quick_search_shortcut_display', None) and self.quick_search_record_btn.isChecked()
+        )
+        if recording and event.type() == QEvent.Type.ShortcutOverride:
+            event.accept()
+            return True
+        if recording and event.type() == QEvent.Type.KeyPress:
+            return self._record_quick_search_key(event)
+        return super().eventFilter(obj, event)
+
+    def _quick_search_shortcut_value(self) -> str:
+        sc = self.config.get('quick_search_shortcut')
+        return DEFAULT_QUICK_SEARCH_SHORTCUT if sc is None else sc.get('value', '')
+
+    def toggle_quick_search_recording(self, checked):
+        if checked:
+            self.quick_search_record_icon.setStyleSheet("background-color: white; border-radius: 2px;")
+            self.quick_search_shortcut_display.setText(t(SHORTCUT_RECORDING_KEY))
+            self.quick_search_shortcut_display.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self._stop_quick_search_recording()
+
+    def _stop_quick_search_recording(self):
+        self.quick_search_record_btn.setChecked(False)
+        self.quick_search_record_icon.setStyleSheet(RECORD_ICON_IDLE_STYLE)
+        self.quick_search_shortcut_display.setText(self._quick_search_shortcut_value())
+
+    def _record_quick_search_key(self, event) -> bool:
+        """Handle a key press while recording; True when it was consumed."""
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self._stop_quick_search_recording()
+            return True
+        if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and not event.modifiers():
+            self.config['quick_search_shortcut'] = {'type': 'keyboard', 'value': ''}
+            self._stop_quick_search_recording()
+            return True
+        shortcut = shortcut_from_event(event)
+        if shortcut:
+            self.config['quick_search_shortcut'] = {'type': 'keyboard', 'value': shortcut}
+            self._stop_quick_search_recording()
+        return True
 
     def _should_delegate_shortcuts_to_kde(self) -> bool:
         return sys.platform == 'linux' and is_kde_wayland_session()
