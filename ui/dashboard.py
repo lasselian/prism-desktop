@@ -67,6 +67,8 @@ from ui.constants import (
 from ui.widgets.notification_pill import Notice
 from ui.managers.notice_center import NoticeCenter
 from ui.widgets.assist_overlay import AssistOverlay
+from ui.widgets.quick_search import QuickSearchBar
+from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
 from ui.managers.overlay_manager import OverlayManager
 from ui.managers.grid_manager import GridManager
 from ui.grid_layout_engine import plan_move
@@ -118,6 +120,7 @@ class Dashboard(QWidget):
     media_command_requested = pyqtSignal(int, str)  # slot, command
     weather_forecast_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
     camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title
+    quick_search_opened = pyqtSignal()  # main refreshes the entity list
     settings_saved = pyqtSignal(dict)
 
     def __init__(
@@ -173,6 +176,11 @@ class Dashboard(QWidget):
 
         self.assist_overlay = AssistOverlay(self)
         self.assist_overlay.content_changed.connect(self._on_assist_content_changed)
+
+        self.quick_search = QuickSearchBar(self)
+        self.quick_search.entity_triggered.connect(self.button_clicked.emit)
+        self.quick_search.camera_requested.connect(self.camera_pip_requested)
+        self.quick_search.closed.connect(self.setFocus)
 
         # Load theme settings
         app_config = self.config.get('appearance', {})
@@ -970,6 +978,7 @@ class Dashboard(QWidget):
 
         self.stack_widget = QStackedWidget()
         self.content_layout.addWidget(self.stack_widget)
+        self.stack_widget.currentChanged.connect(self._close_quick_search)
 
         # 1. Main Grid
         self.grid_widget = QWidget()
@@ -1473,7 +1482,55 @@ class Dashboard(QWidget):
                     event.accept()
                     return
 
+        # 2. Quick search (a tile bound to the same keys wins)
+        if self._quick_search_available() and event_matches_shortcut(event, self.quick_search_shortcut()):
+            self.open_quick_search()
+            event.accept()
+            return
+
         super().keyPressEvent(event)
+
+    # ── Quick search ──
+
+    def quick_search_shortcut(self) -> str:
+        sc = self.config.get('quick_search_shortcut')
+        if sc is None:
+            return DEFAULT_QUICK_SEARCH_SHORTCUT
+        return sc.get('value', '')
+
+    def _quick_search_available(self) -> bool:
+        """Only over the grid: not in settings, the tile editor or Assist."""
+        return (
+            not self._assist_active
+            and not self.quick_search.isVisible()
+            and self.stack_widget.currentWidget() is self.grid_scroll
+        )
+
+    def _close_quick_search(self, *_args):
+        if hasattr(self, 'quick_search'):
+            self.quick_search.close_bar()
+
+    def set_quick_search_entities(self, entities: list):
+        self.quick_search.set_entities(entities)
+
+    def open_quick_search(self):
+        if self.overlay_manager:
+            self.overlay_manager.close_all_overlays()
+        colors = self.theme_manager.get_colors() if self.theme_manager else {}
+        self.quick_search.apply_theme(
+            QColor(colors.get('base', '#2d2d2d')),
+            QColor(colors.get('accent', '#4285F4')),
+        )
+        self.quick_search.set_shortcut(self.quick_search_shortcut())
+        self.quick_search.set_live_states(self._entity_states)
+        self._position_quick_search()
+        self.quick_search.open()
+        self.quick_search_opened.emit()
+
+    def _position_quick_search(self):
+        top_left = self.stack_widget.mapTo(self, QPoint(0, 0))
+        area = QRect(top_left, self.stack_widget.size())
+        self.quick_search.setGeometry(area.adjusted(4, 4, -4, -4))
 
     def matches_pynput_shortcut(self, event, shortcut_str: str) -> bool:
         """Check if QKeyEvent matches pynput shortcut string."""
@@ -1997,12 +2054,15 @@ class Dashboard(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self.quick_search.close_bar()
         self.notice_center.dashboard_hidden()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._sync_wayland_blur()
         self.notice_center.reposition_soon()
+        if self.quick_search.isVisible():
+            self._position_quick_search()
         if self._assist_active:
             return
         if hasattr(self, 'assist_overlay') and self.assist_overlay.isVisible():
