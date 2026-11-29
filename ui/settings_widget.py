@@ -866,6 +866,14 @@ class SettingsWidget(QWidget):
         self._glass_restart_note.setWordWrap(True)
         self._glass_restart_note.hide()
         toggle_form.addRow("", self._glass_restart_note)
+
+        # Glass UI on GNOME runs Prism on native Wayland, where Mutter ignores
+        # always-on-top (WindowStaysOnTopHint) and offers no other way to ask.
+        self._glass_on_top_note = QLabel(t("settings.appearance.glass_gnome_on_top_note"))
+        self._glass_on_top_note.setStyleSheet(HINT_LABEL_STYLE)
+        self._glass_on_top_note.setWordWrap(True)
+        self._glass_on_top_note.hide()
+        toggle_form.addRow("", self._glass_on_top_note)
         self.glass_ui_check.toggled.connect(self._update_glass_restart_note)
 
         self.pin_check = ToggleSwitch(t("settings.appearance.pin_toggle"))
@@ -1724,12 +1732,18 @@ class SettingsWidget(QWidget):
         self._language_restart_note.show()
 
     def _update_glass_restart_note(self, *_):
-        """Show the hint while the toggle and the running Qt platform disagree (GNOME only)."""
+        """GNOME only: the restart hint while the toggle and the running Qt platform
+        disagree, and the always-on-top limitation while Glass UI is on."""
         needed = is_gnome_glass_supported() and self.glass_ui_check.isChecked() != (
             QGuiApplication.platformName().startswith('wayland')
         )
-        if needed == self._glass_restart_note.isHidden():
-            self._glass_restart_note.setVisible(needed)
+        on_top_lost = is_gnome_glass_supported() and self.glass_ui_check.isChecked()
+        changed = False
+        for label, show in ((self._glass_restart_note, needed), (self._glass_on_top_note, on_top_lost)):
+            if show == label.isHidden():
+                label.setVisible(show)
+                changed = True
+        if changed:
             QTimer.singleShot(0, self.content_height_changed.emit)
 
     def on_border_effect_changed(self, text):
