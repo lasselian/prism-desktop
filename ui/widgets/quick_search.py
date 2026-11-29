@@ -137,7 +137,7 @@ class QuickSearchBar(QWidget):
         self.input = QLineEdit(self)
         self.input.setPlaceholderText(t('quick_search.placeholder'))
         self.input.setClearButtonEnabled(False)
-        self.input.textChanged.connect(self._refresh_results)
+        self.input.textChanged.connect(lambda _text: self._refresh_results())
         self.input.installEventFilter(self)
         layout.addWidget(self.input)
 
@@ -156,7 +156,8 @@ class QuickSearchBar(QWidget):
     def set_entities(self, entities: list[dict]):
         self._entities = list(entities or [])
         if self.isVisible():
-            self._refresh_results()
+            # A background refresh must not move the selection under the user's Enter key.
+            self._refresh_results(keep_selection=True)
 
     def set_live_states(self, states: dict):
         """Newer per-entity states (the dashboard's own) take precedence over the snapshot."""
@@ -205,8 +206,16 @@ class QuickSearchBar(QWidget):
 
     # ── Results ──
 
-    def _refresh_results(self, *_args):
+    def _refresh_results(self, keep_selection: bool = False):
+        """Rebuild the result list; keep_selection keeps the selected entity and scroll position."""
+        selected_id = ''
+        scroll = self.results.verticalScrollBar().value()
+        if keep_selection:
+            current = self.results.currentItem()
+            entity = current.data(_ENTITY_ROLE) if current else None
+            selected_id = entity.get('entity_id', '') if entity else ''
         self.results.clear()
+        selected_row = None
         for entity in search_entities(self._entities, self.input.text()):
             entity_id = entity.get('entity_id', '')
             item = QListWidgetItem(entity_label(entity))
@@ -216,9 +225,14 @@ class QuickSearchBar(QWidget):
             icon_source = {**entity, 'state': current.get('state')}
             item.setData(_ICON_ROLE, (get_icon(entity_icon_name(icon_source)), is_active(current)))
             item.setToolTip(entity_id)
+            if selected_id and entity_id == selected_id:
+                selected_row = self.results.count()
             self.results.addItem(item)
         if self.results.count():
-            self.results.setCurrentRow(0)
+            self.results.setCurrentRow(selected_row or 0)
+            if selected_row is not None:
+                self.results.verticalScrollBar().setValue(scroll)
+                self.results.scrollToItem(self.results.currentItem(), QListWidget.ScrollHint.EnsureVisible)
         else:
             empty = QListWidgetItem(t('quick_search.no_results'))
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
