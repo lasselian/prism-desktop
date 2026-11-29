@@ -67,6 +67,8 @@ from ui.constants import (
 from ui.widgets.notification_pill import Notice
 from ui.managers.notice_center import NoticeCenter
 from ui.widgets.assist_overlay import AssistOverlay
+from ui.widgets.quick_search import QuickSearchBar
+from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
 from ui.managers.overlay_manager import OverlayManager
 from ui.managers.grid_manager import GridManager
 from ui.grid_layout_engine import plan_move
@@ -80,7 +82,8 @@ from ui.visuals.dashboard_effects import (
     capture_glass_background,
 )
 from ui.utils.key_events import event_matches_shortcut
-from ui.utils.wayland_blur import attach_wayland_blur, is_native_wayland_blur_active
+from ui.utils.kwin_blur import attach_kwin_blur
+from ui.utils.wayland_blur import attach_wayland_blur, is_compositor_blur_active, is_native_wayland_blur_active
 from ui.utils.wayland_stage import WaylandStageWindow
 
 FOOTER_BUTTON_STYLE = 'background: rgba(255,255,255,0.1); border: none; border-radius: 4px; color: #888;'
@@ -116,7 +119,9 @@ class Dashboard(QWidget):
     volume_scroll_requested = pyqtSignal(str, float)  # entity_id, new_volume (for scroll wheel)
     media_command_requested = pyqtSignal(int, str)  # slot, command
     weather_forecast_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
-    camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title
+    camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (from a tile)
+    detached_camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (no tile owns it)
+    quick_search_opened = pyqtSignal()  # main refreshes the entity list
     settings_saved = pyqtSignal(dict)
 
     def __init__(
@@ -173,13 +178,19 @@ class Dashboard(QWidget):
         self.assist_overlay = AssistOverlay(self)
         self.assist_overlay.content_changed.connect(self._on_assist_content_changed)
 
+        self.quick_search = QuickSearchBar(self)
+        self.quick_search.entity_triggered.connect(self.button_clicked.emit)
+        self.quick_search.camera_requested.connect(self.detached_camera_pip_requested)
+        self.quick_search.closed.connect(self.setFocus)
+
         # Load theme settings
         app_config = self.config.get('appearance', {})
         self._border_effect = app_config.get('border_effect', 'Rainbow')
         self._show_dimming = app_config.get('show_dimming', False)
         self._refresh_indicators_enabled = app_config.get('refresh_indicators', False)
         self._glass_ui = bool(app_config.get('glass_ui', False)) and self._glass_ui_usable()
-        self._wayland_blur = None  # compositor blur handle, attached in setup_ui()
+        self._wayland_blur = None  # compositor blur handle (Wayland or KWin), attached in setup_ui()
+        self.ha_url_provider = None  # set by the app: returns the HA URL in use (primary or fallback)
         self._button_style = app_config.get('button_style', 'Gradient').capitalize()
         self._temperature_unit = app_config.get('temperature_unit', 'celsius')
 
@@ -954,7 +965,9 @@ class Dashboard(QWidget):
         root_layout.addWidget(self.container)
 
         blur_window = self if self._wayland_stage is None else self._wayland_stage
-        self._wayland_blur = attach_wayland_blur(blur_window, self._wayland_blur_region, enabled=self._glass_ui)
+        self._wayland_blur = attach_wayland_blur(
+            blur_window, self._wayland_blur_region, enabled=self._glass_ui
+        ) or attach_kwin_blur(self, self._wayland_blur_region, enabled=self._glass_ui)
 
         # Container Layout (Stack + Footer)
         self.content_layout = QVBoxLayout(self.container)
@@ -966,6 +979,7 @@ class Dashboard(QWidget):
 
         self.stack_widget = QStackedWidget()
         self.content_layout.addWidget(self.stack_widget)
+        self.stack_widget.currentChanged.connect(self._close_quick_search)
 
         # 1. Main Grid
         self.grid_widget = QWidget()
@@ -1099,8 +1113,10 @@ class Dashboard(QWidget):
 
     def open_ha(self):
         """Open Home Assistant in default browser."""
-        ha_cfg = self.config.get('home_assistant', {})
-        url = ha_cfg.get('url', '').strip()
+        if self.ha_url_provider:
+            url = self.ha_url_provider().strip()
+        else:
+            url = self.config.get('home_assistant', {}).get('url', '').strip()
         if not url:
             return
         try:
@@ -1467,7 +1483,55 @@ class Dashboard(QWidget):
                     event.accept()
                     return
 
+        # 2. Quick search (a tile bound to the same keys wins)
+        if self._quick_search_available() and event_matches_shortcut(event, self.quick_search_shortcut()):
+            self.open_quick_search()
+            event.accept()
+            return
+
         super().keyPressEvent(event)
+
+    # ── Quick search ──
+
+    def quick_search_shortcut(self) -> str:
+        sc = self.config.get('quick_search_shortcut')
+        if sc is None:
+            return DEFAULT_QUICK_SEARCH_SHORTCUT
+        return sc.get('value', '')
+
+    def _quick_search_available(self) -> bool:
+        """Only over the grid: not in settings, the tile editor or Assist."""
+        return (
+            not self._assist_active
+            and not self.quick_search.isVisible()
+            and self.stack_widget.currentWidget() is self.grid_scroll
+        )
+
+    def _close_quick_search(self, *_args):
+        if hasattr(self, 'quick_search'):
+            self.quick_search.close_bar()
+
+    def set_quick_search_entities(self, entities: list):
+        self.quick_search.set_entities(entities)
+
+    def open_quick_search(self):
+        if self.overlay_manager:
+            self.overlay_manager.close_all_overlays()
+        colors = self.theme_manager.get_colors() if self.theme_manager else {}
+        self.quick_search.apply_theme(
+            QColor(colors.get('base', '#2d2d2d')),
+            QColor(colors.get('accent', '#4285F4')),
+        )
+        self.quick_search.set_shortcut(self.quick_search_shortcut())
+        self.quick_search.set_live_states(self._entity_states)
+        self._position_quick_search()
+        self.quick_search.open()
+        self.quick_search_opened.emit()
+
+    def _position_quick_search(self):
+        top_left = self.stack_widget.mapTo(self, QPoint(0, 0))
+        area = QRect(top_left, self.stack_widget.size())
+        self.quick_search.setGeometry(area.adjusted(4, 4, -4, -4))
 
     def matches_pynput_shortcut(self, event, shortcut_str: str) -> bool:
         """Check if QKeyEvent matches pynput shortcut string."""
@@ -1819,14 +1883,14 @@ class Dashboard(QWidget):
     # ── Glass UI ────────────────────────────────────────────────────────────
 
     def _glass_ui_usable(self) -> bool:
-        """On Linux Glass UI needs the compositor's blur, so also a native Wayland window."""
+        """On Linux Glass UI needs the compositor's blur (GNOME on native Wayland, or KWin)."""
         if not sys.platform.startswith('linux'):
             return True
-        return is_native_wayland_blur_active()
+        return is_compositor_blur_active()
 
     def _uses_glass_capture(self) -> bool:
         """True if Glass UI is on and Prism has to blur a screen capture itself."""
-        return self._glass_ui and not is_native_wayland_blur_active()
+        return self._glass_ui and not is_compositor_blur_active()
 
     def set_glass_ui(self, requested: bool):
         """Apply the Glass UI setting, as far as this session can show it."""
@@ -1991,12 +2055,15 @@ class Dashboard(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self.quick_search.close_bar()
         self.notice_center.dashboard_hidden()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._sync_wayland_blur()
         self.notice_center.reposition_soon()
+        if self.quick_search.isVisible():
+            self._position_quick_search()
         if self._assist_active:
             return
         if hasattr(self, 'assist_overlay') and self.assist_overlay.isVisible():

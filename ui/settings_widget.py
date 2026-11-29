@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Optional
 from PyQt6.QtWidgets import (
     QWidget,
@@ -42,6 +43,8 @@ from PyQt6.QtWidgets import QGraphicsOpacityEffect
 from core.localization_manager import t, current_language, supported_languages, init_localization
 
 from core.build_info import APP_VERSION, get_display_version
+from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
+from ui.utils.key_events import shortcut_from_event
 from core.worker_threads import ConnectionTestThread
 from ui.icons import Icons, get_mdi_font
 from ui.utils.wayland_blur import is_glass_ui_supported, is_gnome_glass_supported
@@ -225,6 +228,7 @@ class SettingsWidget(QWidget):
     request_delete_shortcut = pyqtSignal(dict)
     shortcut_deleted = pyqtSignal()
     create_power_switch_requested = pyqtSignal(str)
+    _mac_detected = pyqtSignal(int, str)  # load_config generation, detected MAC ('' if none)
 
     def __init__(
         self,
@@ -248,6 +252,8 @@ class SettingsWidget(QWidget):
         self._update_thread = None
         self._auto_update_thread = None
         self._geoclue_thread = None
+        self._mac_detect_generation = 0
+        self._mac_detected.connect(self._on_mac_detected)
         self._panels: list = []
         self._active_panel_idx = 0
         self._pill_buttons: list = []
@@ -265,6 +271,7 @@ class SettingsWidget(QWidget):
         self.setup_ui()
         self.load_config()
         self.url_input.textChanged.connect(self._on_credential_changed)
+        self.fallback_url_input.textChanged.connect(self._on_credential_changed)
         self.token_input.textChanged.connect(self._on_credential_changed)
         if self.url_input.text().strip() and self.token_input.text().strip():
             QTimer.singleShot(600, self._trigger_auto_test)
@@ -686,6 +693,11 @@ class SettingsWidget(QWidget):
         self.url_input.setPlaceholderText(t("settings.ha.url_placeholder"))
         cred_form.addRow(t("settings.ha.url_label"), self.url_input)
 
+        self.fallback_url_input = QLineEdit()
+        self.fallback_url_input.setPlaceholderText(t("settings.ha.fallback_url_placeholder"))
+        self.fallback_url_input.setToolTip(t("settings.ha.fallback_url_tooltip"))
+        cred_form.addRow(t("settings.ha.fallback_url_label"), self.fallback_url_input)
+
         self.token_input = QLineEdit()
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.token_input.setPlaceholderText(t("settings.ha.token_placeholder"))
@@ -854,6 +866,14 @@ class SettingsWidget(QWidget):
         self._glass_restart_note.setWordWrap(True)
         self._glass_restart_note.hide()
         toggle_form.addRow("", self._glass_restart_note)
+
+        # Glass UI on GNOME runs Prism on native Wayland, where Mutter ignores
+        # always-on-top (WindowStaysOnTopHint) and offers no other way to ask.
+        self._glass_on_top_note = QLabel(t("settings.appearance.glass_gnome_on_top_note"))
+        self._glass_on_top_note.setStyleSheet(HINT_LABEL_STYLE)
+        self._glass_on_top_note.setWordWrap(True)
+        self._glass_on_top_note.hide()
+        toggle_form.addRow("", self._glass_on_top_note)
         self.glass_ui_check.toggled.connect(self._update_glass_restart_note)
 
         self.pin_check = ToggleSwitch(t("settings.appearance.pin_toggle"))
@@ -986,6 +1006,8 @@ class SettingsWidget(QWidget):
 
         assist_form.addRow(t("settings.assist_shortcut.label"), assist_shortcut_container)
         vbox.addWidget(assist_shortcut_frame)
+
+        vbox.addWidget(self._build_quick_search_shortcut_pill())
 
         # Button shortcuts pill
         btn_sc_frame, _ = self._make_pill_panel()
@@ -1201,6 +1223,7 @@ class SettingsWidget(QWidget):
             return
 
         self.power_shutdown_check.setChecked(True)
+        self.send_logged_in_check.setChecked(True)  # the switch's state reads that sensor
         if result.mac:
             self.power_mac_input.setText(result.mac)
         self._refresh_power_switch_btn_text()
@@ -1475,6 +1498,7 @@ class SettingsWidget(QWidget):
         """Load current config values."""
         ha = self.config.get('home_assistant', {})
         self.url_input.setText(ha.get('url', ''))
+        self.fallback_url_input.setText(ha.get('fallback_url', ''))
         self.token_input.setText(ha.get('token', ''))
 
         app = self.config.get('appearance', {})
@@ -1539,6 +1563,8 @@ class SettingsWidget(QWidget):
         self.assist_shortcut_display.setText(assist_sc.get('value', ''))
         self._update_assist_shortcut_controls()
 
+        self._stop_quick_search_recording()
+
         assist_cfg = self.config.get('assist', {})
         self.assist_enabled_check.setChecked(assist_cfg.get('enabled', False))
         self.assist_show_footer_check.setChecked(assist_cfg.get('show_in_footer', True))
@@ -1558,8 +1584,30 @@ class SettingsWidget(QWidget):
         )
         self.power_lock_check.setChecked(bool(power_cfg.get('allow_lock', False)))
         saved_mac = power_cfg.get('wol_mac', '')
-        self.power_mac_input.setText(saved_mac or (detect_mac_address(ha.get('url', '')) or ''))
+        self.power_mac_input.setText(saved_mac)
+        if not saved_mac:
+            self._detect_mac_in_background(ha.get('url', ''))
         self._refresh_power_switch_btn_text()
+
+    def _detect_mac_in_background(self, ha_url: str):
+        """Suggest this PC's MAC without blocking the UI: finding the route to
+        Home Assistant resolves its hostname, which can take seconds (mDNS away from home)."""
+        self._mac_detect_generation += 1
+        generation = self._mac_detect_generation
+
+        def detect():
+            mac = detect_mac_address(ha_url) or ''
+            try:
+                self._mac_detected.emit(generation, mac)
+            except RuntimeError:  # the widget was deleted meanwhile
+                pass
+
+        threading.Thread(target=detect, name="prism-mac-detect", daemon=True).start()
+
+    def _on_mac_detected(self, generation: int, mac: str):
+        # Only for the latest load, and never over a MAC the user has typed meanwhile.
+        if mac and generation == self._mac_detect_generation and not self.power_mac_input.text().strip():
+            self.power_mac_input.setText(mac)
 
     def save_settings(self):
         """Save and emit config."""
@@ -1569,6 +1617,11 @@ class SettingsWidget(QWidget):
             self.config['home_assistant'] = {}
         self.config['home_assistant']['url'] = self.url_input.text().strip()
         self.config['home_assistant']['token'] = self.token_input.text().strip()
+        fallback_url = self.fallback_url_input.text().strip()
+        if fallback_url:
+            self.config['home_assistant']['fallback_url'] = fallback_url
+        else:
+            self.config['home_assistant'].pop('fallback_url', None)
 
         theme_map = {0: 'system', 1: 'light', 2: 'dark'}
         if self.theme_manager:
@@ -1679,12 +1732,18 @@ class SettingsWidget(QWidget):
         self._language_restart_note.show()
 
     def _update_glass_restart_note(self, *_):
-        """Show the hint while the toggle and the running Qt platform disagree (GNOME only)."""
+        """GNOME only: the restart hint while the toggle and the running Qt platform
+        disagree, and the always-on-top limitation while Glass UI is on."""
         needed = is_gnome_glass_supported() and self.glass_ui_check.isChecked() != (
             QGuiApplication.platformName().startswith('wayland')
         )
-        if needed == self._glass_restart_note.isHidden():
-            self._glass_restart_note.setVisible(needed)
+        on_top_lost = is_gnome_glass_supported() and self.glass_ui_check.isChecked()
+        changed = False
+        for label, show in ((self._glass_restart_note, needed), (self._glass_on_top_note, on_top_lost)):
+            if show == label.isHidden():
+                label.setVisible(show)
+                changed = True
+        if changed:
             QTimer.singleShot(0, self.content_height_changed.emit)
 
     def on_border_effect_changed(self, text):
@@ -1810,6 +1869,94 @@ class SettingsWidget(QWidget):
         self.style().polish(self.assist_shortcut_display)
         self.assist_shortcut_display.update()
 
+    # ── Quick search shortcut (in-window only, so recorded from Qt key events) ──
+
+    def _build_quick_search_shortcut_pill(self) -> QWidget:
+        frame, form = self._make_pill_panel()
+        container = QWidget()
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        self.quick_search_shortcut_display = QLineEdit()
+        self.quick_search_shortcut_display.setReadOnly(True)
+        self.quick_search_shortcut_display.setPlaceholderText(t("settings.assist_shortcut.placeholder"))
+        self.quick_search_shortcut_display.installEventFilter(self)
+
+        self.quick_search_record_btn = QPushButton()
+        self.quick_search_record_btn.setObjectName("recordBtn")
+        self.quick_search_record_btn.setCheckable(True)
+        self.quick_search_record_btn.setFixedSize(40, 32)
+        self.quick_search_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quick_search_record_btn.clicked.connect(self.toggle_quick_search_recording)
+        btn_layout = QHBoxLayout(self.quick_search_record_btn)
+        btn_layout.setContentsMargins(0, 0, 0, 0)
+        btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.quick_search_record_icon = QWidget()
+        self.quick_search_record_icon.setObjectName("recordIcon")
+        self.quick_search_record_icon.setFixedSize(12, 12)
+        self.quick_search_record_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        btn_layout.addWidget(self.quick_search_record_icon)
+
+        row.addWidget(self.quick_search_shortcut_display)
+        row.addSpacing(8)
+        row.addWidget(self.quick_search_record_btn)
+        column.addLayout(row)
+
+        hint = QLabel(t("settings.quick_search_shortcut.hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet(HINT_LABEL_STYLE)
+        column.addWidget(hint)
+
+        form.addRow(t("settings.quick_search_shortcut.label"), container)
+        return frame
+
+    def eventFilter(self, obj, event):
+        recording = (
+            obj is getattr(self, 'quick_search_shortcut_display', None) and self.quick_search_record_btn.isChecked()
+        )
+        if recording and event.type() == QEvent.Type.ShortcutOverride:
+            event.accept()
+            return True
+        if recording and event.type() == QEvent.Type.KeyPress:
+            return self._record_quick_search_key(event)
+        return super().eventFilter(obj, event)
+
+    def _quick_search_shortcut_value(self) -> str:
+        sc = self.config.get('quick_search_shortcut')
+        return DEFAULT_QUICK_SEARCH_SHORTCUT if sc is None else sc.get('value', '')
+
+    def toggle_quick_search_recording(self, checked):
+        if checked:
+            self.quick_search_record_icon.setStyleSheet("background-color: white; border-radius: 2px;")
+            self.quick_search_shortcut_display.setText(t(SHORTCUT_RECORDING_KEY))
+            self.quick_search_shortcut_display.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self._stop_quick_search_recording()
+
+    def _stop_quick_search_recording(self):
+        self.quick_search_record_btn.setChecked(False)
+        self.quick_search_record_icon.setStyleSheet(RECORD_ICON_IDLE_STYLE)
+        self.quick_search_shortcut_display.setText(self._quick_search_shortcut_value())
+
+    def _record_quick_search_key(self, event) -> bool:
+        """Handle a key press while recording; True when it was consumed."""
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self._stop_quick_search_recording()
+            return True
+        if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and not event.modifiers():
+            self.config['quick_search_shortcut'] = {'type': 'keyboard', 'value': ''}
+            self._stop_quick_search_recording()
+            return True
+        shortcut = shortcut_from_event(event)
+        if shortcut:
+            self.config['quick_search_shortcut'] = {'type': 'keyboard', 'value': shortcut}
+            self._stop_quick_search_recording()
+        return True
+
     def _should_delegate_shortcuts_to_kde(self) -> bool:
         return sys.platform == 'linux' and is_kde_wayland_session()
 
@@ -1892,7 +2039,7 @@ class SettingsWidget(QWidget):
         if self._test_thread and self._test_thread.isRunning():
             return
         self._set_conn_status("checking")
-        self._test_thread = ConnectionTestThread(url, token)
+        self._test_thread = ConnectionTestThread(url, token, self.fallback_url_input.text().strip())
         self._test_thread.finished.connect(self.on_test_complete)
         self._test_thread.start()
 
@@ -1902,7 +2049,7 @@ class SettingsWidget(QWidget):
             return
         color = {"checking": "#8e8e93", "ok": "#34A853", "error": "#e53935"}.get(state, "#8e8e93")
         if state == "ok":
-            text = "●  Connected"
+            text = f"●  {detail or 'Connected'}"
         elif state == "error":
             text = f"●  {detail}" if detail else "●  Connection failed"
         else:

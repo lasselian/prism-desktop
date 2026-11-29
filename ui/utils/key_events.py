@@ -65,3 +65,38 @@ def _named_key_matches(event, token: str) -> bool:
     if name.isdigit() and event.nativeVirtualKey() == int(name):
         return True
     return _SPECIAL_KEYS.get(name) == event.key()
+
+
+_MODIFIER_KEYS = frozenset(
+    {
+        Qt.Key.Key_Control,
+        Qt.Key.Key_Shift,
+        Qt.Key.Key_Alt,
+        Qt.Key.Key_Meta,
+        Qt.Key.Key_AltGr,
+        Qt.Key.Key_Super_L,
+        Qt.Key.Key_Super_R,
+    }
+)
+_KEY_NAMES = {qt_key: name for name, qt_key in _SPECIAL_KEYS.items()}
+_KEY_NAMES[Qt.Key.Key_Enter] = 'enter'
+
+
+def shortcut_from_event(event) -> str | None:
+    """The hotkey string for a QKeyEvent, or None while only modifiers are held.
+
+    The inverse of event_matches_shortcut, for recording shortcuts that only
+    apply inside Prism's own window.
+    """
+    key = event.key()
+    if key in _MODIFIER_KEYS:
+        return None
+    if key in _KEY_NAMES:
+        token = f'<{_KEY_NAMES[key]}>'
+    elif 32 < key <= 126:
+        token = chr(key).lower()
+    else:
+        return None
+    modifiers = event.modifiers()
+    mods = [f'<{mod}>' for mod, flag in _MODIFIER_FLAGS if modifiers & flag]
+    return '+'.join([*mods, token])

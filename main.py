@@ -83,8 +83,20 @@ def button_entity_ids(config: dict) -> list[str]:
     return [config[key] for key in keys if config.get(key)]
 
 
+def _friendly_name(state: Optional[dict]) -> str:
+    """The stripped friendly_name of a HA state dict, or ''."""
+    attributes = (state or {}).get('attributes')
+    name = attributes.get('friendly_name') if isinstance(attributes, dict) else None
+    return name.strip() if isinstance(name, str) else ''
+
+
 # Domains whose entities sit at 'unknown' until they are first activated.
 STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
+
+# After a remote sleep/hibernate: how long to wait for the PC to suspend before
+# treating the command as inhibited, and the stall that counts as a resume.
+_RESUME_WATCH = 120  # seconds
+_RESUME_GAP = 10  # seconds
 
 if __name__ == '__main__' and TOGGLE_ARG in sys.argv[1:]:
     if send_local_command("toggle"):
@@ -121,7 +133,12 @@ from ui.tray_manager import TrayManager
 from services.notifications import NotificationManager
 from services.input_manager import InputManager, ButtonShortcutManager
 from services.assist_controller import AssistController
-from services.camera_pip import CameraPipManager
+from services.camera_pip import (
+    CAMERA_PIP_COMMANDS,
+    CameraPipCommand,
+    CameraPipManager,
+    parse_camera_pip_command,
+)
 from services.local_ipc import LocalCommandServer
 from services.mobile_app import (
     register_mobile_app,
@@ -427,11 +444,13 @@ class PrismDesktopApp(QObject):
 
         Call it once the final tile list is in self.config. A PiP is meant to
         outlive the dashboard, so only the tiles decide, not whether it is open.
+        PiPs opened by Home Assistant or quick search are left alone: they
+        aren't tied to a tile.
         The window position stays in the config for when the tile comes back.
         """
         wanted = {pip_camera_entity(cfg) for cfg in self.config.get('buttons', [])}
         for entity_id in self.camera_pip.open_entities():
-            if entity_id not in wanted:
+            if entity_id not in wanted and not self.camera_pip.is_remote(entity_id):
                 self.camera_pip.close(entity_id)
 
     def _on_button_shortcut_triggered(self, config: dict):
@@ -446,7 +465,15 @@ class PrismDesktopApp(QObject):
     def init_ha_client(self):
         """Initialize Home Assistant client."""
         ha_config = self.config.get('home_assistant', {})
-        self.ha_client.configure(url=ha_config.get('url', ''), token=ha_config.get('token', ''))
+        self.ha_client.configure(
+            url=ha_config.get('url', ''),
+            token=ha_config.get('token', ''),
+            fallback_url=ha_config.get('fallback_url', ''),
+        )
+
+    def _ha_url(self) -> str:
+        """The Home Assistant URL in use right now: the primary one or the fallback."""
+        return self.ha_client.url or self.config.get('home_assistant', {}).get('url', '')
 
     def init_ui(self):
         """Initialize UI components."""
@@ -461,12 +488,14 @@ class PrismDesktopApp(QObject):
             cols=cols,
         )
         self.dashboard.set_buttons(self.config.get('buttons', []), self.config.get('appearance', {}))
+        self.dashboard.ha_url_provider = self._ha_url
         # Messages that can't wait for the dashboard to open go out as OS notifications.
         self.dashboard.notice_center.system_notify = self.notification_manager.show_app_notification
 
         # Connect signals
         self.dashboard.button_clicked.connect(self.on_button_clicked)
         self.dashboard.add_button_clicked.connect(self.on_edit_button_requested)
+        self.dashboard.quick_search_opened.connect(self._on_quick_search_opened)
         self.dashboard.edit_button_requested.connect(self.on_edit_button_requested)
         self.dashboard.duplicate_button_requested.connect(self.on_duplicate_button_requested)
         self.dashboard.clear_button_requested.connect(self.on_clear_button_requested)
@@ -482,6 +511,10 @@ class PrismDesktopApp(QObject):
         self.dashboard.weather_forecast_requested.connect(self.on_weather_forecast_requested)
         self.dashboard.move_to_page_requested.connect(self.on_move_to_page_requested)
         self.dashboard.camera_pip_requested.connect(self.camera_pip.open)
+        # Quick search can open any camera, so its windows aren't tied to a tile.
+        self.dashboard.detached_camera_pip_requested.connect(
+            lambda entity_id, title: self.camera_pip.open(entity_id, title, remote=True)
+        )
 
         self.dashboard._init_settings_widget(self.config, self.input_manager, self.assist_input_manager)
         sw = self.dashboard.settings_widget
@@ -639,7 +672,11 @@ class PrismDesktopApp(QObject):
             return
 
         # Create fresh WebSocket client
-        self._ha_websocket = HAWebSocket(url=ha_config.get('url', ''), token=ha_config.get('token', ''))
+        self._ha_websocket = HAWebSocket(
+            url=ha_config.get('url', ''),
+            token=ha_config.get('token', ''),
+            fallback_url=ha_config.get('fallback_url', ''),
+        )
 
         # Subscribe to configured entities
         for btn in self.config.get('buttons', []):
@@ -829,7 +866,7 @@ class PrismDesktopApp(QObject):
         if not mobile_cfg.get('send_logged_in', True):
             return
         webhook_id = mobile_cfg.get('webhook_id', '')
-        ha_url = self.config.get('home_assistant', {}).get('url', '')
+        ha_url = self._ha_url()
         if not (webhook_id and ha_url):
             return
         states = {"logged_in": "logged-in" if value else "logged-out"}
@@ -852,8 +889,15 @@ class PrismDesktopApp(QObject):
 
         new_ha_config = new_config.get('home_assistant', {})
         new_url = new_ha_config.get('url', '').rstrip('/')
+        new_fallback_url = new_ha_config.get('fallback_url', '').rstrip('/')
         new_token = new_ha_config.get('token', '')
-        ha_changed = self.ha_client.url != new_url or self.ha_client.token != new_token
+        # Compare what was configured: ha_client.url may currently be the fallback.
+        old_urls = (self.ha_client.primary_url, self.ha_client.fallback_url)
+        token_changed = self.ha_client.token != new_token
+        ha_changed = token_changed or old_urls != (new_url, new_fallback_url)
+        # A URL in common (say a fallback was added, or the two were swapped) means
+        # the same Home Assistant, so its registration stays valid.
+        same_instance = not token_changed and bool({*old_urls} & {new_url, new_fallback_url} - {""})
         if self.ha_client.token and not new_token:
             # The user emptied the token field. save_config() never writes an empty
             # token, so without this the old one would come back on the next start.
@@ -868,7 +912,7 @@ class PrismDesktopApp(QObject):
         self._notify_glass_ui_change(glass_was_active, glass_ui_enabled)
 
         if ha_changed:
-            await self._restart_ha_connections()
+            await self._restart_ha_connections(keep_registration=same_instance)
             return
         # HA config unchanged, but if the WebSocket isn't live, treat Save as
         # "reconnect" — a stuck or dead connection otherwise has no user-facing
@@ -930,11 +974,12 @@ class PrismDesktopApp(QObject):
         self._apply_assist_visibility()
         self._update_button_shortcuts()
 
-    async def _restart_ha_connections(self):
+    async def _restart_ha_connections(self, keep_registration: bool = False):
         logger.info("HA config changed, restarting connections...")
-        # Clear mobile_app registration and HA-specific switch entry so we re-register with the new HA instance
-        self.config.setdefault("mobile_app", {}).pop("webhook_id", None)
-        self.config.setdefault("power_control", {}).pop("switch_entry_id", None)
+        if not keep_registration:
+            # Clear mobile_app registration and HA-specific switch entry so we re-register with the new HA instance
+            self.config.setdefault("mobile_app", {}).pop("webhook_id", None)
+            self.config.setdefault("power_control", {}).pop("switch_entry_id", None)
         self._stop_location_loop()
         self._stop_metrics_loop()
         self.stop_websocket()
@@ -979,7 +1024,7 @@ class PrismDesktopApp(QObject):
         try:
             entities = await self.ha_client.get_entities()
             if entities:
-                self._available_entities = entities
+                self._set_available_entities(entities)
                 logger.info(f"[Main] Prefetched {len(entities)} entities from Home Assistant.")
         except Exception as e:
             logger.warning(f"[Main] Failed to prefetch entities: {e}")
@@ -989,11 +1034,30 @@ class PrismDesktopApp(QObject):
         try:
             entities = await self.ha_client.get_entities()
             if entities:
-                self._available_entities = entities
+                self._set_available_entities(entities)
                 if self.dashboard:
                     self.dashboard.update_edit_entities(entities)
         except Exception as e:
             logger.warning(f"[Main] Failed to refresh entities for slot {slot}: {e}")
+
+    def _set_available_entities(self, entities: list):
+        self._available_entities = entities
+        if self.dashboard:
+            self.dashboard.set_quick_search_entities(entities)
+
+    def _on_quick_search_opened(self):
+        # Show the cached list at once, then swap in a fresh one.
+        self.dashboard.set_quick_search_entities(self._available_entities)
+        _create_task_safe(self._refresh_quick_search_entities())
+
+    async def _refresh_quick_search_entities(self):
+        try:
+            entities = await self.ha_client.get_entities()
+        except Exception as e:
+            logger.warning(f"[Main] Failed to refresh entities for quick search: {e}")
+            return
+        if entities:
+            self._set_available_entities(entities)
 
     def _current_page(self) -> int:
         """Return the active dashboard page index."""
@@ -1342,6 +1406,11 @@ class PrismDesktopApp(QObject):
 
     @pyqtSlot(str, dict)
     def on_command_received(self, command: str, data: dict):
+        if isinstance(command, str) and command.strip().lower() in CAMERA_PIP_COMMANDS:
+            pip_cmd = parse_camera_pip_command(command, data)
+            if pip_cmd is not None:
+                self._handle_camera_pip_command(pip_cmd)
+            return
         action = parse_power_command(command)
         if not action:
             logger.debug(f"[PowerControl] Ignoring unknown mobile_app command: {command!r}")
@@ -1351,12 +1420,61 @@ class PrismDesktopApp(QObject):
             return
         _create_task_safe(self._run_power_command(action))
 
+    def _handle_camera_pip_command(self, cmd: CameraPipCommand):
+        if cmd.action == "close":
+            if cmd.entity_id:
+                self.camera_pip.close(cmd.entity_id)
+            else:
+                self.camera_pip.close_all()
+        elif cmd.entity_id:
+            title = cmd.title or self._resolve_camera_title(cmd.entity_id)
+            self.camera_pip.open(cmd.entity_id, title, duration=cmd.duration, remote=True)
+
+    def _resolve_camera_title(self, entity_id: str) -> str:
+        """The tile's label for a camera, else its friendly name in Home Assistant, else ''."""
+        for cfg in self.config.get('buttons', []):
+            label = cfg.get('label')
+            if pip_camera_entity(cfg) == entity_id and isinstance(label, str) and label.strip():
+                return label.strip()
+        for entry in getattr(self, '_available_entities', ()):
+            if entry.get('entity_id') == entity_id:
+                name = _friendly_name(entry)
+                if name:
+                    return name
+        states = getattr(self.dashboard, '_entity_states', None) or getattr(self.dashboard, 'entity_states', None)
+        return _friendly_name((states or {}).get(entity_id))
+
     async def _run_power_command(self, action: str):
-        if action in OFFLINE_ACTIONS:
+        offline = action in OFFLINE_ACTIONS
+        if offline:
             await self._push_sensor_state(False)
+        started = time.time()
         ok, detail = await asyncio.to_thread(execute_power_action, action)
         if not ok:
             logger.error(f"[PowerControl] Failed to run '{action}': {detail}")
+            if offline:
+                await self._push_sensor_state(True)  # the PC is still on: undo the logged-out push
+            return
+        if action in ("sleep", "hibernate"):
+            # The WebSocket may survive a short sleep, and then nothing else
+            # would report the PC as back.
+            if time.time() - started < _RESUME_GAP:  # some platforms block until resume
+                await self._wait_for_resume()
+            await self._push_sensor_state(True)
+
+    @staticmethod
+    async def _wait_for_resume():
+        """Return once the PC has slept and woken up, or after _RESUME_WATCH if it never slept.
+
+        A suspend freezes the event loop, so a short sleep that takes far longer
+        in wall-clock time means the PC has just resumed.
+        """
+        deadline = time.monotonic() + _RESUME_WATCH
+        while time.monotonic() < deadline:
+            before = time.time()
+            await asyncio.sleep(2)
+            if time.time() - before > _RESUME_GAP:
+                return
 
     @pyqtSlot(str)
     def _on_create_power_switch_requested(self, mac_text: str):
@@ -1377,6 +1495,10 @@ class PrismDesktopApp(QObject):
             self._ha_websocket.set_webhook_id(new_webhook)
             self.stop_websocket()
             self.start_websocket()
+        if result.ok:
+            # Creating the switch turns send_logged_in on; report the state now
+            # so the switch doesn't read off until the next reconnect.
+            await self._push_sensor_state(True)
 
         if self.dashboard:
             if getattr(self.dashboard, 'settings_widget', None):
@@ -1389,12 +1511,24 @@ class PrismDesktopApp(QObject):
     def on_ws_connected(self):
         logger.info("WS Connected")
         self._ws_connected = True
+        # First, so every request below goes to the URL that is reachable now.
+        self._follow_websocket_url()
         _create_task_safe(self._ensure_temperature_unit_default())
         self.fetch_initial_states()
         # Prefetch entities in background so tile editor opens instantly
         _create_task_safe(self._prefetch_entities())
         # Register as a Mobile App so HA exposes notify.mobile_app_prism_desktop
         _create_task_safe(self._register_mobile_app())
+
+    def _follow_websocket_url(self):
+        """Point REST requests and camera streams at the URL the WebSocket reached."""
+        url = self._ha_websocket.active_url if self._ha_websocket else ""
+        if not url or url == self.ha_client.url:
+            return
+        which = "fallback" if url == self.ha_client.fallback_url else "primary"
+        logger.info(f"Using the {which} Home Assistant URL")
+        self.ha_client.use_url(url)
+        self.camera_pip.reconnect_all()
 
     async def _ensure_temperature_unit_default(self):
         """Initialize the temperature unit from HA once, unless the user already saved a preference."""
@@ -1422,8 +1556,9 @@ class PrismDesktopApp(QObject):
 
     async def _register_mobile_app(self):
         ha_config = self.config.get('home_assistant', {})
+        ha_url = self._ha_url()
         webhook_id = await register_mobile_app(
-            ha_url=ha_config.get('url', ''),
+            ha_url=ha_url,
             ha_token=ha_config.get('token', ''),
             config=self.config,
             save_config_fn=self.save_config,
@@ -1441,7 +1576,6 @@ class PrismDesktopApp(QObject):
 
         # Register sensors and push initial state
         if webhook_id:
-            ha_url = ha_config.get('url', '')
             await register_sensors(ha_url, webhook_id)
             if self.config.get('mobile_app', {}).get('send_logged_in', True):
                 await update_sensor_states(ha_url, webhook_id, {"logged_in": "logged-in"})
@@ -1459,7 +1593,7 @@ class PrismDesktopApp(QObject):
         if not mobile_cfg.get('send_logged_in', True):
             return
         webhook_id = mobile_cfg.get('webhook_id', '')
-        ha_url = self.config.get('home_assistant', {}).get('url', '')
+        ha_url = self._ha_url()
         if webhook_id and ha_url:
             await update_sensor_states(ha_url, webhook_id, {"logged_in": "logged-in" if value else "logged-out"})
 
@@ -1477,15 +1611,13 @@ class PrismDesktopApp(QObject):
 
     async def _location_update_loop(self):
         """Periodically fetch device location and send it to Home Assistant."""
-        ha_config = self.config.get('home_assistant', {})
-        ha_url = ha_config.get('url', '')
         webhook_id = self.config.get('mobile_app', {}).get('webhook_id', '')
-        if not ha_url or not webhook_id:
+        if not self._ha_url() or not webhook_id:
             return
         while True:
             location = await get_location()
             if location:
-                await send_location_update(ha_url, webhook_id, location)
+                await send_location_update(self._ha_url(), webhook_id, location)
             await asyncio.sleep(900)  # 15 minutes
 
     def _start_metrics_loop(self):
@@ -1514,10 +1646,8 @@ class PrismDesktopApp(QObject):
         lock/mic/camera sensors are polled every 10s but only pushed on change,
         so automations react quickly without constant traffic.
         """
-        ha_config = self.config.get('home_assistant', {})
-        ha_url = ha_config.get('url', '')
         webhook_id = self.config.get('mobile_app', {}).get('webhook_id', '')
-        if not ha_url or not webhook_id:
+        if not self._ha_url() or not webhook_id:
             return
         fast_sensors = set(FAST_SENSORS)
         last_fast = {}
@@ -1536,7 +1666,7 @@ class PrismDesktopApp(QObject):
             fast_changed = await self._changed_sensor_states(fast_ids, last_fast)
             states.update(fast_changed)
 
-            if states and await update_sensor_states(ha_url, webhook_id, states):
+            if states and await update_sensor_states(self._ha_url(), webhook_id, states):
                 last_fast.update(fast_changed)
             await asyncio.sleep(10 if fast_ids else 30)
 
