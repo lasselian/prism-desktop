@@ -119,7 +119,8 @@ class Dashboard(QWidget):
     volume_scroll_requested = pyqtSignal(str, float)  # entity_id, new_volume (for scroll wheel)
     media_command_requested = pyqtSignal(int, str)  # slot, command
     weather_forecast_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
-    camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title
+    camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (from a tile)
+    detached_camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (no tile owns it)
     quick_search_opened = pyqtSignal()  # main refreshes the entity list
     settings_saved = pyqtSignal(dict)
 
@@ -179,7 +180,7 @@ class Dashboard(QWidget):
 
         self.quick_search = QuickSearchBar(self)
         self.quick_search.entity_triggered.connect(self.button_clicked.emit)
-        self.quick_search.camera_requested.connect(self.camera_pip_requested)
+        self.quick_search.camera_requested.connect(self.detached_camera_pip_requested)
         self.quick_search.closed.connect(self.setFocus)
 
         # Load theme settings

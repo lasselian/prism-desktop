@@ -7,6 +7,7 @@
 - Glass UI now works on GNOME 51+ (Wayland) using Mutter's native `ext-background-effect-v1` background blur, with frosted glass behind the dashboard, settings, editor, and Assist chat.
 - Switching Glass UI on or off on GNOME switches between native Wayland and XWayland on restart, with a one-click Restart button in the notification drawer.
 - The dashboard anchors to the tray corner with smooth fade-in and fade-out transitions, works cleanly alongside GNOME Shell extensions such as Blur my Shell, and camera picture-in-picture windows can be dragged and resized natively on Wayland.
+- GNOME doesn't let native Wayland apps stay on top, so with Glass UI on, a pinned dashboard and camera picture-in-picture windows can go behind other windows. Settings says so under the Glass UI toggle.
 
 ### Glass UI on KDE Plasma
 
@@ -14,7 +15,7 @@
 
 ### Fallback URL
 
-- Settings > Home Assistant has a new optional **Fallback URL**. When the main URL can't be reached, for example when your laptop leaves home, Prism connects through the fallback instead, and tries the main URL first again on every reconnect. Both must point to the same Home Assistant and use the same token.
+- Settings > Home Assistant has a new optional **Fallback URL**. When the main URL can't be reached, for example when your laptop leaves home, Prism connects through the fallback instead, and tries the main URL first again on every reconnect. If an address rejects the token, for example another server answering at the main URL on a different network, Prism skips it for 10 minutes before trying it again. Both must point to the same Home Assistant and use the same token.
 - A connection that went dead after a network change is now noticed within about 45 seconds, so Prism reconnects on its own.
 
 ### Entity quick search
@@ -26,7 +27,7 @@
 ### PC power control
 
 - Home Assistant can now shut down, restart, sleep, hibernate or lock this PC (hibernate is not available on macOS). Every command is off until you turn it on under Settings > Power Control.
-- A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown.
+- A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown and the "logged in" sensor the switch reads its state from. If a command fails, or the PC wakes up again, Home Assistant sees the PC as logged in again.
 
 ### Notifications
 

@@ -61,7 +61,8 @@ class CameraPipWindow(QWidget):
         self._hover = False
         self._drag: tuple | None = None
         self._restored_pos: tuple[int, int] | None = None
-        self._wayland_resizing = False
+        self._wayland_resizing = False  # a compositor resize began; set until the next press
+        self._wayland_committed: QRect | None = None
         self._wayland_aspect_timer = QTimer(self)
         self._wayland_aspect_timer.setSingleShot(True)
         self._wayland_aspect_timer.setInterval(80)
@@ -212,8 +213,10 @@ class CameraPipWindow(QWidget):
                         "br": Qt.Edge.BottomEdge | Qt.Edge.RightEdge,
                     }[corner]
                     self._wayland_resizing = True
+                    self._wayland_committed = None
                     wh.startSystemResize(edges)
                 else:
+                    self._wayland_resizing = False
                     wh.startSystemMove()
                 return
         geo = self.geometry()
@@ -261,12 +264,16 @@ class CameraPipWindow(QWidget):
             self._wayland_aspect_timer.start()
 
     def _refit_after_wayland_resize(self):
-        self._wayland_resizing = False
+        # The compositor runs the resize and sends no release, so its end can't
+        # be seen. Refit after every pause and keep watching until the next
+        # press: a pause mid-drag must not stop the handling of the rest.
         area = _screen_for(QCursor.pos()).availableGeometry()
         size = self._fit_size(self.width(), area)
         if size != self.size():
             self.resize(size)
-        self.geometry_committed.emit()
+        if self.geometry() != self._wayland_committed:
+            self._wayland_committed = self.geometry()
+            self.geometry_committed.emit()
 
     # -- geometry ----------------------------------------------------------------
 

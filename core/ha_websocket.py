@@ -27,6 +27,10 @@ CONNECT_TIMEOUT = 7  # seconds
 # WebSocket-level ping. Without it a connection left half-open by a network
 # change is not noticed for many minutes, and no reconnect (or fallback) happens.
 HEARTBEAT = 30  # seconds
+# A URL that rejected the token is skipped for this long, then tried once more. The
+# rejection may have come from another server at that address on a foreign network,
+# and one attempt per cooldown is far below Home Assistant's IP-ban threshold.
+REJECTION_COOLDOWN = 600  # seconds
 
 
 def websocket_url(base_url: str) -> str:
@@ -68,7 +72,7 @@ class HAWebSocket(QObject):
         self._pending_results: dict[int, asyncio.Future] = {}
         self._pending_pipeline_runs: dict[int, asyncio.Queue] = {}
         self._auth_failed = False  # token rejected: retrying can't help (and risks an IP ban)
-        self._rejected_urls: set[str] = set()  # URLs that refused the token; never sent it again
+        self._rejected_urls: dict[str, float] = {}  # URL -> monotonic time it refused the token
         self._unreachable = False  # the last connect() never got an authenticated session
         self.logger = logging.getLogger(__name__)
 
@@ -150,9 +154,14 @@ class HAWebSocket(QObject):
         """Connect and authenticate against the first URL that works, in order.
 
         Every attempt starts with the first URL again, which is what moves the
-        client back to it once it is reachable. Raises the last failure.
+        client back to it once it is reachable. A URL that rejected the token is
+        skipped until REJECTION_COOLDOWN has passed. Raises the last failure.
         """
         failure: Exception = AuthenticationError("Authentication failed")
+        now = time.monotonic()
+        for url, rejected_at in list(self._rejected_urls.items()):
+            if now - rejected_at >= REJECTION_COOLDOWN:
+                del self._rejected_urls[url]
         for url in urls:
             if url in self._rejected_urls:
                 continue
@@ -163,8 +172,8 @@ class HAWebSocket(QObject):
                 # Possibly another server answering at this address on a foreign
                 # network, so the other URL still gets its turn.
                 failure = e
-                self._rejected_urls.add(url)
-                self._auth_failed = self._rejected_urls.issuperset(urls)
+                self._rejected_urls[url] = time.monotonic()
+                self._auth_failed = all(u in self._rejected_urls for u in urls)
             except Exception as e:
                 failure = e
             if url != urls[-1]:

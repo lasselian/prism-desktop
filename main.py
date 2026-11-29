@@ -93,6 +93,11 @@ def _friendly_name(state: Optional[dict]) -> str:
 # Domains whose entities sit at 'unknown' until they are first activated.
 STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
 
+# After a remote sleep/hibernate: how long to wait for the PC to suspend before
+# treating the command as inhibited, and the stall that counts as a resume.
+_RESUME_WATCH = 120  # seconds
+_RESUME_GAP = 10  # seconds
+
 if __name__ == '__main__' and TOGGLE_ARG in sys.argv[1:]:
     if send_local_command("toggle"):
         sys.exit(0)
@@ -439,7 +444,8 @@ class PrismDesktopApp(QObject):
 
         Call it once the final tile list is in self.config. A PiP is meant to
         outlive the dashboard, so only the tiles decide, not whether it is open.
-        Remotely-triggered PiPs are left alone: they aren't tied to a tile.
+        PiPs opened by Home Assistant or quick search are left alone: they
+        aren't tied to a tile.
         The window position stays in the config for when the tile comes back.
         """
         wanted = {pip_camera_entity(cfg) for cfg in self.config.get('buttons', [])}
@@ -505,6 +511,10 @@ class PrismDesktopApp(QObject):
         self.dashboard.weather_forecast_requested.connect(self.on_weather_forecast_requested)
         self.dashboard.move_to_page_requested.connect(self.on_move_to_page_requested)
         self.dashboard.camera_pip_requested.connect(self.camera_pip.open)
+        # Quick search can open any camera, so its windows aren't tied to a tile.
+        self.dashboard.detached_camera_pip_requested.connect(
+            lambda entity_id, title: self.camera_pip.open(entity_id, title, remote=True)
+        )
 
         self.dashboard._init_settings_widget(self.config, self.input_manager, self.assist_input_manager)
         sw = self.dashboard.settings_widget
@@ -1435,11 +1445,36 @@ class PrismDesktopApp(QObject):
         return _friendly_name((states or {}).get(entity_id))
 
     async def _run_power_command(self, action: str):
-        if action in OFFLINE_ACTIONS:
+        offline = action in OFFLINE_ACTIONS
+        if offline:
             await self._push_sensor_state(False)
+        started = time.time()
         ok, detail = await asyncio.to_thread(execute_power_action, action)
         if not ok:
             logger.error(f"[PowerControl] Failed to run '{action}': {detail}")
+            if offline:
+                await self._push_sensor_state(True)  # the PC is still on: undo the logged-out push
+            return
+        if action in ("sleep", "hibernate"):
+            # The WebSocket may survive a short sleep, and then nothing else
+            # would report the PC as back.
+            if time.time() - started < _RESUME_GAP:  # some platforms block until resume
+                await self._wait_for_resume()
+            await self._push_sensor_state(True)
+
+    @staticmethod
+    async def _wait_for_resume():
+        """Return once the PC has slept and woken up, or after _RESUME_WATCH if it never slept.
+
+        A suspend freezes the event loop, so a short sleep that takes far longer
+        in wall-clock time means the PC has just resumed.
+        """
+        deadline = time.monotonic() + _RESUME_WATCH
+        while time.monotonic() < deadline:
+            before = time.time()
+            await asyncio.sleep(2)
+            if time.time() - before > _RESUME_GAP:
+                return
 
     @pyqtSlot(str)
     def _on_create_power_switch_requested(self, mac_text: str):
@@ -1460,6 +1495,10 @@ class PrismDesktopApp(QObject):
             self._ha_websocket.set_webhook_id(new_webhook)
             self.stop_websocket()
             self.start_websocket()
+        if result.ok:
+            # Creating the switch turns send_logged_in on; report the state now
+            # so the switch doesn't read off until the next reconnect.
+            await self._push_sensor_state(True)
 
         if self.dashboard:
             if getattr(self.dashboard, 'settings_widget', None):
