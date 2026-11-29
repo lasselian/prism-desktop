@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Optional
 from PyQt6.QtWidgets import (
     QWidget,
@@ -227,6 +228,7 @@ class SettingsWidget(QWidget):
     request_delete_shortcut = pyqtSignal(dict)
     shortcut_deleted = pyqtSignal()
     create_power_switch_requested = pyqtSignal(str)
+    _mac_detected = pyqtSignal(int, str)  # load_config generation, detected MAC ('' if none)
 
     def __init__(
         self,
@@ -250,6 +252,8 @@ class SettingsWidget(QWidget):
         self._update_thread = None
         self._auto_update_thread = None
         self._geoclue_thread = None
+        self._mac_detect_generation = 0
+        self._mac_detected.connect(self._on_mac_detected)
         self._panels: list = []
         self._active_panel_idx = 0
         self._pill_buttons: list = []
@@ -1572,8 +1576,30 @@ class SettingsWidget(QWidget):
         )
         self.power_lock_check.setChecked(bool(power_cfg.get('allow_lock', False)))
         saved_mac = power_cfg.get('wol_mac', '')
-        self.power_mac_input.setText(saved_mac or (detect_mac_address(ha.get('url', '')) or ''))
+        self.power_mac_input.setText(saved_mac)
+        if not saved_mac:
+            self._detect_mac_in_background(ha.get('url', ''))
         self._refresh_power_switch_btn_text()
+
+    def _detect_mac_in_background(self, ha_url: str):
+        """Suggest this PC's MAC without blocking the UI: finding the route to
+        Home Assistant resolves its hostname, which can take seconds (mDNS away from home)."""
+        self._mac_detect_generation += 1
+        generation = self._mac_detect_generation
+
+        def detect():
+            mac = detect_mac_address(ha_url) or ''
+            try:
+                self._mac_detected.emit(generation, mac)
+            except RuntimeError:  # the widget was deleted meanwhile
+                pass
+
+        threading.Thread(target=detect, name="prism-mac-detect", daemon=True).start()
+
+    def _on_mac_detected(self, generation: int, mac: str):
+        # Only for the latest load, and never over a MAC the user has typed meanwhile.
+        if mac and generation == self._mac_detect_generation and not self.power_mac_input.text().strip():
+            self.power_mac_input.setText(mac)
 
     def save_settings(self):
         """Save and emit config."""
