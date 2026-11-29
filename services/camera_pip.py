@@ -195,7 +195,7 @@ class CameraPipManager:
         self._windows: dict[str, CameraPipWindow] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._auto_close_timers: dict[str, QTimer] = {}
-        self._remote_entities: set[str] = set()  # windows Home Assistant opened
+        self._remote_entities: set[str] = set()  # windows no tile owns (Home Assistant, quick search)
 
     # -- public ------------------------------------------------------------------
 
@@ -207,7 +207,8 @@ class CameraPipManager:
         return list(self._windows)
 
     def is_remote(self, entity_id: str) -> bool:
-        """Whether the open window was opened remotely and not since opened by hand."""
+        """Whether the open window belongs to no tile (opened by Home Assistant or
+        quick search, and not since opened from a tile)."""
         return entity_id in self._remote_entities
 
     def has_auto_close(self, entity_id: str) -> bool:
@@ -221,7 +222,8 @@ class CameraPipManager:
         `duration` closes the window after that many seconds. On a window that
         is already open it only restarts a running countdown: a window without
         one stays open, and opening without a duration cancels it. `remote`
-        marks a new window as not belonging to a tile.
+        marks a new window as not belonging to a tile; reopening with it keeps
+        a window's current owner.
         """
         if not isinstance(entity_id, str) or not CAMERA_ENTITY_RE.fullmatch(entity_id):
             logger.warning("Camera PiP: not a camera entity")
@@ -291,7 +293,7 @@ class CameraPipManager:
         if title:
             win.set_title(title)
         if not remote:
-            self._remote_entities.discard(entity_id)  # opened by hand: the tile owns it now
+            self._remote_entities.discard(entity_id)  # opened from a tile: the tile owns it now
         if duration is None:
             self._cancel_auto_close(entity_id)
         elif entity_id in self._auto_close_timers:

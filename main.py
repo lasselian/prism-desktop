@@ -439,7 +439,8 @@ class PrismDesktopApp(QObject):
 
         Call it once the final tile list is in self.config. A PiP is meant to
         outlive the dashboard, so only the tiles decide, not whether it is open.
-        Remotely-triggered PiPs are left alone: they aren't tied to a tile.
+        PiPs opened by Home Assistant or quick search are left alone: they
+        aren't tied to a tile.
         The window position stays in the config for when the tile comes back.
         """
         wanted = {pip_camera_entity(cfg) for cfg in self.config.get('buttons', [])}
@@ -505,6 +506,10 @@ class PrismDesktopApp(QObject):
         self.dashboard.weather_forecast_requested.connect(self.on_weather_forecast_requested)
         self.dashboard.move_to_page_requested.connect(self.on_move_to_page_requested)
         self.dashboard.camera_pip_requested.connect(self.camera_pip.open)
+        # Quick search can open any camera, so its windows aren't tied to a tile.
+        self.dashboard.detached_camera_pip_requested.connect(
+            lambda entity_id, title: self.camera_pip.open(entity_id, title, remote=True)
+        )
 
         self.dashboard._init_settings_widget(self.config, self.input_manager, self.assist_input_manager)
         sw = self.dashboard.settings_widget
