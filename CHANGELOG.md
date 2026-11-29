@@ -14,7 +14,7 @@
 
 ### Fallback URL
 
-- Settings > Home Assistant has a new optional **Fallback URL**. When the main URL can't be reached, for example when your laptop leaves home, Prism connects through the fallback instead, and tries the main URL first again on every reconnect. Both must point to the same Home Assistant and use the same token.
+- Settings > Home Assistant has a new optional **Fallback URL**. When the main URL can't be reached, for example when your laptop leaves home, Prism connects through the fallback instead, and tries the main URL first again on every reconnect. If an address rejects the token, for example another server answering at the main URL on a different network, Prism skips it for 10 minutes before trying it again. Both must point to the same Home Assistant and use the same token.
 - A connection that went dead after a network change is now noticed within about 45 seconds, so Prism reconnects on its own.
 
 ### Entity quick search
