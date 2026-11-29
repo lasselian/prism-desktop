@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Optional
 from PyQt6.QtWidgets import (
     QWidget,
@@ -227,6 +228,7 @@ class SettingsWidget(QWidget):
     request_delete_shortcut = pyqtSignal(dict)
     shortcut_deleted = pyqtSignal()
     create_power_switch_requested = pyqtSignal(str)
+    _mac_detected = pyqtSignal(int, str)  # load_config generation, detected MAC ('' if none)
 
     def __init__(
         self,
@@ -250,6 +252,8 @@ class SettingsWidget(QWidget):
         self._update_thread = None
         self._auto_update_thread = None
         self._geoclue_thread = None
+        self._mac_detect_generation = 0
+        self._mac_detected.connect(self._on_mac_detected)
         self._panels: list = []
         self._active_panel_idx = 0
         self._pill_buttons: list = []
@@ -862,6 +866,14 @@ class SettingsWidget(QWidget):
         self._glass_restart_note.setWordWrap(True)
         self._glass_restart_note.hide()
         toggle_form.addRow("", self._glass_restart_note)
+
+        # Glass UI on GNOME runs Prism on native Wayland, where Mutter ignores
+        # always-on-top (WindowStaysOnTopHint) and offers no other way to ask.
+        self._glass_on_top_note = QLabel(t("settings.appearance.glass_gnome_on_top_note"))
+        self._glass_on_top_note.setStyleSheet(HINT_LABEL_STYLE)
+        self._glass_on_top_note.setWordWrap(True)
+        self._glass_on_top_note.hide()
+        toggle_form.addRow("", self._glass_on_top_note)
         self.glass_ui_check.toggled.connect(self._update_glass_restart_note)
 
         self.pin_check = ToggleSwitch(t("settings.appearance.pin_toggle"))
@@ -1211,6 +1223,7 @@ class SettingsWidget(QWidget):
             return
 
         self.power_shutdown_check.setChecked(True)
+        self.send_logged_in_check.setChecked(True)  # the switch's state reads that sensor
         if result.mac:
             self.power_mac_input.setText(result.mac)
         self._refresh_power_switch_btn_text()
@@ -1571,8 +1584,30 @@ class SettingsWidget(QWidget):
         )
         self.power_lock_check.setChecked(bool(power_cfg.get('allow_lock', False)))
         saved_mac = power_cfg.get('wol_mac', '')
-        self.power_mac_input.setText(saved_mac or (detect_mac_address(ha.get('url', '')) or ''))
+        self.power_mac_input.setText(saved_mac)
+        if not saved_mac:
+            self._detect_mac_in_background(ha.get('url', ''))
         self._refresh_power_switch_btn_text()
+
+    def _detect_mac_in_background(self, ha_url: str):
+        """Suggest this PC's MAC without blocking the UI: finding the route to
+        Home Assistant resolves its hostname, which can take seconds (mDNS away from home)."""
+        self._mac_detect_generation += 1
+        generation = self._mac_detect_generation
+
+        def detect():
+            mac = detect_mac_address(ha_url) or ''
+            try:
+                self._mac_detected.emit(generation, mac)
+            except RuntimeError:  # the widget was deleted meanwhile
+                pass
+
+        threading.Thread(target=detect, name="prism-mac-detect", daemon=True).start()
+
+    def _on_mac_detected(self, generation: int, mac: str):
+        # Only for the latest load, and never over a MAC the user has typed meanwhile.
+        if mac and generation == self._mac_detect_generation and not self.power_mac_input.text().strip():
+            self.power_mac_input.setText(mac)
 
     def save_settings(self):
         """Save and emit config."""
@@ -1697,12 +1732,18 @@ class SettingsWidget(QWidget):
         self._language_restart_note.show()
 
     def _update_glass_restart_note(self, *_):
-        """Show the hint while the toggle and the running Qt platform disagree (GNOME only)."""
+        """GNOME only: the restart hint while the toggle and the running Qt platform
+        disagree, and the always-on-top limitation while Glass UI is on."""
         needed = is_gnome_glass_supported() and self.glass_ui_check.isChecked() != (
             QGuiApplication.platformName().startswith('wayland')
         )
-        if needed == self._glass_restart_note.isHidden():
-            self._glass_restart_note.setVisible(needed)
+        on_top_lost = is_gnome_glass_supported() and self.glass_ui_check.isChecked()
+        changed = False
+        for label, show in ((self._glass_restart_note, needed), (self._glass_on_top_note, on_top_lost)):
+            if show == label.isHidden():
+                label.setVisible(show)
+                changed = True
+        if changed:
             QTimer.singleShot(0, self.content_height_changed.emit)
 
     def on_border_effect_changed(self, text):
