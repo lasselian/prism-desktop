@@ -579,6 +579,8 @@ async def create_ha_power_switch(
 
     power_cfg = config.setdefault("power_control", {})
     power_cfg["allow_shutdown"] = True
+    # The switch's state template reads the logged_in sensor, so it must be sent.
+    config.setdefault("mobile_app", {})["send_logged_in"] = True
     power_cfg["wol_mac"] = mac
     if entry_id:
         power_cfg["switch_entry_id"] = entry_id
