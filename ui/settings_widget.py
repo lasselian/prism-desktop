@@ -1211,6 +1211,7 @@ class SettingsWidget(QWidget):
             return
 
         self.power_shutdown_check.setChecked(True)
+        self.send_logged_in_check.setChecked(True)  # the switch's state reads that sensor
         if result.mac:
             self.power_mac_input.setText(result.mac)
         self._refresh_power_switch_btn_text()
