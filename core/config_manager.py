@@ -5,6 +5,7 @@ import logging
 import os
 import tempfile
 from core.utils import get_config_path
+from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
 from core.token_storage import store_token, load_token
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ class ConfigManager:
             },
             "shortcut": {"type": "keyboard", "value": "<ctrl>+<alt>+h"},
             "assist_shortcut": {},
+            "quick_search_shortcut": {"type": "keyboard", "value": DEFAULT_QUICK_SEARCH_SHORTCUT},
             "assist": {
                 "enabled": False,
                 "show_in_footer": True,

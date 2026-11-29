@@ -21,6 +21,7 @@ __pycache__/
 *.py[cod]
 *.so
 .pytest_cache/
+tests/
 core/_generated_build_info.py
 
 # IDEs
