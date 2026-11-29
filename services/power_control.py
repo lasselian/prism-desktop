@@ -13,6 +13,7 @@ remote shutdown.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -528,7 +529,8 @@ async def create_ha_power_switch(
 
     # MAC detection follows the route to the primary (usually LAN) URL, not a fallback over VPN or internet.
     lan_url = config.get("home_assistant", {}).get("url", "") or ha_url
-    mac, mac_error = _resolve_target_mac(mac_address, config, lan_url)
+    # Off the event loop: finding the route resolves the hostname, which can block for seconds.
+    mac, mac_error = await asyncio.to_thread(_resolve_target_mac, mac_address, config, lan_url)
     if not mac:
         return PowerSwitchResult(ok=False, error=mac_error)
 
