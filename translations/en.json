@@ -86,6 +86,7 @@
   "settings.appearance.glass_toggle": "Glass UI (EXPERIMENTAL)",
   "settings.appearance.glass_tooltip": "Use a translucent glass background for the window",
   "settings.appearance.glass_restart_note": "Restart required to apply Glass UI",
+  "settings.appearance.glass_gnome_on_top_note": "On GNOME, Glass UI can't keep a pinned dashboard or camera picture-in-picture windows above other apps.",
   "settings.appearance.refresh_indicator_toggle": "Update indicators",
   "settings.appearance.refresh_indicator_tooltip": "Briefly flash a dot when a tile updates live",
   "settings.appearance.pin_toggle": "Always on top",
