@@ -42,7 +42,7 @@ Checksums for every file are in `SHA256SUMS`.
 
 def version_section(changelog: str, version: str) -> str | None:
     """The text under "## <version>", up to the next "## " heading; None if there is none."""
-    start = re.search(rf"^## v?{re.escape(version)}(?:\s.*)?$", changelog, re.MULTILINE)
+    start = re.search(rf"^## v?{re.escape(version)}(?:[ \t].*)?$", changelog, re.MULTILINE)
     if not start:
         return None
     rest = changelog[start.end() :]
