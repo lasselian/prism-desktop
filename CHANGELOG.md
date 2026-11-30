@@ -39,6 +39,7 @@
 
 ### Fixes
 
+- Changing the Home Assistant URL, for example from an IP address to a hostname, no longer registers this PC with Home Assistant a second time. The duplicate device could take over notifications and commands meant for this PC. Prism now keeps its registration whenever the token stays the same, because a token only works on the Home Assistant that issued it.
 - Error handling now catches only the errors it expects, so a real bug is no longer silently ignored. Unexpected errors in the Home Assistant connection, the updater and the connection test now leave a traceback in `prism.log`. Thanks to [@aubierr](https://github.com/aubierr), who made this change first in their fork, `aubierr/prism-desktop`.
 - The shortcut and icon code now logs to `prism.log` instead of printing to a console that packaged builds don't have. Thanks to [@aubierr](https://github.com/aubierr), who made this change first in their fork, `aubierr/prism-desktop`.
 
