@@ -3,6 +3,7 @@ Settings Widget
 Clean, minimalist, and bug-free implementation of the Settings panel.
 """
 
+import logging
 import os
 import shutil
 import subprocess
@@ -55,7 +56,14 @@ from services.location_manager import (
     get_distro_info,
     get_geoclue2_install_hint,
 )
-from services.power_control import detect_mac_address, is_action_supported
+from services.power_control import (
+    detect_mac_address,
+    is_action_supported,
+    macos_permission_needed,
+    request_macos_permission,
+)
+
+logger = logging.getLogger(__name__)
 
 # The record button's dot (idle); a rounded square while recording
 RECORD_ICON_IDLE_STYLE = 'background-color: white; border-radius: 6px;'
@@ -229,6 +237,7 @@ class SettingsWidget(QWidget):
     shortcut_deleted = pyqtSignal()
     create_power_switch_requested = pyqtSignal(str)
     _mac_detected = pyqtSignal(int, str)  # load_config generation, detected MAC ('' if none)
+    _macos_permission_checked = pyqtSignal(str, bool)  # 'automation' / 'accessibility', granted
 
     def __init__(
         self,
@@ -254,6 +263,8 @@ class SettingsWidget(QWidget):
         self._geoclue_thread = None
         self._mac_detect_generation = 0
         self._mac_detected.connect(self._on_mac_detected)
+        self._macos_permission_checked.connect(self._on_macos_permission_checked)
+        self._macos_permission_checks: set[str] = set()  # permissions being asked for now
         self._panels: list = []
         self._active_panel_idx = 0
         self._pill_buttons: list = []
@@ -1149,13 +1160,27 @@ class SettingsWidget(QWidget):
 
         self.power_hibernate_check = ToggleSwitch(t("settings.power.hibernate_toggle"))
         self.power_hibernate_check.setToolTip(t("settings.power.hibernate_tooltip"))
-        if not is_action_supported("hibernate"):
-            self.power_hibernate_check.setVisible(False)
         cmd_form.addRow("", self.power_hibernate_check)
+        if not is_action_supported("hibernate"):
+            cmd_form.setRowVisible(self.power_hibernate_check, False)
 
         self.power_lock_check = ToggleSwitch(t("settings.power.lock_toggle"))
         self.power_lock_check.setToolTip(t("settings.power.lock_tooltip"))
         cmd_form.addRow("", self.power_lock_check)
+
+        # clicked, not toggled: only a user's click asks macOS, never load_config().
+        for action, toggle in (
+            ("shutdown", self.power_shutdown_check),
+            ("restart", self.power_restart_check),
+            ("lock", self.power_lock_check),
+        ):
+            toggle.clicked.connect(lambda checked, a=action: checked and self._check_macos_permission(a))
+
+        self._power_cmd_status_label = QLabel()
+        self._power_cmd_status_label.setWordWrap(True)
+        self._power_cmd_status_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
+        self._power_cmd_status_label.hide()
+        cmd_vbox.addWidget(self._power_cmd_status_label)
 
         vbox.addWidget(cmd_frame)
 
@@ -1195,8 +1220,11 @@ class SettingsWidget(QWidget):
         self.create_power_switch_requested.emit(self.power_mac_input.text().strip())
 
     def _set_power_switch_status(self, state: str, text: str = ""):
+        self._show_power_status(self._power_switch_status_label, state, text)
+
+    def _show_power_status(self, label: QLabel, state: str, text: str = ""):
         if state == "idle":
-            self._power_switch_status_label.hide()
+            label.hide()
             QTimer.singleShot(0, self.content_height_changed.emit)
             return
         color = {
@@ -1205,10 +1233,42 @@ class SettingsWidget(QWidget):
             "warning": "#FF8C00",
             "error": "#e53935",
         }.get(state, "#8e8e93")
-        self._power_switch_status_label.setStyleSheet(f"font-size: 11px; color: {color};")
-        self._power_switch_status_label.setText(f"●  {text}")
-        self._power_switch_status_label.show()
+        label.setStyleSheet(f"font-size: 11px; color: {color};")
+        label.setText(f"●  {text}")
+        label.show()
         QTimer.singleShot(0, self.content_height_changed.emit)
+
+    def _check_macos_permission(self, action: str):
+        """On macOS, make the system ask now for the permission `action` needs.
+
+        Asked while the user is here: when the command later comes from Home
+        Assistant, nobody would be at the screen to answer the prompt.
+        """
+        permission = macos_permission_needed(action)
+        if not permission or permission in self._macos_permission_checks:
+            return
+        self._macos_permission_checks.add(permission)
+        self._show_power_status(self._power_cmd_status_label, "working", t("settings.power.macos_permission_checking"))
+
+        def check():
+            granted, detail = request_macos_permission(permission)
+            if not granted:
+                logger.warning(f"[PowerControl] macOS {permission} permission not granted: {detail}")
+            try:
+                self._macos_permission_checked.emit(permission, granted)
+            except RuntimeError:  # the widget was deleted meanwhile
+                pass
+
+        threading.Thread(target=check, name="prism-macos-permission", daemon=True).start()
+
+    def _on_macos_permission_checked(self, permission: str, granted: bool):
+        self._macos_permission_checks.discard(permission)
+        if granted:
+            self._show_power_status(self._power_cmd_status_label, "idle")
+        else:
+            self._show_power_status(
+                self._power_cmd_status_label, "warning", t(f"settings.power.macos_{permission}_denied")
+            )
 
     def _refresh_power_switch_btn_text(self):
         has_switch = bool(self.config.get("power_control", {}).get("switch_entry_id"))
@@ -1224,6 +1284,7 @@ class SettingsWidget(QWidget):
 
         self.power_shutdown_check.setChecked(True)
         self.send_logged_in_check.setChecked(True)  # the switch's state reads that sensor
+        self._check_macos_permission("shutdown")  # the switch's "off" shuts down
         if result.mac:
             self.power_mac_input.setText(result.mac)
         self._refresh_power_switch_btn_text()

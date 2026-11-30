@@ -31,7 +31,11 @@
 ### PC power control
 
 - Home Assistant can now shut down, restart, sleep, hibernate or lock this PC (hibernate is not available on macOS). Every command is off until you turn it on under Settings > Power Control.
-- A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown and the "logged in" sensor the switch reads its state from. If a command fails, or the PC wakes up again, Home Assistant sees the PC as logged in again.
+- A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown and the "logged in" sensor the switch reads its state from. If a command fails, or the PC wakes up again, Home Assistant sees the PC as logged in again. So does a shutdown or restart that something cancelled, such as an app with unsaved work, after three minutes.
+- The switch always reads this PC's own "logged in" sensor, even when Home Assistant still has an old one from an earlier registration of the same PC.
+- On macOS, lock works without any extra permission. Turning on shut down, restart or lock asks macOS for the permission it needs right away, while you're at the screen to answer, instead of when the first command arrives. If macOS refuses, Settings shows where to allow it.
+- On Linux, if the system refuses the first command for an action, Prism tries the next one. For example, it locks with `xdg-screensaver` when `loginctl` can't lock the session.
+- The Power Control settings are translated into every language Prism supports.
 
 ### Notifications
 

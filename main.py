@@ -97,6 +97,9 @@ STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
 # treating the command as inhibited, and the stall that counts as a resume.
 _RESUME_WATCH = 120  # seconds
 _RESUME_GAP = 10  # seconds
+# After a remote shutdown/restart: if Prism is still running this long after the
+# command succeeded, something (an app with unsaved work, say) stopped it.
+_SHUTDOWN_GRACE = 180  # seconds
 
 if __name__ == '__main__' and TOGGLE_ARG in sys.argv[1:]:
     if send_local_command("toggle"):
@@ -1462,6 +1465,14 @@ class PrismDesktopApp(QObject):
             # would report the PC as back.
             if time.time() - started < _RESUME_GAP:  # some platforms block until resume
                 await self._wait_for_resume()
+            await self._push_sensor_state(True)
+        elif action in ("shutdown", "restart"):
+            # A shutdown that goes through ends Prism long before this. One that was
+            # stopped would otherwise leave the PC showing as logged out.
+            await asyncio.sleep(_SHUTDOWN_GRACE)
+            logger.warning(
+                f"[PowerControl] Still running {_SHUTDOWN_GRACE} s after '{action}'; it was likely cancelled"
+            )
             await self._push_sensor_state(True)
 
     @staticmethod
