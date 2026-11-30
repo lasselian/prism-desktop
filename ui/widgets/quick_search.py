@@ -45,9 +45,15 @@ def _rgba(color: QColor, alpha: float) -> str:
     return f"rgba({color.red()},{color.green()},{color.blue()},{alpha})"
 
 
-def _state_text(state: dict | None) -> str:
+# Their state is the time they were last used, not something to show.
+_TIMESTAMP_STATE_DOMAINS = frozenset({'scene', 'button', 'input_button'})
+
+
+def _state_text(entity_id: str, state: dict | None) -> str:
     value = (state or {}).get('state', '')
-    return '' if value in ('', 'unknown') else str(value).replace('_', ' ')
+    if value in ('', 'unknown') or entity_domain(entity_id) in _TIMESTAMP_STATE_DOMAINS:
+        return ''
+    return str(value).replace('_', ' ')
 
 
 class _ResultDelegate(QStyledItemDelegate):
@@ -221,7 +227,7 @@ class QuickSearchBar(QWidget):
             item = QListWidgetItem(entity_label(entity))
             item.setData(_ENTITY_ROLE, entity)
             current = self._live_states.get(entity_id) or entity
-            item.setData(_STATE_ROLE, _state_text(current))
+            item.setData(_STATE_ROLE, _state_text(entity_id, current))
             icon_source = {**entity, 'state': current.get('state')}
             item.setData(_ICON_ROLE, (get_icon(entity_icon_name(icon_source)), is_active(current)))
             item.setToolTip(entity_id)
