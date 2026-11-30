@@ -73,11 +73,36 @@ _MACOS_COMMANDS: dict[str, list[str]] = {
     "lock": ["osascript", "-e", 'tell application "System Events" to keystroke "q" using {control down, command down}'],
 }
 
-_WINDOWS_SUBPROCESS_COMMANDS: dict[str, list[str]] = {
-    "shutdown": ["shutdown", "/s", "/t", "0"],
-    "restart": ["shutdown", "/r", "/t", "0"],
-    "hibernate": ["shutdown", "/h"],
+# Arguments to Windows' shutdown.exe, which is run by its full path (see _windows_shutdown_exe).
+_WINDOWS_SHUTDOWN_ARGS: dict[str, list[str]] = {
+    "shutdown": ["/s", "/t", "0"],
+    "restart": ["/r", "/t", "0"],
+    "hibernate": ["/h"],
 }
+
+# How long a system command may take. A command that times out may still be
+# running (a shutdown in progress), so no alternative command is tried after it.
+_COMMAND_TIMEOUT = 10  # seconds
+_TIMED_OUT = f"timed out after {_COMMAND_TIMEOUT} s"
+
+# Private macOS call that locks the screen at once, with no permission needed.
+# The System Events keystroke fallback needs Accessibility access.
+_MACOS_LOGIN_FRAMEWORK = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
+
+# Harmless Apple Events that make macOS ask for the permission a power command
+# needs, while the user is at the screen to answer.
+_MACOS_PERMISSION_PROBES: dict[str, list[str]] = {
+    # Automation: control System Events (shut down, restart).
+    "automation": ["osascript", "-e", 'tell application "System Events" to return name'],
+    # Accessibility: send keystrokes through System Events (lock fallback).
+    "accessibility": ["osascript", "-e", 'tell application "System Events" to keystroke ""'],
+}
+MACOS_PERMISSION_FOR_ACTION: dict[str, str] = {
+    "shutdown": "automation",
+    "restart": "automation",
+    "lock": "accessibility",
+}
+_MACOS_PROBE_TIMEOUT = 120  # seconds: a person has to answer the prompt
 
 
 @dataclass
@@ -135,12 +160,14 @@ def _clean_linux_env() -> dict[str, str]:
     return env
 
 
-def _run_command(cmd: list[str], env: Optional[dict[str, str]] = None) -> tuple[bool, str]:
+def _run_command(
+    cmd: list[str], env: Optional[dict[str, str]] = None, timeout: float = _COMMAND_TIMEOUT
+) -> tuple[bool, str]:
     """Run a system power command with a bounded timeout."""
     kwargs: dict[str, Any] = {
         "capture_output": True,
         "text": True,
-        "timeout": 10,
+        "timeout": timeout,
         "check": False,
     }
     if env is not None:
@@ -151,6 +178,8 @@ def _run_command(cmd: list[str], env: Optional[dict[str, str]] = None) -> tuple[
 
     try:
         res = subprocess.run(cmd, **kwargs)
+    except subprocess.TimeoutExpired:
+        return False, _TIMED_OUT
     except OSError as exc:
         return False, str(exc)
     except subprocess.SubprocessError as exc:
@@ -162,9 +191,15 @@ def _run_command(cmd: list[str], env: Optional[dict[str, str]] = None) -> tuple[
     return False, detail
 
 
+def _windows_shutdown_exe() -> str:
+    """Full path to shutdown.exe, so no shutdown.exe in the app or current folder runs instead."""
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(system_root, "System32", "shutdown.exe")
+
+
 def _execute_windows(action: str) -> tuple[bool, str]:
-    if action in _WINDOWS_SUBPROCESS_COMMANDS:
-        return _run_command(_WINDOWS_SUBPROCESS_COMMANDS[action])
+    if action in _WINDOWS_SHUTDOWN_ARGS:
+        return _run_command([_windows_shutdown_exe(), *_WINDOWS_SHUTDOWN_ARGS[action]])
     import ctypes
 
     windll = getattr(ctypes, "windll", None)
@@ -184,16 +219,50 @@ def _execute_linux(action: str) -> tuple[bool, str]:
     candidates = _LINUX_COMMANDS.get(action, ())
     env = _clean_linux_env()
     search_path = env.get("PATH")
+    errors: list[str] = []
     for cmd in candidates:
         exe = shutil.which(cmd[0], path=search_path)
-        if exe:
-            return _run_command([exe, *cmd[1:]], env=env)
+        if not exe:
+            continue
+        ok, detail = _run_command([exe, *cmd[1:]], env=env)
+        if ok or detail == _TIMED_OUT:
+            return ok, detail
+        # Present but refused (no session for loginctl, polkit, ...): try the next one.
+        errors.append(f"{cmd[0]}: {detail}")
+    if errors:
+        return False, "; ".join(errors)
     return False, f"No supported system command found for '{action}'"
+
+
+def _macos_lock_function() -> Optional[Any]:
+    """login.framework's SACLockScreenImmediate, or None if this macOS doesn't have it.
+
+    CDLL rather than a file check: recent macOS keeps system frameworks only in
+    the dyld shared cache, where dlopen finds them but the file doesn't exist.
+    """
+    import ctypes
+
+    try:
+        lock = ctypes.CDLL(_MACOS_LOGIN_FRAMEWORK).SACLockScreenImmediate
+    except (OSError, AttributeError) as exc:
+        logger.info(f"[PowerControl] SACLockScreenImmediate unavailable ({exc}); using System Events")
+        return None
+    lock.restype = ctypes.c_int
+    lock.argtypes = []
+    return lock
+
+
+def _lock_macos_immediately() -> bool:
+    """Lock the screen at once without any permission. False if unavailable or failed."""
+    lock = _macos_lock_function()
+    return lock is not None and lock() == 0
 
 
 def _execute_macos(action: str) -> tuple[bool, str]:
     if action == "hibernate":
         return False, "Hibernate is not supported on macOS"
+    if action == "lock" and _lock_macos_immediately():
+        return True, ""
     cmd = _MACOS_COMMANDS.get(action)
     if not cmd:
         return False, f"Unsupported action: {action}"
@@ -211,6 +280,28 @@ def execute_power_action(action: str, platform_name: Optional[str] = None) -> tu
     if plat == "darwin":
         return _execute_macos(action)
     return _execute_linux(action)
+
+
+def macos_permission_needed(action: str, platform_name: Optional[str] = None) -> Optional[str]:
+    """The macOS permission ('automation' or 'accessibility') `action` needs; None if none."""
+    if (platform_name or sys.platform) != "darwin":
+        return None
+    permission = MACOS_PERMISSION_FOR_ACTION.get(action)
+    if permission == "accessibility" and _macos_lock_function() is not None:
+        return None  # locks without the System Events keystroke
+    return permission
+
+
+def request_macos_permission(permission: str) -> tuple[bool, str]:
+    """Make macOS ask for `permission` now and report whether Prism has it.
+
+    Blocks until the user answers the prompt (up to two minutes): call it off the
+    GUI thread. With the permission already given or denied, it returns at once.
+    """
+    cmd = _MACOS_PERMISSION_PROBES.get(permission)
+    if not cmd:
+        return False, f"Unknown permission: {permission}"
+    return _run_command(cmd, timeout=_MACOS_PROBE_TIMEOUT)
 
 
 # ── MAC address detection & validation ────────────────────────────────────────
