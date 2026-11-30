@@ -338,6 +338,40 @@ def resolve_logged_in_entity(device_name: str, entities: list[dict]) -> str:
     return expected
 
 
+# Logged-in sensors of any Prism PC: ours, ours from an older registration
+# (Home Assistant appends _2, _3 ... to a repeated name), or another PC's.
+_LOGGED_IN_ENTITY_RE = re.compile(r"^sensor\.\w*logged_in(?:_\d+)?$")
+
+
+async def find_logged_in_entity(ha_client: Any, webhook_id: str, device_name: str, entities: list[dict]) -> str:
+    """This PC's logged_in sensor, found by its registry unique_id; else resolve_logged_in_entity's guess.
+
+    A PC that registered again (for example after a Home Assistant URL change in
+    an older version) leaves the old, dead sensor at the expected entity id, and
+    the current one gets a _2 suffix. Only the unique_id, "<webhook_id>_logged_in",
+    tells them apart.
+    """
+    candidates = [
+        eid
+        for entry in entities
+        if isinstance(entry, dict)
+        and isinstance(eid := entry.get("entity_id"), str)
+        and _LOGGED_IN_ENTITY_RE.fullmatch(eid)
+    ]
+    if webhook_id and candidates:
+        ok, result = await ha_client.ws_command(
+            {"type": "config/entity_registry/get_entries", "entity_ids": candidates}
+        )
+        if ok and isinstance(result, dict):
+            wanted = f"{webhook_id}_logged_in"
+            for eid, reg in result.items():
+                if isinstance(reg, dict) and reg.get("platform") == "mobile_app" and reg.get("unique_id") == wanted:
+                    return eid
+        else:
+            logger.warning("[PowerControl] Entity registry lookup failed; using the expected sensor name")
+    return resolve_logged_in_entity(device_name, entities)
+
+
 def has_wake_on_lan_service(services: list[dict]) -> bool:
     """True if Home Assistant has the `wake_on_lan.send_magic_packet` service loaded."""
     for entry in services:
@@ -544,7 +578,7 @@ async def create_ha_power_switch(
     services = await ha_client.get_services()
     entities = await ha_client.get_entities()
     notify_service = resolve_notify_service(device_name, services)
-    logged_in_entity = resolve_logged_in_entity(device_name, entities)
+    logged_in_entity = await find_logged_in_entity(ha_client, webhook_id, device_name, entities)
     wol_available = has_wake_on_lan_service(services)
 
     state_template = f"{{{{ is_state('{logged_in_entity}', 'logged-in') }}}}"

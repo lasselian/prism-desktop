@@ -206,6 +206,41 @@ class HAClient:
             self.logger.error(f"HA request {method} {path} failed: {detail}")
             return 0, detail
 
+    async def ws_command(self, command: dict, timeout: float = 10) -> tuple[bool, object]:
+        """Send one command over a short-lived WebSocket. Returns (success, result or error message).
+
+        For the few commands Home Assistant only offers over the WebSocket API,
+        such as entity registry lookups. Goes to the URL in use, like REST requests.
+        """
+        if not self.url or not self.token:
+            return False, "URL and token are required"
+        try:
+            return await asyncio.wait_for(self._ws_exchange(command), timeout=timeout)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError) as e:
+            detail = str(e) or type(e).__name__
+            self.logger.warning(f"HA WebSocket command {command.get('type')} failed: {detail}")
+            return False, detail
+
+    async def _ws_exchange(self, command: dict) -> tuple[bool, object]:
+        from core.ha_websocket import websocket_url
+
+        async with self._get_session().ws_connect(websocket_url(self.url)) as ws:
+            msg = await ws.receive_json()
+            if msg.get("type") != "auth_required":
+                return False, "Unexpected WebSocket greeting"
+            await ws.send_json({"type": "auth", "access_token": self.token})
+            msg = await ws.receive_json()
+            if msg.get("type") != "auth_ok":
+                return False, "Authentication failed"
+            await ws.send_json({"id": 1, **command})
+            while True:
+                msg = await ws.receive_json()
+                if msg.get("id") == 1 and msg.get("type") == "result":
+                    if msg.get("success"):
+                        return True, msg.get("result")
+                    error = msg.get("error")
+                    return False, error.get("message", "") if isinstance(error, dict) else "Command failed"
+
     async def get_config_entries(self) -> tuple[int, object]:
         """List Home Assistant config entries."""
         return await self._request_json("GET", "/api/config/config_entries/entry")
