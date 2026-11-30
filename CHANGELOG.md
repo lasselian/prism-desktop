@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9
 
 ### Glass UI on GNOME
 
@@ -23,6 +23,10 @@
 - Press **Ctrl+K** while the dashboard is open to search all your Home Assistant entities and trigger one without giving it a tile. Lights, switches, fans and similar toggle; scenes, scripts and buttons run; automations trigger; locks, covers, media players, vacuums and mowers do their usual tile action; cameras open in picture-in-picture.
 - Use the arrow keys to pick a result and Enter to trigger it. Shift+Enter triggers it and keeps the search open, and Esc closes it.
 - Change or turn off the shortcut under Settings > Shortcuts. It only works while the dashboard is focused.
+
+### Camera picture-in-picture from Home Assistant
+
+- A Home Assistant automation can now pop up a camera on your desktop, for example when the doorbell rings or motion is detected. Send `command_camera_pip` with the camera's `entity_id` through the Prism device's notify service, with an optional window title and a `duration` in seconds after which the window closes. `command_camera_pip_close` closes one camera window, or all of them. The camera doesn't need a tile on the dashboard, and the window opens without taking focus from what you're doing. The README has examples.
 
 ### PC power control
 
