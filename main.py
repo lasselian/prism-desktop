@@ -97,6 +97,9 @@ STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
 # treating the command as inhibited, and the stall that counts as a resume.
 _RESUME_WATCH = 120  # seconds
 _RESUME_GAP = 10  # seconds
+# After a remote shutdown/restart: if Prism is still running this long after the
+# command succeeded, something (an app with unsaved work, say) stopped it.
+_SHUTDOWN_GRACE = 180  # seconds
 
 if __name__ == '__main__' and TOGGLE_ARG in sys.argv[1:]:
     if send_local_command("toggle"):
@@ -895,9 +898,11 @@ class PrismDesktopApp(QObject):
         old_urls = (self.ha_client.primary_url, self.ha_client.fallback_url)
         token_changed = self.ha_client.token != new_token
         ha_changed = token_changed or old_urls != (new_url, new_fallback_url)
-        # A URL in common (say a fallback was added, or the two were swapped) means
-        # the same Home Assistant, so its registration stays valid.
-        same_instance = not token_changed and bool({*old_urls} & {new_url, new_fallback_url} - {""})
+        # A long-lived token only works on the Home Assistant that issued it, so an
+        # unchanged token means the same instance even at a new address (an IP
+        # replaced by a hostname, say). Registering again there would leave a
+        # duplicate device whose notify service and sensors shadow the live ones.
+        same_instance = not token_changed
         if self.ha_client.token and not new_token:
             # The user emptied the token field. save_config() never writes an empty
             # token, so without this the old one would come back on the next start.
@@ -1460,6 +1465,14 @@ class PrismDesktopApp(QObject):
             # would report the PC as back.
             if time.time() - started < _RESUME_GAP:  # some platforms block until resume
                 await self._wait_for_resume()
+            await self._push_sensor_state(True)
+        elif action in ("shutdown", "restart"):
+            # A shutdown that goes through ends Prism long before this. One that was
+            # stopped would otherwise leave the PC showing as logged out.
+            await asyncio.sleep(_SHUTDOWN_GRACE)
+            logger.warning(
+                f"[PowerControl] Still running {_SHUTDOWN_GRACE} s after '{action}'; it was likely cancelled"
+            )
             await self._push_sensor_state(True)
 
     @staticmethod

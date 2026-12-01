@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.9
 
 ### Glass UI on GNOME
+
+![The Prism dashboard with frosted Glass UI on GNOME](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/glass-ui-gnome.png)
 
 - Glass UI now works on GNOME 51+ (Wayland) using Mutter's native `ext-background-effect-v1` background blur, with frosted glass behind the dashboard, settings, editor, and Assist chat.
 - Switching Glass UI on or off on GNOME switches between native Wayland and XWayland on restart, with a one-click Restart button in the notification drawer.
@@ -20,14 +22,28 @@
 
 ### Entity quick search
 
+![Entity quick search opened with Ctrl+K, filtering and triggering an entity](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/quick-search.gif)
+
 - Press **Ctrl+K** while the dashboard is open to search all your Home Assistant entities and trigger one without giving it a tile. Lights, switches, fans and similar toggle; scenes, scripts and buttons run; automations trigger; locks, covers, media players, vacuums and mowers do their usual tile action; cameras open in picture-in-picture.
 - Use the arrow keys to pick a result and Enter to trigger it. Shift+Enter triggers it and keeps the search open, and Esc closes it.
 - Change or turn off the shortcut under Settings > Shortcuts. It only works while the dashboard is focused.
 
+### Camera picture-in-picture from Home Assistant
+
+![A camera picture-in-picture window opened by a Home Assistant automation](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/camera-pip-from-home-assistant.png)
+
+- A Home Assistant automation can now pop up a camera on your desktop, for example when the doorbell rings or motion is detected. Send `command_camera_pip` with the camera's `entity_id` through the Prism device's notify service, with an optional window title and a `duration` in seconds after which the window closes. `command_camera_pip_close` closes one camera window, or all of them. The camera doesn't need a tile on the dashboard, and the window opens without taking focus from what you're doing. The README has examples.
+
 ### PC power control
 
+![The Power Control page in Prism settings](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/power-control.png)
+
 - Home Assistant can now shut down, restart, sleep, hibernate or lock this PC (hibernate is not available on macOS). Every command is off until you turn it on under Settings > Power Control.
-- A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown and the "logged in" sensor the switch reads its state from. If a command fails, or the PC wakes up again, Home Assistant sees the PC as logged in again.
+- A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown and the "logged in" sensor the switch reads its state from. If a command fails, or the PC wakes up again, Home Assistant sees the PC as logged in again. So does a shutdown or restart that something cancelled, such as an app with unsaved work, after three minutes.
+- The switch always reads this PC's own "logged in" sensor, even when Home Assistant still has an old one from an earlier registration of the same PC.
+- On macOS, lock works without any extra permission. Turning on shut down, restart or lock asks macOS for the permission it needs right away, while you're at the screen to answer, instead of when the first command arrives. If macOS refuses, Settings shows where to allow it.
+- On Linux, if the system refuses the first command for an action, Prism tries the next one. For example, it locks with `xdg-screensaver` when `loginctl` can't lock the session.
+- The Power Control settings are translated into every language Prism supports.
 
 ### Notifications
 
@@ -35,6 +51,7 @@
 
 ### Fixes
 
+- Changing the Home Assistant URL, for example from an IP address to a hostname, no longer registers this PC with Home Assistant a second time. The duplicate device could take over notifications and commands meant for this PC. Prism now keeps its registration whenever the token stays the same, because a token only works on the Home Assistant that issued it.
 - Error handling now catches only the errors it expects, so a real bug is no longer silently ignored. Unexpected errors in the Home Assistant connection, the updater and the connection test now leave a traceback in `prism.log`. Thanks to [@aubierr](https://github.com/aubierr), who made this change first in their fork, `aubierr/prism-desktop`.
 - The shortcut and icon code now logs to `prism.log` instead of printing to a console that packaged builds don't have. Thanks to [@aubierr](https://github.com/aubierr), who made this change first in their fork, `aubierr/prism-desktop`.
 
