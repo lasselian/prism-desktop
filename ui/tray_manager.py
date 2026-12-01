@@ -21,6 +21,7 @@ class TraySignals(QObject):
 
     left_clicked = pyqtSignal()
     quit_clicked = pyqtSignal()
+    reset_position_clicked = pyqtSignal()
 
 
 class TrayManager:
@@ -38,6 +39,8 @@ class TrayManager:
 
         self._tray: Optional[QSystemTrayIcon] = None
         self._menu: Optional[QMenu] = None
+        self._reset_pos_action = None
+        self._reset_pos_visible = False
 
         # Qt signals (same interface as before — callers connect to these)
         self.signals = TraySignals()
@@ -131,6 +134,9 @@ class TrayManager:
         self._menu.setStyleSheet(self._menu_stylesheet())
         show_action = self._menu.addAction(t("tray.show_dashboard"))
         show_action.triggered.connect(lambda _checked=False: self.signals.left_clicked.emit())
+        self._reset_pos_action = self._menu.addAction(t("tray.reset_position"))
+        self._reset_pos_action.triggered.connect(lambda _checked=False: self.signals.reset_position_clicked.emit())
+        self._reset_pos_action.setVisible(self._reset_pos_visible)
         self._menu.addSeparator()
         quit_action = self._menu.addAction(t("tray.quit"))
         quit_action.triggered.connect(lambda _checked=False: self.signals.quit_clicked.emit())
@@ -166,6 +172,7 @@ class TrayManager:
             self._tray.hide()
             self._tray = None
         self._menu = None
+        self._reset_pos_action = None
 
     # ------------------------------------------------------------------
     # Updates
@@ -178,6 +185,12 @@ class TrayManager:
             self._tray.setIcon(self._to_qicon(self.create_icon_image()))
         if self._menu:
             self._menu.setStyleSheet(self._menu_stylesheet())
+
+    def set_reset_position_visible(self, visible: bool):
+        """Show "Reset window position" only while the window can be moved."""
+        self._reset_pos_visible = visible
+        if self._reset_pos_action is not None:
+            self._reset_pos_action.setVisible(visible)
 
     def geometry(self) -> QRect:
         """Return the tray icon geometry when available."""
