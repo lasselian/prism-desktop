@@ -50,6 +50,7 @@ from core.worker_threads import ConnectionTestThread
 from ui.icons import Icons, get_mdi_font
 from ui.utils.wayland_blur import is_glass_ui_supported, is_gnome_glass_supported
 from services.update_checker import UpdateCheckerThread
+from ui import window_placement
 from services.location_manager import (
     is_geoclue2_available,
     ensure_desktop_file,
@@ -892,6 +893,10 @@ class SettingsWidget(QWidget):
         self.pin_check.toggled.connect(self._on_pin_toggled)
         toggle_form.addRow("", self.pin_check)
 
+        self.movable_window_check = ToggleSwitch(t("settings.appearance.movable_window_toggle"))
+        self.movable_window_check.setToolTip(t("settings.appearance.movable_window_tooltip"))
+        toggle_form.addRow("", self.movable_window_check)
+
         vbox.addWidget(toggle_frame)
 
         return container
@@ -1594,6 +1599,7 @@ class SettingsWidget(QWidget):
         self.glass_ui_check.setChecked(bool(app.get('glass_ui', False)) and is_glass_ui_supported())
         self._update_glass_restart_note()
         self.pin_check.setChecked(app.get('pin_window', False))
+        self.movable_window_check.setChecked(window_placement.is_enabled(self.config))
 
         pages = app.get('pages', 3)
         self.pages_combo.setCurrentIndex(max(0, min(pages - 1, self.pages_combo.count() - 1)))
@@ -1704,10 +1710,13 @@ class SettingsWidget(QWidget):
                 'refresh_indicators': self.refresh_indicator_check.isChecked(),
                 'glass_ui': self.glass_ui_check.isChecked(),
                 'pin_window': self.pin_check.isChecked(),
+                window_placement.ENABLED_KEY: self.movable_window_check.isChecked(),
                 'pages': self.pages_combo.currentIndex() + 1,
                 'language': new_language,
             }
         )
+        if not self.movable_window_check.isChecked():
+            window_placement.clear_anchor(self.config)  # back next to the tray
 
         if sys.platform in ('win32', 'linux'):
             new_location_enabled = self.location_check.isChecked()
