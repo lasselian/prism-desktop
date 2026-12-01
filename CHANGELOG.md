@@ -4,6 +4,8 @@
 
 ### Glass UI on GNOME
 
+![The Prism dashboard with frosted Glass UI on GNOME](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/glass-ui-gnome.png)
+
 - Glass UI now works on GNOME 51+ (Wayland) using Mutter's native `ext-background-effect-v1` background blur, with frosted glass behind the dashboard, settings, editor, and Assist chat.
 - Switching Glass UI on or off on GNOME switches between native Wayland and XWayland on restart, with a one-click Restart button in the notification drawer.
 - The dashboard anchors to the tray corner with smooth fade-in and fade-out transitions, works cleanly alongside GNOME Shell extensions such as Blur my Shell, and camera picture-in-picture windows can be dragged and resized natively on Wayland.
@@ -20,15 +22,21 @@
 
 ### Entity quick search
 
+![Entity quick search opened with Ctrl+K, filtering and triggering an entity](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/quick-search.gif)
+
 - Press **Ctrl+K** while the dashboard is open to search all your Home Assistant entities and trigger one without giving it a tile. Lights, switches, fans and similar toggle; scenes, scripts and buttons run; automations trigger; locks, covers, media players, vacuums and mowers do their usual tile action; cameras open in picture-in-picture.
 - Use the arrow keys to pick a result and Enter to trigger it. Shift+Enter triggers it and keeps the search open, and Esc closes it.
 - Change or turn off the shortcut under Settings > Shortcuts. It only works while the dashboard is focused.
 
 ### Camera picture-in-picture from Home Assistant
 
+![A camera picture-in-picture window opened by a Home Assistant automation](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/camera-pip-from-home-assistant.png)
+
 - A Home Assistant automation can now pop up a camera on your desktop, for example when the doorbell rings or motion is detected. Send `command_camera_pip` with the camera's `entity_id` through the Prism device's notify service, with an optional window title and a `duration` in seconds after which the window closes. `command_camera_pip_close` closes one camera window, or all of them. The camera doesn't need a tile on the dashboard, and the window opens without taking focus from what you're doing. The README has examples.
 
 ### PC power control
+
+![The Power Control page in Prism settings](https://raw.githubusercontent.com/lasselian/prism-desktop/1.9/docs/images/1.9/power-control.png)
 
 - Home Assistant can now shut down, restart, sleep, hibernate or lock this PC (hibernate is not available on macOS). Every command is off until you turn it on under Settings > Power Control.
 - A button there creates an on/off switch for the PC in Home Assistant. "On" uses Wake-on-LAN, "off" shuts the PC down, and creating the switch turns on remote shutdown and the "logged in" sensor the switch reads its state from. If a command fails, or the PC wakes up again, Home Assistant sees the PC as logged in again. So does a shutdown or restart that something cancelled, such as an app with unsaved work, after three minutes.
