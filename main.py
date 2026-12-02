@@ -133,7 +133,6 @@ from ui.grid_layout_engine import is_real_button, plan_move
 from ui.widgets.dashboard_button import pip_camera_entity
 
 from ui.tray_manager import TrayManager
-from ui import window_placement
 from services.notifications import NotificationManager
 from services.input_manager import InputManager, ButtonShortcutManager
 from services.assist_controller import AssistController
@@ -534,7 +533,7 @@ class PrismDesktopApp(QObject):
         )
         self.tray_manager.start()
         self.tray_manager.signals.reset_position_clicked.connect(self.dashboard.reset_window_position)
-        self.tray_manager.set_reset_position_visible(window_placement.is_enabled(self.config))
+        self.tray_manager.set_reset_position_visible(self.dashboard.window_move_available())
 
         self.theme_manager.theme_changed.connect(self.tray_manager.set_theme)
 
@@ -971,7 +970,7 @@ class PrismDesktopApp(QObject):
         # Re-apply camera images after rebuild
         self.dashboard.apply_camera_cache(self._camera_cache)
         if self.tray_manager:
-            self.tray_manager.set_reset_position_visible(window_placement.is_enabled(self.config))
+            self.tray_manager.set_reset_position_visible(self.dashboard.window_move_available())
         if self.dashboard.isVisible():
             self.dashboard.refresh_tray_anchor(move_now=True, tray_geometry=self._tray_geometry())
 
