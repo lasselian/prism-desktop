@@ -8,6 +8,11 @@
 - While it is on, the tray menu has a **Reset window position** item that puts the dashboard back next to the tray. Turning the option off does the same.
 - With Glass UI on GNOME, the dashboard stays next to the tray: it can't be moved there.
 
+### Power control buttons in Home Assistant
+
+- Every remote command turned on under Settings > Power Control (shut down, restart, sleep, hibernate, lock) now gets a button on the PC's device page in Home Assistant, next to the power switch. Pressing it sends the command to the PC.
+- Turning a command off only disables its button, so its history and the automations that use it are kept; turning it on again enables it. Prism never deletes a button.
+
 ## 1.9
 
 ### Glass UI on GNOME

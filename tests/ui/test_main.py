@@ -106,6 +106,10 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj._assist_opened_dashboard = True
     obj.camera_pip = FakePip()
     obj._available_entities = []
+    # Power buttons are tested in services/test_power_buttons.py
+    from unittest.mock import AsyncMock
+
+    obj._sync_power_buttons = AsyncMock()
     monkeypatch.setattr(main_mod.PrismDesktopApp, '_pid_file_path', lambda self: tmp_path / "prism.pid")
     return obj
 
@@ -552,6 +556,7 @@ async def test_settings_change_keeps_registration_for_the_same_instance(main_mod
         _ws_connected=True,
         theme_manager=NS(set_theme=lambda *_: None),
         _sync_mobile_app_features=AsyncMock(),
+        _sync_power_buttons=AsyncMock(),
         _restart_ha_connections=AsyncMock(),
     )
     rec._adopt_config = lambda cfg: False
@@ -857,6 +862,7 @@ async def test_settings_change_announces_what_glass_ui_needs(
         _ws_connected=True,
         theme_manager=NS(set_theme=lambda *_: None),
         _sync_mobile_app_features=AsyncMock(),
+        _sync_power_buttons=AsyncMock(),
     )
     rec._adopt_config = lambda cfg: main_mod.PrismDesktopApp._adopt_config(rec, cfg)
     rec._notify_glass_ui_change = lambda *a: main_mod.PrismDesktopApp._notify_glass_ui_change(rec, *a)
