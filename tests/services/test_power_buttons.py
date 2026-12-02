@@ -141,6 +141,24 @@ def test_needs_sync_when_the_toggles_changed_since_the_last_good_sync():
     assert not needs_sync(_config(synced=[]))
 
 
+def test_needs_no_sync_while_no_command_is_enabled_and_no_button_exists():
+    assert not needs_sync(_config())  # fresh config, Power Control unused
+    assert needs_sync(_config(entries={"lock": "e2"}))  # a button left to disable
+
+
+class NoRequests:
+    """An HAClient that fails the test on any request."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"unexpected Home Assistant request: {name}")
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_sync_makes_no_request_while_no_command_is_enabled_and_no_button_exists(refresh):
+    result, saves = _sync(NoRequests(), _config(), refresh=refresh)
+    assert not result.errors and not result.created and not saves
+
+
 def test_button_form_presses_the_command_on_this_pc():
     form = build_button_form_data(
         BUTTON_SCHEMA, name="PC Restart", notify_service="notify.mobile_app_pc", action="restart", device_id="dev1"
@@ -158,6 +176,11 @@ def test_button_form_leaves_out_fields_the_schema_lacks():
         [{"name": "press"}], name="PC Sleep", notify_service="notify.x", action="sleep", device_id="dev1"
     )
     assert set(form) == {"press"}
+
+
+def test_button_form_sends_no_device_id_when_the_schema_is_empty():
+    form = build_button_form_data([], name="PC Lock", notify_service="notify.x", action="lock", device_id="dev1")
+    assert "device_id" not in form and form["name"] == "PC Lock"
 
 
 def test_sync_creates_a_linked_button_per_enabled_command():
@@ -267,3 +290,19 @@ def test_a_failed_creation_is_retried_on_the_next_sync():
     assert config["power_control"]["button_entry_ids"] == {}
     assert "button_actions" not in config["power_control"]
     assert needs_sync(config)
+
+
+def test_first_buttons_skip_the_helper_lookup_and_report_home_assistants_error():
+    ha = FakeHA()
+
+    async def admin_only():
+        raise AssertionError("no helper lookup before the first button")
+
+    async def refuse(handler):
+        return 403, {"message": "Forbidden"}
+
+    ha.get_config_entries = admin_only
+    ha.start_config_flow = refuse
+    result, _ = _sync(ha, _config("shutdown"))
+
+    assert result.errors == {"shutdown": "Home Assistant rejected the request (admin token required)"}

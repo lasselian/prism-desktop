@@ -1524,8 +1524,6 @@ class PrismDesktopApp(QObject):
             # Creating the switch turns send_logged_in on; report the state now
             # so the switch doesn't read off until the next reconnect.
             await self._push_sensor_state(True)
-            # The switch button also repairs the command buttons.
-            await self._sync_power_buttons(refresh=True)
 
         if self.dashboard:
             if getattr(self.dashboard, 'settings_widget', None):
@@ -1533,6 +1531,11 @@ class PrismDesktopApp(QObject):
             from ui.notifications import notify_power_switch_result
 
             notify_power_switch_result(self.dashboard, result)
+
+        if result.ok:
+            # The switch button also repairs the command buttons; after the
+            # result is shown, so the switch button doesn't wait for them.
+            await self._sync_power_buttons(refresh=True)
 
     @pyqtSlot()
     def on_ws_connected(self):

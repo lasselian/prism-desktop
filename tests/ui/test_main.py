@@ -510,17 +510,22 @@ class _Recorder:
         return record
 
 
+_POWER_IDS = {'switch_entry_id': 'e', 'button_entry_ids': {'lock': 'b1'}, 'button_actions': ['lock']}
+
+
 async def test_restart_ha_connections_order(main_mod):
     from unittest import mock
 
     rec = _Recorder(
-        config={'mobile_app': {'webhook_id': 'abc'}},
+        config={'mobile_app': {'webhook_id': 'abc'}, 'power_control': dict(_POWER_IDS, allow_lock=True)},
         ha_client=mock.Mock(close=mock.AsyncMock()),
         camera_pip=mock.Mock(),
     )
     rec.camera_pip.reconnect_all.side_effect = lambda: rec.calls.append('reconnect_all')
     await main_mod.PrismDesktopApp._restart_ha_connections(rec)
     assert 'webhook_id' not in rec.config['mobile_app']
+    # The switch and buttons belong to the old instance; the settings stay.
+    assert rec.config['power_control'] == {'allow_lock': True}
     assert rec.calls == [
         '_stop_location_loop',
         '_stop_metrics_loop',
@@ -571,13 +576,13 @@ async def test_restart_keeping_registration(main_mod):
     from unittest import mock
 
     rec = _Recorder(
-        config={'mobile_app': {'webhook_id': 'abc'}, 'power_control': {'switch_entry_id': 'e'}},
+        config={'mobile_app': {'webhook_id': 'abc'}, 'power_control': dict(_POWER_IDS)},
         ha_client=mock.Mock(close=mock.AsyncMock()),
         camera_pip=mock.Mock(),
     )
     await main_mod.PrismDesktopApp._restart_ha_connections(rec, keep_registration=True)
     assert rec.config['mobile_app'] == {'webhook_id': 'abc'}
-    assert rec.config['power_control'] == {'switch_entry_id': 'e'}
+    assert rec.config['power_control'] == _POWER_IDS
 
 
 def test_follow_websocket_url_switches_and_restarts_streams(main_mod):
@@ -814,10 +819,13 @@ async def test_create_power_switch_wires_result_to_settings_and_toast(app, main_
     app.dashboard.settings_widget = SimpleNamespace(on_power_switch_result=results.append)
     monkeypatch.setattr(main_mod, 'create_ha_power_switch', fake_create)
     monkeypatch.setattr(notifications, 'notify_power_switch_result', lambda dash, r: toasts.append((dash, r)))
+    # The buttons are repaired only once the result is shown.
+    app._sync_power_buttons.side_effect = lambda **kw: toasts.append('buttons')
 
     await app._create_power_switch('AA:BB:CC:DD:EE:FF')
     assert results == [res]
-    assert toasts == [(app.dashboard, res)]
+    assert toasts == [(app.dashboard, res), 'buttons']
+    app._sync_power_buttons.assert_awaited_once_with(refresh=True)
 
 
 # -- Glass UI ----------------------------------------------------------------
