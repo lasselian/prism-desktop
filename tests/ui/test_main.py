@@ -1,0 +1,888 @@
+import asyncio
+import json
+import runpy
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PyQt6.QtCore import QObject, QRect
+
+
+@pytest.fixture(scope="module")
+def main_mod(tmp_path_factory):
+    import core.utils as cu
+
+    original = cu.get_config_path
+    cfg_dir = tmp_path_factory.mktemp("maincfg")
+    cu.get_config_path = lambda filename="config.json": cfg_dir / filename
+    try:
+        import main
+    finally:
+        cu.get_config_path = original
+    return main
+
+
+class FakeDash:
+    def __init__(self, cols=4, rows=2, page=0):
+        self.cols, self.rows, self.current_page = cols, rows, page
+        self.entity_states = {}
+        self.set_calls = []
+        self.media = []
+        self.updates = []
+        self.empty = {}
+        self.focus = []
+        self.refreshed = 0
+        self.toggled = []
+        self.cache_applied = 0
+        self._visible = False
+
+    def set_buttons(self, buttons, appearance):
+        self.set_calls.append((list(buttons), appearance))
+
+    def update_media_art(self, eid, pm):
+        self.media.append((eid, pm))
+
+    def update_entity_state(self, eid, state, live=False):
+        self.updates.append((eid, live))
+
+    def find_first_empty_slot_on_page(self, page, sx, sy):
+        return self.empty.get((page, sx, sy), (-1, -1))
+
+    def refresh_pin_buttons(self):
+        self.refreshed += 1
+
+    def set_ignore_focus_loss(self, v):
+        self.focus.append(v)
+
+    def isVisible(self):
+        return self._visible
+
+    def apply_camera_cache(self, cache):
+        self.cache_applied += 1
+
+    def toggle(self, geo):
+        self.toggled.append(geo)
+
+    show_toast = show_confirm = lambda *a, **k: None
+
+
+class FakePip:
+    def __init__(self):
+        self.entities, self.remote = [], set()
+        self.opened, self.closed, self.closed_all = [], [], 0
+
+    def open(self, entity_id, title="", *, duration=None, remote=False):
+        self.opened.append((entity_id, title, duration, remote))
+
+    def close(self, entity_id):
+        self.closed.append(entity_id)
+
+    def close_all(self):
+        self.closed_all += 1
+
+    def open_entities(self):
+        return list(self.entities)
+
+    def is_remote(self, entity_id):
+        return entity_id in self.remote
+
+
+@pytest.fixture
+def app(main_mod, qapp, tmp_path, monkeypatch):
+    obj = main_mod.PrismDesktopApp.__new__(main_mod.PrismDesktopApp)
+    QObject.__init__(obj)
+    obj.config = {'buttons': [], 'appearance': {}}
+    obj.ha_client = main_mod.HAClient()
+    obj.saved = 0
+    obj.config_manager = SimpleNamespace(save_config=lambda: setattr(obj, 'saved', obj.saved + 1))
+    obj.dashboard = FakeDash()
+    obj.tray_manager = None
+    obj._pin_lock = asyncio.Lock()
+    obj._media_art_cache = {}
+    obj._camera_cache = {}
+    obj._image_pic_paths = {}
+    obj._welcome_banner = None
+    obj._assist_opened_dashboard = True
+    obj.camera_pip = FakePip()
+    obj._available_entities = []
+    monkeypatch.setattr(main_mod.PrismDesktopApp, '_pid_file_path', lambda self: tmp_path / "prism.pid")
+    return obj
+
+
+def test_arg_constants(main_mod):
+    assert (main_mod.TOGGLE_ARG, main_mod.ASSIST_ARG, main_mod.WELCOME_ARG) == ("--toggle", "--assist", "--welcome")
+    assert 'entity_id' in main_mod.PRINTER_ENTITY_KEYS
+    assert 'scene' in main_mod.STATELESS_TRIGGER_DOMAINS
+
+
+@pytest.mark.parametrize(
+    "arg,cmd,sent,code",
+    [
+        ("--toggle", "toggle", True, 0),
+        ("--toggle", "toggle", False, 1),
+        ("--assist", "assist", True, 0),
+        ("--assist", "assist", False, 1),
+    ],
+)
+def test_cli_args_forward_command_without_starting_ui(main_mod, monkeypatch, tmp_path, capsys, arg, cmd, sent, code):
+    import core.utils as cu
+    import services.local_ipc as ipc
+
+    calls = []
+    monkeypatch.setattr(ipc, 'send_local_command', lambda c: calls.append(c) or sent)
+    monkeypatch.setattr(cu, 'get_config_path', lambda filename="config.json": tmp_path / filename)
+    monkeypatch.setattr(sys, 'argv', ['main.py', arg])
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(str(Path(main_mod.__file__)), run_name='__main__')
+    assert exc.value.code == code
+    assert calls == [cmd]
+    assert ("No running" in capsys.readouterr().out) is (not sent)
+
+
+def test_read_language_from_config(main_mod, monkeypatch, tmp_path):
+    import core.utils as cu
+
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(cu, 'get_config_path', lambda filename="config.json": path)
+    assert main_mod._read_language_from_config() == "en"
+    path.write_text(json.dumps({'appearance': {'language': 'de'}}))
+    assert main_mod._read_language_from_config() == "de"
+    path.write_text(json.dumps({'appearance': {}}))
+    assert main_mod._read_language_from_config() == "en"
+    path.write_text("{broken")
+    assert main_mod._read_language_from_config() == "en"
+
+
+def test_put_cache_evicts_oldest(main_mod):
+    cache = {}
+    for i in range(5):
+        main_mod.PrismDesktopApp._put_cache(cache, i, i, max_size=3)
+    assert list(cache) == [2, 3, 4]
+    main_mod.PrismDesktopApp._put_cache(cache, 2, "new", max_size=3)
+    assert cache[2] == "new" and len(cache) == 3
+
+
+def test_create_task_safe_defers_to_event_loop(main_mod, monkeypatch):
+    seen = []
+    monkeypatch.setattr(main_mod.QTimer, 'singleShot', staticmethod(lambda ms, fn: seen.append((ms, fn))))
+    created = []
+
+    class _FakeTask:
+        def __init__(self):
+            self.callbacks = []
+
+        def add_done_callback(self, cb):
+            self.callbacks.append(cb)
+
+    task = _FakeTask()
+    monkeypatch.setattr(main_mod.asyncio, 'create_task', lambda coro: created.append(coro) or task)
+    main_mod._create_task_safe("coro")
+    assert seen[0][0] == 0 and created == []
+    seen[0][1]()
+    assert created == ["coro"]
+    assert task.callbacks  # kept alive via keep_task until it finishes
+
+
+def test_local_commands_route(app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(type(app), '_toggle_dashboard', lambda self: calls.append("t"))
+    monkeypatch.setattr(type(app), '_open_assist', lambda self: calls.append("a"), raising=False)
+    app._handle_local_command("toggle")
+    app._handle_local_command("assist")
+    app._handle_local_command("bogus")
+    assert calls == ["t", "a"]
+
+
+def test_toggle_dashboard_applies_camera_cache_only_when_hidden(app):
+    app._toggle_dashboard()
+    assert app.dashboard.cache_applied == 1 and app._assist_opened_dashboard is False
+    app.dashboard._visible = True
+    app._toggle_dashboard()
+    assert app.dashboard.cache_applied == 1 and len(app.dashboard.toggled) == 2
+
+
+def test_tray_geometry_defaults_to_empty_rect(app):
+    assert app._tray_geometry() == QRect()
+    app.tray_manager = SimpleNamespace(geometry=lambda: QRect(1, 2, 3, 4))
+    assert app._tray_geometry() == QRect(1, 2, 3, 4)
+
+
+def test_pid_file_written_and_removed(app, tmp_path):
+    app._write_pid_file()
+    assert (tmp_path / "prism.pid").read_text().isdigit()
+    app._remove_pid_file()
+    assert not (tmp_path / "prism.pid").exists()
+    app._remove_pid_file()
+
+
+@pytest.mark.parametrize(
+    "mobile,expected",
+    [
+        ({}, False),
+        ({'send_cpu': True}, True),
+        ({'send_ram': True}, True),
+    ],
+)
+def test_metrics_wanted(app, mobile, expected):
+    app.config['mobile_app'] = mobile
+    assert app._metrics_wanted() is expected
+
+
+def test_sensor_push_skipped_without_webhook_or_when_disabled(app, main_mod, monkeypatch):
+    posts = []
+    monkeypatch.setattr(main_mod.requests, 'post', lambda *a, **k: posts.append((a, k)))
+    app._push_sensor_state_sync(False)
+    app.config.update(mobile_app={'webhook_id': 'w', 'send_logged_in': False}, home_assistant={'url': 'http://ha'})
+    app._push_sensor_state_sync(False)
+    app.config['mobile_app'] = {'webhook_id': 'w'}
+    app.config['home_assistant'] = {'url': ''}
+    app._push_sensor_state_sync(False)
+    assert posts == []
+
+
+def test_sensor_push_posts_to_webhook_and_tolerates_errors(app, main_mod, monkeypatch):
+    posts = []
+    monkeypatch.setattr(
+        main_mod.requests, 'post', lambda url, json=None, timeout=None: posts.append((url, json, timeout))
+    )
+    app.config.update(mobile_app={'webhook_id': 'abc'}, home_assistant={'url': 'http://ha:8123/'})
+    app._push_sensor_state_sync(False)
+    url, payload, timeout = posts[0]
+    assert url == 'http://ha:8123/api/webhook/abc' and timeout == 3
+    assert payload['type'] == 'update_sensor_states'
+
+    def boom(*a, **k):
+        raise OSError("net")
+
+    monkeypatch.setattr(main_mod.requests, 'post', boom)
+    app._push_sensor_state_sync(True)
+
+
+def run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+class FakeClient:
+    def __init__(self, state):
+        self.state = state
+        self.asked = []
+
+    async def get_state(self, eid):
+        self.asked.append(eid)
+        return self.state
+
+
+class FakeDispatcher:
+    def __init__(self):
+        self.clicks = []
+
+    async def handle_button_click(self, cfg):
+        self.clicks.append(cfg)
+
+
+@pytest.fixture
+def clickable(app, monkeypatch):
+    from ui import notifications
+
+    app.toasts = []
+    monkeypatch.setattr(notifications, 'notify_entity_unavailable', lambda d, label: app.toasts.append(label))
+    app.service_dispatcher = FakeDispatcher()
+    return app
+
+
+def test_pin_window_click_toggles_and_saves(clickable):
+    clickable.ha_client = FakeClient(None)
+    run(clickable._handle_button_click({'type': 'pin_window'}))
+    assert clickable.config['appearance']['pin_window'] is True
+    run(clickable._handle_button_click({'type': 'pin_window'}))
+    assert clickable.config['appearance']['pin_window'] is False
+    assert clickable.saved == 2 and clickable.dashboard.refreshed == 2
+    assert clickable.service_dispatcher.clicks == []
+
+
+@pytest.mark.parametrize(
+    "entity,state,blocked",
+    [
+        ("light.k", "unavailable", True),
+        ("light.k", "unknown", True),
+        ("light.k", "on", False),
+        ("scene.s", "unknown", False),
+        ("scene.s", "unavailable", True),
+        ("button.b", "unknown", False),
+    ],
+)
+def test_click_blocked_for_unavailable_entities(clickable, entity, state, blocked):
+    clickable.ha_client = FakeClient({'state': state})
+    cfg = {'entity_id': entity, 'label': ''}
+    run(clickable._handle_button_click(cfg))
+    assert bool(clickable.toasts) is blocked
+    assert (clickable.service_dispatcher.clicks == []) is blocked
+
+
+def test_blocked_label_falls_back_to_title_cased_entity_name(clickable):
+    clickable.ha_client = FakeClient({'state': 'unavailable'})
+    run(clickable._handle_button_click({'entity_id': 'light.living_room'}))
+    assert clickable.toasts == ['Living Room']
+
+
+def test_click_without_entity_dispatches_directly(clickable):
+    clickable.ha_client = FakeClient(None)
+    cfg = {'type': 'script'}
+    run(clickable._handle_button_click(cfg))
+    assert clickable.service_dispatcher.clicks == [cfg] and clickable.ha_client.asked == []
+
+
+def tile(row, col, page=0, **extra):
+    return {'type': 'switch', 'entity_id': f'light.r{row}c{col}p{page}', 'row': row, 'col': col, 'page': page, **extra}
+
+
+def test_reorder_swaps_positions_and_saves(app):
+    a, b = tile(0, 0), tile(0, 1)
+    app.config['buttons'] = [a, b]
+    app.on_buttons_reordered(0, 1)
+    assert (a['row'], a['col']) == (0, 1) and (b['row'], b['col']) == (0, 0)
+    assert app.saved == 1 and len(app.dashboard.set_calls) == 1
+
+
+def test_reorder_moves_to_empty_cell(app):
+    a = tile(0, 0)
+    app.config['buttons'] = [a]
+    app.on_buttons_reordered(0, 5)
+    assert (a['row'], a['col']) == (1, 1)
+
+
+def test_reorder_rejected_when_it_would_overlap(app):
+    wide, other = tile(0, 0, span_x=2), tile(0, 2)
+    app.config['buttons'] = [wide, other]
+    app.on_buttons_reordered(0, 1)
+    assert (wide['row'], wide['col']) == (0, 0) and app.saved == 0
+
+
+def test_reorder_with_no_source_tile_is_noop(app):
+    app.config['buttons'] = [tile(1, 1)]
+    app.on_buttons_reordered(0, 1)
+    assert app.saved == 0 and app.dashboard.set_calls == []
+
+
+def test_reorder_replays_known_states_silently(app, monkeypatch):
+    app.config['buttons'] = [tile(0, 0)]
+    app.dashboard.entity_states = {'light.x': {'state': 'on', 'attributes': {}}}
+    app.on_buttons_reordered(0, 1)
+    assert app.dashboard.updates == [('light.x', False)]
+
+
+def test_clear_removes_only_tile_on_current_page(app):
+    keep, drop, other_page = tile(0, 1), tile(0, 0), tile(0, 0, page=1)
+    app.config['buttons'] = [keep, drop, other_page]
+    app.on_clear_button_requested(0)
+    assert app.config['buttons'] == [keep, other_page] and app.saved == 1
+
+
+def test_move_to_page_moves_with_original_span(app):
+    src = tile(0, 0, span_x=2)
+    app.config['buttons'] = [src]
+    app.dashboard.empty[(1, 2, 1)] = (1, 0)
+    app.on_move_to_page_requested(0, 1)
+    moved = app.config['buttons'][0]
+    assert (moved['page'], moved['row'], moved['col'], moved['span_x']) == (1, 1, 0, 2)
+
+
+def test_move_to_full_page_notifies_and_keeps_tile(app, monkeypatch):
+    from ui import notifications
+
+    pages = []
+    monkeypatch.setattr(notifications, 'notify_page_full', lambda d, n: pages.append(n))
+    app.config['buttons'] = [tile(0, 0)]
+    app.on_move_to_page_requested(0, 1)
+    assert pages == [2] and app.config['buttons'][0]['page'] == 0
+
+
+def test_move_as_1x1_fallback_asks_for_confirmation(app, monkeypatch):
+    from ui import notifications
+
+    asked = []
+    monkeypatch.setattr(notifications, 'notify_move_as_1x1', lambda d, w, h, p, cb: asked.append((w, h, p, cb)))
+    app.config['buttons'] = [tile(0, 0, span_x=2, span_y=2)]
+    app.dashboard.empty[(1, 1, 1)] = (0, 3)
+    app.on_move_to_page_requested(0, 1)
+    assert asked[0][:3] == (2, 2, 2) and app.config['buttons'][0]['page'] == 0
+    asked[0][3]()
+    moved = app.config['buttons'][0]
+    assert (moved['page'], moved['span_x'], moved['span_y'], moved['col']) == (1, 1, 1, 3)
+
+
+def test_state_change_routes_media_art_and_images(app, monkeypatch, main_mod):
+    tasks = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', lambda coro: (tasks.append(coro), coro.close()))
+    monkeypatch.setattr(type(app), '_fetch_camera_image', lambda self, e: _noop(), raising=False)
+    monkeypatch.setattr(type(app), '_fetch_image_entity', lambda self, e, s: _noop(), raising=False)
+    monkeypatch.setattr(type(app), '_fetch_album_art', lambda self, e, s: _noop(), raising=False)
+    app.on_state_changed('camera.door', {'state': 'idle', 'attributes': {}})
+    app.on_state_changed('image.pic', {'state': 'x', 'attributes': {}})
+    app.on_state_changed('media_player.tv', {'state': 'on', 'attributes': {'entity_picture': '/p'}})
+    app.on_state_changed('media_player.tv2', {'state': 'on', 'attributes': {'media_content_type': 'music'}})
+    app.on_state_changed('sensor.t', {'state': '1', 'attributes': {}}, live=False)
+    assert len(tasks) == 3
+    assert app.dashboard.media == [('media_player.tv2', None)]
+    assert app.dashboard.updates[-1] == ('sensor.t', False) and app.dashboard.updates[0][1] is True
+
+
+async def _noop():
+    return None
+
+
+def test_quit_closes_camera_pips_before_the_session(app, main_mod, monkeypatch, qapp):
+    order = []
+    app.camera_pip = SimpleNamespace(close_all=lambda: order.append("pip"))
+    app.local_command_server = None
+    monkeypatch.setattr(app, "_push_sensor_state_sync", lambda v: None)
+    monkeypatch.setattr(app, "stop_all_threads", lambda: order.append("threads"))
+    monkeypatch.setattr(app, "_remove_pid_file", lambda: None)
+    monkeypatch.setattr(qapp, "quit", lambda: order.append("quit"))
+    app._quit()
+    assert order == ["pip", "threads", "quit"]
+
+
+def test_dashboard_pip_signal_is_wired_to_the_manager(main_mod):
+    import inspect
+
+    src = inspect.getsource(main_mod.PrismDesktopApp.init_ui)
+    assert "camera_pip_requested.connect(self.camera_pip.open)" in src
+
+
+def test_settings_change_reconnects_camera_pips(main_mod):
+    import inspect
+
+    assert "self._restart_ha_connections(" in inspect.getsource(main_mod.PrismDesktopApp._process_settings_change)
+    src = inspect.getsource(main_mod.PrismDesktopApp._restart_ha_connections)
+    assert src.index("self.init_ha_client()") < src.index("self.camera_pip.reconnect_all()")
+
+
+async def test_slow_and_changed_sensor_states(main_mod, monkeypatch):
+    monkeypatch.setattr(main_mod, 'get_system_metrics', lambda: {'cpu_usage': 12, 'ram_usage': 34})
+    monkeypatch.setattr(main_mod, 'collect_system_sensors', lambda ids: {i: f"v-{i}" for i in ids})
+    app = main_mod.PrismDesktopApp
+    states = await app._slow_sensor_states({'send_cpu': True}, {'disk_usage'})
+    assert states == {'cpu_usage': 12, 'disk_usage': 'v-disk_usage'}
+    assert await app._slow_sensor_states({}, set()) == {}
+    assert await app._changed_sensor_states(set(), {}) == {}
+    changed = await app._changed_sensor_states({'mic_in_use', 'camera_in_use'}, {'mic_in_use': 'v-mic_in_use'})
+    assert changed == {'camera_in_use': 'v-camera_in_use'}
+
+
+def test_camera_to_poll_by_tile_type_and_size(main_mod):
+    from types import SimpleNamespace as NS
+
+    app = main_mod.PrismDesktopApp
+    overlay_open = {'value': False}
+    fake = NS(_printer_overlay_shows=lambda eid: overlay_open['value'])
+
+    def btn(config, span=(1, 1)):
+        return NS(config=config, span_x=span[0], span_y=span[1])
+
+    assert app._camera_to_poll(fake, btn({'type': 'camera', 'entity_id': 'camera.door'})) == 'camera.door'
+    assert app._camera_to_poll(fake, btn({'type': 'camera', 'entity_id': 'image.snap'})) is None
+    printer = {'type': '3d_printer', 'printer_camera_entity': 'camera.printer'}
+    assert app._camera_to_poll(fake, btn(printer)) is None  # 1x1 and no overlay: not shown
+    assert app._camera_to_poll(fake, btn(printer, (2, 2))) == 'camera.printer'
+    overlay_open['value'] = True
+    assert app._camera_to_poll(fake, btn(printer)) == 'camera.printer'
+    assert app._camera_to_poll(fake, btn({'type': 'switch'})) is None
+
+
+class _Recorder:
+    """A stand-in self: every attribute is a callable that records its call."""
+
+    def __init__(self, **attrs):
+        self.calls = []
+        self.__dict__.update(attrs)
+
+    def __getattr__(self, name):
+        def record(*args, **kwargs):
+            self.calls.append(name)
+            return None
+
+        return record
+
+
+async def test_restart_ha_connections_order(main_mod):
+    from unittest import mock
+
+    rec = _Recorder(
+        config={'mobile_app': {'webhook_id': 'abc'}},
+        ha_client=mock.Mock(close=mock.AsyncMock()),
+        camera_pip=mock.Mock(),
+    )
+    rec.camera_pip.reconnect_all.side_effect = lambda: rec.calls.append('reconnect_all')
+    await main_mod.PrismDesktopApp._restart_ha_connections(rec)
+    assert 'webhook_id' not in rec.config['mobile_app']
+    assert rec.calls == [
+        '_stop_location_loop',
+        '_stop_metrics_loop',
+        'stop_websocket',
+        'init_ha_client',
+        'reconnect_all',
+        'start_websocket',
+        'fetch_initial_states',
+    ]
+    rec.ha_client.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    'new, restart',
+    [
+        ({'url': 'http://a', 'token': 't'}, None),  # unchanged, although the fallback is not in use
+        ({'url': 'http://a', 'fallback_url': 'https://b/', 'token': 't'}, True),  # fallback added
+        ({'url': 'https://b', 'fallback_url': 'http://a', 'token': 't'}, True),  # moved around
+        ({'url': 'http://other', 'token': 't'}, True),  # same token: same instance at a new address
+        ({'url': 'http://other', 'token': 'new'}, False),
+        ({'url': 'http://a', 'token': 'new'}, False),
+    ],
+)
+async def test_settings_change_keeps_registration_for_the_same_instance(main_mod, new, restart):
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+
+    client = main_mod.HAClient('http://a', 't')
+    rec = _Recorder(
+        _glass_ui_active=False,
+        config={'appearance': {}},
+        ha_client=client,
+        _ws_connected=True,
+        theme_manager=NS(set_theme=lambda *_: None),
+        _sync_mobile_app_features=AsyncMock(),
+        _restart_ha_connections=AsyncMock(),
+    )
+    rec._adopt_config = lambda cfg: False
+    await main_mod.PrismDesktopApp._process_settings_change(rec, {'home_assistant': new})
+    if restart is None:
+        rec._restart_ha_connections.assert_not_awaited()
+    else:
+        rec._restart_ha_connections.assert_awaited_once_with(keep_registration=restart)
+
+
+async def test_restart_keeping_registration(main_mod):
+    from unittest import mock
+
+    rec = _Recorder(
+        config={'mobile_app': {'webhook_id': 'abc'}, 'power_control': {'switch_entry_id': 'e'}},
+        ha_client=mock.Mock(close=mock.AsyncMock()),
+        camera_pip=mock.Mock(),
+    )
+    await main_mod.PrismDesktopApp._restart_ha_connections(rec, keep_registration=True)
+    assert rec.config['mobile_app'] == {'webhook_id': 'abc'}
+    assert rec.config['power_control'] == {'switch_entry_id': 'e'}
+
+
+def test_follow_websocket_url_switches_and_restarts_streams(main_mod):
+    from types import SimpleNamespace as NS
+    from unittest import mock
+
+    client = main_mod.HAClient('http://a', 't', 'https://b')
+    fake = NS(_ha_websocket=NS(active_url='https://b'), ha_client=client, camera_pip=mock.Mock())
+    main_mod.PrismDesktopApp._follow_websocket_url(fake)
+    main_mod.PrismDesktopApp._follow_websocket_url(fake)
+    assert (client.url, client.primary_url) == ('https://b', 'http://a')
+    fake.camera_pip.reconnect_all.assert_called_once()
+    fake._ha_websocket.active_url = 'http://a'
+    main_mod.PrismDesktopApp._follow_websocket_url(fake)
+    assert client.url == 'http://a'
+
+
+async def test_sync_mobile_app_features_starts_and_stops_loops(main_mod):
+    for location, metrics, expected in (
+        (True, True, ['_start_location_loop', '_start_metrics_loop']),
+        (False, False, ['_stop_location_loop', '_stop_metrics_loop']),
+    ):
+        pushed = []
+
+        async def push(value, pushed=pushed):
+            pushed.append(value)
+
+        rec = _Recorder(
+            config={'mobile_app': {'location_enabled': location}},
+            _metrics_wanted=lambda m=metrics: m,
+            _push_sensor_state=push,
+        )
+        await main_mod.PrismDesktopApp._sync_mobile_app_features(rec)
+        assert rec.calls == expected and pushed == [True]
+
+
+def test_apply_shortcut_settings_only_passes_assist_shortcut_when_enabled(main_mod):
+    from unittest import mock
+
+    for enabled, expected in ((True, {'value': 'x'}), (False, {})):
+        rec = _Recorder(
+            config={'shortcut': {'value': 's'}, 'assist': {'enabled': enabled}, 'assist_shortcut': {'value': 'x'}},
+            input_manager=mock.Mock(),
+            assist_input_manager=mock.Mock(),
+        )
+        main_mod.PrismDesktopApp._apply_shortcut_settings(rec)
+        rec.input_manager.update_shortcut.assert_called_once_with({'value': 's'})
+        rec.assist_input_manager.update_shortcut.assert_called_once_with(expected)
+        assert rec.calls == ['_apply_assist_visibility', '_update_button_shortcuts']
+
+
+def test_adopt_config_reports_glass_ui_switching_on(main_mod):
+    from types import SimpleNamespace as NS
+
+    rec = _Recorder(_glass_ui_active=False, config_manager=NS(config=None))
+    assert (
+        main_mod.PrismDesktopApp._adopt_config(rec, {'appearance': {'glass_ui': True, 'temperature_unit': 'f'}}) is True
+    )
+    assert rec._glass_ui_active is True and rec._temperature_unit_initialized is True and 'save_config' in rec.calls
+    assert main_mod.PrismDesktopApp._adopt_config(rec, {'appearance': {'glass_ui': True}}) is False  # already on
+
+
+def test_on_command_received_respects_default_off_and_per_command_opt_in(app, main_mod, monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', lambda coro: (scheduled.append(coro), coro.close()))
+
+    # Off by default
+    app.on_command_received('command_shutdown', {})
+    app.on_command_received('command_unknown', {})
+    assert scheduled == []
+
+    # Enable lock only — shutdown still blocked, lock runs
+    app.config['power_control'] = {'allow_lock': True}
+    app.on_command_received('command_shutdown', {})
+    assert scheduled == []
+    app.on_command_received('command_lock', {})
+    assert len(scheduled) == 1
+
+
+def test_camera_pip_command_opens_a_remote_window(app, main_mod, monkeypatch):
+    monkeypatch.setattr(main_mod, 'parse_power_command', lambda _c: pytest.fail("not a power command"))
+    app.on_command_received(' COMMAND_CAMERA_PIP ', {'entity_id': 'camera.front', 'duration': '30'})
+    assert app.camera_pip.opened == [('camera.front', '', 30.0, True)]
+
+
+def test_camera_pip_title_precedence(app):
+    app.config['buttons'] = [
+        {'type': 'switch', 'entity_id': 'camera.front', 'label': 'Not a camera tile'},
+        {'type': 'camera', 'entity_id': 'camera.front', 'label': ' Tile label '},
+    ]
+    app._available_entities = [{'entity_id': 'camera.front', 'attributes': {'friendly_name': ' From list '}}]
+    app.dashboard.entity_states = {'camera.front': {'attributes': {'friendly_name': ' From state '}}}
+
+    def title(**data):
+        app.on_command_received('command_camera_pip', {'entity_id': 'camera.front', **data})
+        return app.camera_pip.opened[-1][1]
+
+    assert title(title=' Explicit ') == 'Explicit'
+    assert title() == 'Tile label'
+    app.config['buttons'][1]['label'] = '  '
+    assert title() == 'From list'
+    app._available_entities = [{'entity_id': 'camera.front', 'attributes': {}}]
+    assert title() == 'From state'
+    app.dashboard.entity_states = {}
+    assert title() == ''
+    app.dashboard = None
+    assert title() == ''
+
+
+def test_camera_pip_title_from_a_printer_tile(app):
+    app.config['buttons'] = [{'type': '3d_printer', 'printer_camera_entity': 'camera.printer', 'label': 'Printer'}]
+    app.on_command_received('command_camera_pip', {'entity_id': 'camera.printer'})
+    assert app.camera_pip.opened == [('camera.printer', 'Printer', None, True)]
+
+
+def test_camera_pip_close_command(app):
+    app.on_command_received('command_camera_pip_close', {'entity_id': 'camera.front'})
+    assert app.camera_pip.closed == ['camera.front'] and app.camera_pip.closed_all == 0
+    app.on_command_received('command_camera_pip_close', {})
+    assert app.camera_pip.closed == ['camera.front'] and app.camera_pip.closed_all == 1
+
+
+@pytest.mark.parametrize(
+    'command, data',
+    [
+        ('command_camera_pip', {}),
+        ('command_camera_pip', {'entity_id': 'light.kitchen'}),
+        ('command_camera_pip_close', {'entity_id': 'light.kitchen'}),
+    ],
+)
+def test_invalid_camera_pip_commands_are_ignored(app, main_mod, monkeypatch, command, data):
+    monkeypatch.setattr(main_mod, 'parse_power_command', lambda _c: pytest.fail("not a power command"))
+    app.on_command_received(command, data)
+    assert app.camera_pip.opened == [] and app.camera_pip.closed == [] and app.camera_pip.closed_all == 0
+
+
+def test_orphaned_pips_are_closed_but_remote_ones_stay(app):
+    app.config['buttons'] = [{'type': 'camera', 'entity_id': 'camera.tile'}]
+    app.camera_pip.entities = ['camera.tile', 'camera.gone', 'camera.remote']
+    app.camera_pip.remote = {'camera.remote'}
+    app._close_orphaned_pips()
+    assert app.camera_pip.closed == ['camera.gone']
+
+
+async def test_run_power_command_pushes_logged_out_only_for_offline_actions(app, main_mod, monkeypatch):
+    pushed = []
+    executed = []
+
+    async def fake_push(val):
+        pushed.append(val)
+
+    monkeypatch.setattr(app, '_push_sensor_state', fake_push)
+    monkeypatch.setattr(main_mod, 'execute_power_action', lambda action: executed.append(action) or (True, ''))
+    monkeypatch.setattr(main_mod, '_SHUTDOWN_GRACE', 0)
+
+    await app._run_power_command('lock')
+    assert pushed == [] and executed == ['lock']
+
+    await app._run_power_command('shutdown')
+    # Prism still running after the grace period: the shutdown was cancelled.
+    assert pushed == [False, True] and executed == ['lock', 'shutdown']
+
+
+async def test_shutdown_waits_the_grace_period_before_reporting_logged_in(app, main_mod, monkeypatch):
+    pushed, slept = [], []
+
+    async def fake_push(val):
+        pushed.append(val)
+
+    async def fake_sleep(seconds):
+        slept.append((seconds, pushed[:]))
+
+    monkeypatch.setattr(app, '_push_sensor_state', fake_push)
+    monkeypatch.setattr(main_mod, 'execute_power_action', lambda action: (True, ''))
+    monkeypatch.setattr(main_mod.asyncio, 'sleep', fake_sleep)
+    await app._run_power_command('restart')
+    assert slept == [(main_mod._SHUTDOWN_GRACE, [False])] and pushed == [False, True]
+
+
+async def test_failed_offline_power_command_reports_the_pc_on_again(app, main_mod, monkeypatch):
+    pushed = []
+
+    async def fake_push(val):
+        pushed.append(val)
+
+    monkeypatch.setattr(app, '_push_sensor_state', fake_push)
+    monkeypatch.setattr(main_mod, 'execute_power_action', lambda action: (False, 'polkit denied'))
+    await app._run_power_command('shutdown')
+    assert pushed == [False, True]
+
+
+async def test_sleep_reports_logged_in_again_after_resume(app, main_mod, monkeypatch):
+    pushed, waited = [], []
+
+    async def fake_push(val):
+        pushed.append(val)
+
+    async def fake_wait():
+        waited.append(pushed[:])
+
+    monkeypatch.setattr(app, '_push_sensor_state', fake_push)
+    monkeypatch.setattr(app, '_wait_for_resume', fake_wait)
+    monkeypatch.setattr(main_mod, 'execute_power_action', lambda action: (True, ''))
+    await app._run_power_command('sleep')
+    assert waited == [[False]] and pushed == [False, True]
+
+
+async def test_wait_for_resume_returns_on_a_wall_clock_jump(main_mod, monkeypatch):
+    clock = {"wall": 0.0, "mono": 0.0}
+    monkeypatch.setattr(main_mod, 'time', SimpleNamespace(time=lambda: clock["wall"], monotonic=lambda: clock["mono"]))
+
+    async def fake_sleep(_s):
+        clock["wall"] += 3600  # the event loop froze while the PC slept
+        clock["mono"] += 2
+
+    monkeypatch.setattr(main_mod.asyncio, 'sleep', fake_sleep)
+    await asyncio.wait_for(main_mod.PrismDesktopApp._wait_for_resume(), 1)
+    assert clock["mono"] == 2
+
+
+async def test_create_power_switch_wires_result_to_settings_and_toast(app, main_mod, monkeypatch):
+    from services.power_control import PowerSwitchResult
+    from ui import notifications
+
+    res = PowerSwitchResult(ok=True, created=True, entry_id='e1', switch_name='PC', mac='AA:BB:CC:DD:EE:FF')
+
+    async def fake_create(client, cfg, save_fn, mac_address=None):
+        return res
+
+    results = []
+    toasts = []
+    app.ha_client = SimpleNamespace(url='http://ha', token='t')
+    app._ha_websocket = None
+    app.dashboard.settings_widget = SimpleNamespace(on_power_switch_result=results.append)
+    monkeypatch.setattr(main_mod, 'create_ha_power_switch', fake_create)
+    monkeypatch.setattr(notifications, 'notify_power_switch_result', lambda dash, r: toasts.append((dash, r)))
+
+    await app._create_power_switch('AA:BB:CC:DD:EE:FF')
+    assert results == [res]
+    assert toasts == [(app.dashboard, res)]
+
+
+# -- Glass UI ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'gnome, platform, was, now, expected',
+    [
+        # GNOME on XWayland: switching on, or saving again before restarting
+        (True, 'xcb', False, True, [('restart', True)]),
+        (True, 'xcb', True, True, [('restart', True)]),
+        (True, 'xcb', True, False, []),
+        (True, 'xcb', False, False, []),
+        # GNOME on native Wayland
+        (True, 'wayland', True, False, [('restart', False)]),
+        (True, 'wayland', False, False, []),
+        (True, 'wayland', False, True, [('warning', None)]),
+        (True, 'wayland', True, True, []),
+        # Windows / macOS
+        (False, 'windows', False, True, [('warning', None)]),
+        (False, 'windows', True, True, []),
+        (False, 'cocoa', True, False, []),
+    ],
+)
+async def test_settings_change_announces_what_glass_ui_needs(
+    main_mod, monkeypatch, gnome, platform, was, now, expected
+):
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+    import ui.notifications as notes
+
+    seen = []
+    monkeypatch.setattr(notes, 'notify_glass_ui_restart', lambda d, enabling=True: seen.append(('restart', enabling)))
+    monkeypatch.setattr(notes, 'notify_glass_ui_warning', lambda d: seen.append(('warning', None)))
+    monkeypatch.setattr(main_mod, 'is_gnome_glass_supported', lambda: gnome)
+    monkeypatch.setattr(main_mod.QGuiApplication, 'platformName', staticmethod(lambda: platform))
+    rec = _Recorder(
+        _glass_ui_active=was,
+        config_manager=NS(config=None),
+        dashboard=object(),
+        ha_client=NS(url='', primary_url='', fallback_url='', token=''),
+        _ws_connected=True,
+        theme_manager=NS(set_theme=lambda *_: None),
+        _sync_mobile_app_features=AsyncMock(),
+    )
+    rec._adopt_config = lambda cfg: main_mod.PrismDesktopApp._adopt_config(rec, cfg)
+    rec._notify_glass_ui_change = lambda *a: main_mod.PrismDesktopApp._notify_glass_ui_change(rec, *a)
+    await main_mod.PrismDesktopApp._process_settings_change(rec, {'appearance': {'glass_ui': now}})
+    assert seen == expected
+
+
+def test_glass_notice_without_a_dashboard(main_mod):
+    from types import SimpleNamespace as NS
+
+    main_mod.PrismDesktopApp._notify_glass_ui_change(NS(dashboard=None, _glass_ui_active=True), False, True)
+
+
+@pytest.mark.parametrize('enabling', [True, False])
+def test_glass_restart_toast_offers_a_restart(qtbot, monkeypatch, enabling):
+    from core.localization_manager import t
+    from services import auto_updater
+    from ui import notifications
+
+    monkeypatch.setattr(notifications.QTimer, 'singleShot', staticmethod(lambda _ms, fn: fn()))
+    shown = []
+    dashboard = type('D', (), {'show_toast': lambda self, msg, **kw: shown.append((msg, kw))})()
+    notifications.notify_glass_ui_restart(dashboard, enabling=enabling)
+    message, fields = shown[0]
+    key = 'enable' if enabling else 'disable'
+    assert message == t(f'notifications.glass_ui_restart_{key}')
+    assert fields['on_action'] is auto_updater.relaunch_app
+    assert fields['action_text'] == t('notifications.restart_now')
+    assert (fields['duration_ms'], fields['icon'], fields['key']) == (10000, 'restart', 'glass_ui_restart')
