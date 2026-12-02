@@ -27,35 +27,45 @@ logger = logging.getLogger(__name__)
 # The OS move loop doesn't always hand the mouse release back to Qt, so the
 # end of a move is detected as "no movement for this long and button up".
 MOVE_SETTLE_MS = 350
+# How long focus loss is still ignored after a move ends (the OS may hand
+# focus around while it lets go of the window).
+FOCUS_GUARD_MS = 300
 
 
 class WindowMoveMixin:
     """Mixed into Dashboard. Expects self.config, self.save_config_requested,
-    self._glass_ui / self._glass_refresh_timer and the resize state fields."""
+    self._uses_glass_capture() / self._glass_refresh_timer and the resize state fields."""
 
     def _init_window_move(self):
         self._user_moving = False
         self._manual_move_offset: QPoint | None = None
+        self._move_start_pos: QPoint | None = None
         self._move_settle_timer = QTimer(self)
         self._move_settle_timer.setSingleShot(True)
         self._move_settle_timer.setInterval(MOVE_SETTLE_MS)
         self._move_settle_timer.timeout.connect(self._on_move_settled)
+        # One reusable timer, so a new move cancels the previous move's
+        # pending reset of _ignore_focus_loss.
+        self._focus_guard_timer = QTimer(self)
+        self._focus_guard_timer.setSingleShot(True)
+        self._focus_guard_timer.setInterval(FOCUS_GUARD_MS)
+        self._focus_guard_timer.timeout.connect(self._end_focus_guard)
 
     # ── State ────────────────────────────────────────────────────────────
 
-    def _window_move_available(self) -> bool:
+    def window_move_available(self) -> bool:
         """True when the option is on in Settings, except on the native Wayland
         Glass UI stage, which places the dashboard itself inside a full-screen surface."""
         return window_placement.is_enabled(self.config) and getattr(self, '_wayland_stage', None) is None
 
     def _is_free_positioned(self) -> bool:
         """True once the user has dragged the window away from the tray."""
-        return self._window_move_available() and window_placement.saved_anchor(self.config) is not None
+        return self.window_move_available() and window_placement.saved_anchor(self.config) is not None
 
     def _free_target_pos(self) -> QPoint | None:
         """Where the window belongs in free mode, clamped to a connected screen.
         None if not in free mode or the saved screen is gone (tray fallback)."""
-        if not self._window_move_available():
+        if not self.window_move_available():
             return None
         anchor = window_placement.saved_anchor(self.config)
         if anchor is None:
@@ -87,7 +97,7 @@ class WindowMoveMixin:
     def _in_move_zone(self, x: float, y: float) -> bool:
         """Edges that don't resize: right, plus top or bottom (whichever the
         resize handle isn't on)."""
-        if not self._window_move_available():
+        if not self.window_move_available():
             return False
         if x > self.width() - RESIZE_MARGIN:
             return True
@@ -101,8 +111,10 @@ class WindowMoveMixin:
         self.notice_center.set_held(True)
         if getattr(self, 'overlay_manager', None):
             self.overlay_manager.close_all_overlays()
+        self._focus_guard_timer.stop()
         self._ignore_focus_loss = True
         self._user_moving = True
+        self._move_start_pos = self.pos()
         self._glass_refresh_timer.stop()
 
         handle = self.windowHandle()
@@ -143,20 +155,28 @@ class WindowMoveMixin:
         if not self._user_moving:
             return
         self._user_moving = False
+        start_pos, self._move_start_pos = self._move_start_pos, None
 
-        window_placement.save_anchor(self.config, self.geometry())
-        self._target_pos = self.pos()
-        # Slightly off-screen drops get pulled back in, then saved where they land.
-        self._clamp_free_position()
-        window_placement.save_anchor(self.config, self.geometry())
-        logger.info(f"Window moved; saved position {self.config['appearance'][window_placement.CONFIG_KEY]}")
-        self.save_config_requested.emit()
+        # A click on a move edge without dragging leaves the window where it
+        # was: don't save it, or a tray-anchored window would turn free.
+        if self.pos() != start_pos:
+            window_placement.save_anchor(self.config, self.geometry())
+            self._target_pos = self.pos()
+            # Slightly off-screen drops get pulled back in, then saved where they land.
+            self._clamp_free_position()
+            window_placement.save_anchor(self.config, self.geometry())
+            logger.info(f"Window moved; saved position {self.config['appearance'][window_placement.CONFIG_KEY]}")
+            self.save_config_requested.emit()
         self.notice_center.set_held(False)
 
-        if self._glass_ui and self.isVisible():
+        if self._uses_glass_capture() and self.isVisible():
             self._refresh_glass_background()
             self._glass_refresh_timer.start()
 
         self.raise_()
         self.activateWindow()
-        QTimer.singleShot(300, lambda: setattr(self, '_ignore_focus_loss', False))
+        self._focus_guard_timer.start()
+
+    def _end_focus_guard(self):
+        if not self._user_moving:
+            self._ignore_focus_loss = False
