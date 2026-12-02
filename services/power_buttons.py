@@ -70,10 +70,14 @@ def stored_entry_ids(config: dict) -> dict[str, str]:
 
 
 def needs_sync(config: dict) -> bool:
-    """True when the enabled commands changed since the last good sync, or it failed (no network needed)."""
+    """True when the enabled commands changed since the last good sync, or it failed (no network needed).
+
+    Never true while no command is enabled and Prism has no button: there is nothing to do,
+    and syncing would call admin-only endpoints for users who don't use Power Control.
+    """
     synced = config.get("power_control", {}).get(SYNCED_KEY)
     if not isinstance(synced, list):
-        return True
+        return bool(wanted_actions(config) or stored_entry_ids(config))
     return set(wanted_actions(config)) != set(synced)
 
 
@@ -95,7 +99,8 @@ def build_button_form_data(
     payload: dict[str, Any] = {"press": [{"action": notify_service, "data": {"message": f"command_{action}"}}]}
     if name is not None and offered("name"):
         payload["name"] = name
-    if device_id and offered("device_id"):
+    # Only when the schema lists it: older Home Assistant versions reject an unknown device_id.
+    if device_id and "device_id" in fields:
         payload["device_id"] = device_id
     device_class = _DEVICE_CLASSES.get(action)
     if device_class and offered("device_class"):
@@ -209,15 +214,22 @@ async def sync_power_buttons(
     if not webhook_id:
         return result  # not registered yet: no device or notify service to point at
 
-    power_cfg = config.setdefault("power_control", {})
     wanted = wanted_actions(config)
     stored = stored_entry_ids(config)
-    template_entries = await _template_entry_ids(ha_client)
-    buttons = await _buttons_by_entry(ha_client, template_entries) if template_entries is not None else None
-    if buttons is None:
-        result.errors = {a: "Could not read Home Assistant's helpers" for a in set(wanted) | set(stored)}
-        _log(result)
-        return result
+    if not wanted and not stored:
+        return result  # no command enabled and no button made: nothing to ask Home Assistant
+
+    power_cfg = config.setdefault("power_control", {})
+    if stored:
+        template_entries = await _template_entry_ids(ha_client)
+        buttons = await _buttons_by_entry(ha_client, template_entries) if template_entries is not None else None
+        if buttons is None:
+            result.errors = {a: "Could not read Home Assistant's helpers" for a in set(wanted) | set(stored)}
+            _log(result)
+            return result
+    else:
+        # First buttons: nothing to look up, and a refused creation reports Home Assistant's own error.
+        buttons = {}
 
     device_name = config.get("mobile_app", {}).get("device_name") or _get_device_name()
     services = await ha_client.get_services()
