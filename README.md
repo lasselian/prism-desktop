@@ -228,6 +228,10 @@ On first launch, you'll be prompted for:
 1. Your **Home Assistant URL** (e.g. `http://homeassistant.local:8123`)
 2. A **Long-Lived Access Token** — generate one in your Home Assistant profile under *Security → Long-Lived Access Tokens*
 
+### Moving the window
+
+Turn on *Settings → Appearance → Movable window*, then drag the dashboard by its right edge, or by the top or bottom edge you don't resize it from. It reopens at the same place, on the same screen, after a restart. Tray menu → **Reset window position** puts it back next to the tray.
+
 ---
  
 ## Building
