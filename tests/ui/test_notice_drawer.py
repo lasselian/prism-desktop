@@ -111,9 +111,9 @@ def test_opening_grows_the_window_away_from_the_tray(make, qtbot, anchor):
     else:
         assert d.y() + d.height() == y + h, "bottom edge moved"
     holder = nc.pill.parentWidget()
-    assert holder.geometry().contains(QRect(nc.pill.mapTo(d, nc.pill.rect().topLeft()), nc.pill.size())), (
-        "pill still clipped after opening"
-    )
+    assert holder.geometry().contains(
+        QRect(nc.pill.mapTo(d, nc.pill.rect().topLeft()), nc.pill.size())
+    ), "pill still clipped after opening"
     assert nc.pill.get_reveal() == pytest.approx(1.0)
     assert d.container.geometry().contains(QRect(nc.pill.mapTo(d, nc.pill.rect().topLeft()), nc.pill.size()))
 
