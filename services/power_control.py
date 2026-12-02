@@ -514,7 +514,7 @@ def build_switch_form_data(
     }
     if name is not None and (not fields or "name" in fields):
         payload["name"] = name
-    if device_id and (not fields or "device_id" in fields):
+    if device_id and "device_id" in fields:
         payload["device_id"] = device_id
     return payload
 
