@@ -463,6 +463,19 @@ async def find_logged_in_entity(ha_client: Any, webhook_id: str, device_name: st
     return resolve_logged_in_entity(device_name, entities)
 
 
+async def find_device_id(ha_client: Any, entity_id: str) -> str:
+    """Device registry id of the device `entity_id` belongs to (the Prism mobile_app device); '' if unknown.
+
+    Linking the Template Switch to it puts the switch under "Controls" on this
+    PC's device page instead of leaving it as a stand-alone helper.
+    """
+    ok, result = await ha_client.ws_command({"type": "config/entity_registry/get", "entity_id": entity_id})
+    if ok and isinstance(result, dict) and isinstance(result.get("device_id"), str):
+        return result["device_id"]
+    logger.warning("[PowerControl] Could not find this PC's device; the switch will not be linked to it")
+    return ""
+
+
 def has_wake_on_lan_service(services: list[dict]) -> bool:
     """True if Home Assistant has the `wake_on_lan.send_magic_packet` service loaded."""
     for entry in services:
@@ -485,6 +498,7 @@ def build_switch_form_data(
     state_template: str,
     turn_on: list[dict[str, Any]],
     turn_off: list[dict[str, Any]],
+    device_id: str = "",
 ) -> dict[str, Any]:
     """Build the Template Switch config/options form submission matching HA's schema."""
     fields = _schema_field_names(data_schema)
@@ -500,6 +514,8 @@ def build_switch_form_data(
     }
     if name is not None and (not fields or "name" in fields):
         payload["name"] = name
+    if device_id and (not fields or "device_id" in fields):
+        payload["device_id"] = device_id
     return payload
 
 
@@ -536,6 +552,7 @@ async def _create_switch_via_config_flow(
     state_template: str,
     turn_on: list[dict[str, Any]],
     turn_off: list[dict[str, Any]],
+    device_id: str = "",
 ) -> tuple[bool, str, str]:
     """Run HA's `template` → `switch` config flow. Returns (ok, entry_id, error)."""
     status, start = await ha_client.start_config_flow("template")
@@ -561,6 +578,7 @@ async def _create_switch_via_config_flow(
             state_template=state_template,
             turn_on=turn_on,
             turn_off=turn_off,
+            device_id=device_id,
         )
         status, final = await ha_client.continue_config_flow(flow_id, form_data)
         if status == 200 and isinstance(final, dict) and final.get("type") == "create_entry":
@@ -582,6 +600,7 @@ async def _update_switch_via_options_flow(
     state_template: str,
     turn_on: list[dict[str, Any]],
     turn_off: list[dict[str, Any]],
+    device_id: str = "",
 ) -> tuple[bool, str]:
     """Update an existing Template Switch config entry via its options flow."""
     status, step = await ha_client.start_options_flow(entry_id)
@@ -596,6 +615,7 @@ async def _update_switch_via_options_flow(
             state_template=state_template,
             turn_on=turn_on,
             turn_off=turn_off,
+            device_id=device_id,
         )
         status, final = await ha_client.continue_options_flow(flow_id, form_data)
         if status == 200 and isinstance(final, dict) and final.get("type") == "create_entry":
@@ -670,6 +690,7 @@ async def create_ha_power_switch(
     entities = await ha_client.get_entities()
     notify_service = resolve_notify_service(device_name, services)
     logged_in_entity = await find_logged_in_entity(ha_client, webhook_id, device_name, entities)
+    device_id = await find_device_id(ha_client, logged_in_entity)
     wol_available = has_wake_on_lan_service(services)
 
     state_template = f"{{{{ is_state('{logged_in_entity}', 'logged-in') }}}}"
@@ -688,6 +709,7 @@ async def create_ha_power_switch(
             state_template=state_template,
             turn_on=turn_on,
             turn_off=turn_off,
+            device_id=device_id,
         )
         if not ok:
             return PowerSwitchResult(ok=False, mac=mac, wol_available=wol_available, error=err)
@@ -699,6 +721,7 @@ async def create_ha_power_switch(
             state_template=state_template,
             turn_on=turn_on,
             turn_off=turn_off,
+            device_id=device_id,
         )
         if not ok:
             return PowerSwitchResult(ok=False, mac=mac, wol_available=wol_available, error=err)
