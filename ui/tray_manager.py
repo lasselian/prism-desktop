@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from PIL import Image, ImageDraw
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 from core.localization_manager import t
-from PyQt6.QtGui import QIcon, QPixmap, QCursor
+from PyQt6.QtGui import QAction, QIcon, QPixmap, QCursor
 from PyQt6.QtCore import QObject, Qt, pyqtSignal, QRect
 
 
@@ -21,6 +21,7 @@ class TraySignals(QObject):
 
     left_clicked = pyqtSignal()
     quit_clicked = pyqtSignal()
+    reset_position_clicked = pyqtSignal()
 
 
 class TrayManager:
@@ -38,6 +39,9 @@ class TrayManager:
 
         self._tray: Optional[QSystemTrayIcon] = None
         self._menu: Optional[QMenu] = None
+        self._reset_pos_action = None
+        self._menu_separator = None
+        self._reset_pos_visible = False
 
         # Qt signals (same interface as before — callers connect to these)
         self.signals = TraySignals()
@@ -131,7 +135,12 @@ class TrayManager:
         self._menu.setStyleSheet(self._menu_stylesheet())
         show_action = self._menu.addAction(t("tray.show_dashboard"))
         show_action.triggered.connect(lambda _checked=False: self.signals.left_clicked.emit())
-        self._menu.addSeparator()
+        # "Reset window position" is only in the menu while the window can be
+        # moved (see set_reset_position_visible), so the default menu is unchanged.
+        self._reset_pos_action = QAction(t("tray.reset_position"), self._menu)
+        self._reset_pos_action.triggered.connect(lambda _checked=False: self.signals.reset_position_clicked.emit())
+        self._menu_separator = self._menu.addSeparator()
+        self._sync_reset_position_action()
         quit_action = self._menu.addAction(t("tray.quit"))
         quit_action.triggered.connect(lambda _checked=False: self.signals.quit_clicked.emit())
 
@@ -166,6 +175,8 @@ class TrayManager:
             self._tray.hide()
             self._tray = None
         self._menu = None
+        self._menu_separator = None
+        self._reset_pos_action = None
 
     # ------------------------------------------------------------------
     # Updates
@@ -178,6 +189,20 @@ class TrayManager:
             self._tray.setIcon(self._to_qicon(self.create_icon_image()))
         if self._menu:
             self._menu.setStyleSheet(self._menu_stylesheet())
+
+    def set_reset_position_visible(self, visible: bool):
+        """Show "Reset window position" only while the window can be moved."""
+        self._reset_pos_visible = visible
+        self._sync_reset_position_action()
+
+    def _sync_reset_position_action(self):
+        if self._menu is None or self._reset_pos_action is None:
+            return
+        in_menu = self._reset_pos_action in self._menu.actions()
+        if self._reset_pos_visible and not in_menu:
+            self._menu.insertAction(self._menu_separator, self._reset_pos_action)
+        elif not self._reset_pos_visible and in_menu:
+            self._menu.removeAction(self._reset_pos_action)
 
     def geometry(self) -> QRect:
         """Return the tray icon geometry when available."""

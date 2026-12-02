@@ -140,6 +140,7 @@ them (`BaseOverlay`), and their buttons share one press animation
 | What a click does | `core/service_dispatcher.py` |
 | A popup control (climate, alarm, …) | `ui/widgets/overlays.py`, opened from `ui/managers/overlay_manager.py` |
 | Grid placement, spans, drag and drop | `ui/grid_layout_engine.py`, `ui/managers/grid_manager.py` |
+| Moving the window, its saved position | `ui/managers/window_mover.py`, `ui/window_placement.py` |
 | Settings or the button editor | `ui/settings_widget.py`, `ui/button_edit_widget.py` |
 | Global shortcuts | `services/input_manager.py`, `core/shortcuts.py` |
 | Anything per operating system | [platforms.md](platforms.md) |

@@ -264,7 +264,9 @@ class NoticeCenter(QObject):
 
     @property
     def _held(self) -> bool:
-        return bool(getattr(self._dash, '_assist_active', False))
+        # Assist has the dashboard, or the user is dragging it (the drawer
+        # must not resize the window mid-move).
+        return bool(getattr(self._dash, '_assist_active', False) or getattr(self._dash, '_user_moving', False))
 
     def _can_show(self) -> bool:
         return self._open and not self._held
