@@ -69,6 +69,8 @@ a file in `translations/`.
    and rename `## Unreleased` in `CHANGELOG.md` to `## <version>`. The
    changelog section becomes the release notes: `### Fixes` and `### Security`
    keep their headings, and any other `###` heading is listed under "New".
+   Credit contributors with a plain `@name`: GitHub leaves a linked name out of
+   the release's Contributors row.
 2. After it is merged, tag the merge commit with the version and push the tag:
    `git tag 1.8.3 <commit> && git push origin 1.8.3`.
 
