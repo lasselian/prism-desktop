@@ -13,6 +13,10 @@
 - Every remote command turned on under Settings > Power Control (shut down, restart, sleep, hibernate, lock) now gets a button on the PC's device page in Home Assistant, next to the power switch. Pressing it sends the command to the PC.
 - Turning a command off only disables its button, so its history and the automations that use it are kept; turning it on again enables it. Prism never deletes a button.
 
+### Fixes
+
+- On Linux, the dashboard window now has a title, so X11 tools that look windows up by name can find it. Without it, the AppImage catalog's test reported that Prism opened no window.
+
 ## 1.9
 
 ### Glass UI on GNOME
