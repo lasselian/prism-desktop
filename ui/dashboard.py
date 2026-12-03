@@ -956,6 +956,10 @@ class Dashboard(WindowMoveMixin, QWidget):
         if self._wayland_stage is None:
             flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint
             self.setWindowFlags(flags)
+        # Never visible on a frameless window, but without a title Qt leaves the
+        # X11 WM_NAME property empty, and tools that read it (the AppImage
+        # catalog's test among them) don't see the window.
+        self.setWindowTitle("Prism Desktop")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
