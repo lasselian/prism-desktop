@@ -228,6 +228,7 @@ class DashboardButton(QFrame):
     media_command_requested = pyqtSignal(dict)
     resize_requested = pyqtSignal(int, int, int)  # slot, span_x, span_y
     resize_finished = pyqtSignal()
+    drag_active_changed = pyqtSignal(bool)  # True while this tile is being dragged
 
     def __init__(self, slot: int, config: dict | None = None, theme_manager=None, parent=None):
         super().__init__(parent)
@@ -1769,7 +1770,9 @@ class DashboardButton(QFrame):
         drag.setHotSpot(hotspot)
 
         fade_timer = self._fade_out_while_dragging()
+        self.drag_active_changed.emit(True)
         drag.exec(Qt.DropAction.MoveAction)
+        self.drag_active_changed.emit(False)
         fade_timer.stop()
         self.set_faded(1.0)
         self.repaint()
