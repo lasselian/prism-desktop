@@ -1,20 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.9.1
 
 ### Movable window
 
 - New option, off by default: *Settings > Appearance > Movable window*. With it on, move the dashboard anywhere, on any screen: drag it by its right edge, or by the top or bottom edge you don't resize it from. It reopens where you left it, including after a restart. If that screen is unplugged, it goes back next to the tray until the screen returns.
 - While it is on, the tray menu has a **Reset window position** item that puts the dashboard back next to the tray. Turning the option off does the same.
+- Together with *Always on top* or a *Pin Window* tile, the dashboard works as a desktop widget that stays where you put it.
 - With Glass UI on GNOME, the dashboard stays next to the tray: it can't be moved there.
+- Thanks to [@aubierr](https://github.com/aubierr) for this feature.
 
-### Power control buttons in Home Assistant
+### Power control on the PC's device page
 
 - Every remote command turned on under Settings > Power Control (shut down, restart, sleep, hibernate, lock) now gets a button on the PC's device page in Home Assistant, next to the power switch. Pressing it sends the command to the PC.
 - Turning a command off only disables its button, so its history and the automations that use it are kept; turning it on again enables it. Prism never deletes a button.
+- The PC power switch now shows on the PC's device page too, under *Controls*, instead of only among the helpers. If you created the switch with an earlier version, click the button under Settings > Power Control again to link it.
+- Thanks to [@aubierr](https://github.com/aubierr) for the buttons and the link.
 
 ### Fixes
 
+- With Glass UI on GNOME, dragging a tile to a new place no longer closes the dashboard.
 - On Linux, the dashboard window now has a title, so X11 tools that look windows up by name can find it. Without it, the AppImage catalog's test reported that Prism opened no window.
 
 ## 1.9
