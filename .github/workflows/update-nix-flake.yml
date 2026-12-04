@@ -137,8 +137,8 @@ jobs:
           set -euo pipefail
           git switch -c "$BRANCH"
           git add flake.nix flake.lock
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "lasselian"
+          git config user.email "22126420+lasselian@users.noreply.github.com"
           git commit -m "flake: update to $VERSION"
 
           remote_oid="$(git ls-remote --heads origin "$BRANCH" | cut -f1)"
