@@ -162,6 +162,7 @@ chmod +x PrismDesktop-x86_64.AppImage
   /path/to/PrismDesktop-x86_64.AppImage --toggle
   ```
   > Per-entity shortcuts are not supported on GNOME Wayland.
+
 **KDE:**
 - System tray works out of the box.
 - App-toggle shortcut is supported via `org.freedesktop.portal.GlobalShortcuts`.
