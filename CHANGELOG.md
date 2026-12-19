@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.2
+
+### Start in the tray
+
+- Prism now starts in the tray instead of opening the dashboard every time. Open it from the tray icon or the shortcut. This also fixes the dashboard popping up when Prism starts with Windows (#128).
+- The dashboard still opens on the first start after installing, until you finish the welcome walkthrough.
+- New option, off by default: *Settings > Appearance > Open on startup* opens the dashboard every time Prism starts, as before.
+- On a desktop without a tray, such as GNOME without the AppIndicator extension, the dashboard still opens when Prism starts, so you can reach it.
+- Restarting Prism with **Restart now** after changing Glass UI brings the dashboard back open.
+- Thanks to @georgmangold-prog for the idea.
+
 ## 1.9.1
 
 ### Movable window
