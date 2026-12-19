@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Garde la fenêtre ouverte lors d'un clic à l'extérieur",
   "settings.appearance.movable_window_toggle": "Fenêtre déplaçable",
   "settings.appearance.movable_window_tooltip": "Faites glisser le tableau de bord par son bord droit, ou par le bord haut ou bas qui ne le redimensionne pas, pour le placer où vous voulez. Il se rouvre au même endroit. Désactiver cette option le replace près de l'icône.",
+  "settings.appearance.show_on_startup_toggle": "Ouvrir au démarrage",
+  "settings.appearance.show_on_startup_tooltip": "Ouvre le tableau de bord à chaque démarrage de Prism. Désactivé, Prism démarre dans la zone de notification et s'ouvre depuis son icône ou le raccourci.",
   "settings.shortcut.label": "Bascule de l'app :",
   "settings.shortcut.placeholder": "Aucun",
   "settings.shortcut.recording": "Appuyez sur les touches...",

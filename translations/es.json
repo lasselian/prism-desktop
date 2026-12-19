@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Mantiene la ventana abierta al hacer clic fuera de ella",
   "settings.appearance.movable_window_toggle": "Ventana movible",
   "settings.appearance.movable_window_tooltip": "Arrastra el panel por su borde derecho, o por el borde superior o inferior que no cambia su tamaño, para moverlo a donde quieras. Se vuelve a abrir donde lo dejaste. Al desactivarlo vuelve junto a la bandeja del sistema.",
+  "settings.appearance.show_on_startup_toggle": "Abrir al iniciar",
+  "settings.appearance.show_on_startup_tooltip": "Abre el panel cada vez que se inicia Prism. Si está desactivado, Prism se inicia en la bandeja y se abre desde su icono o con el atajo.",
   "settings.shortcut.label": "Alternar app:",
   "settings.shortcut.placeholder": "Ninguno",
   "settings.shortcut.recording": "Presiona las teclas...",

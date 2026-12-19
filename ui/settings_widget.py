@@ -897,6 +897,10 @@ class SettingsWidget(QWidget):
         self.movable_window_check.setToolTip(t("settings.appearance.movable_window_tooltip"))
         toggle_form.addRow("", self.movable_window_check)
 
+        self.show_on_startup_check = ToggleSwitch(t("settings.appearance.show_on_startup_toggle"))
+        self.show_on_startup_check.setToolTip(t("settings.appearance.show_on_startup_tooltip"))
+        toggle_form.addRow("", self.show_on_startup_check)
+
         vbox.addWidget(toggle_frame)
 
         return container
@@ -1600,6 +1604,7 @@ class SettingsWidget(QWidget):
         self._update_glass_restart_note()
         self.pin_check.setChecked(app.get('pin_window', False))
         self.movable_window_check.setChecked(window_placement.is_enabled(self.config))
+        self.show_on_startup_check.setChecked(bool(app.get('show_on_startup', False)))
 
         pages = app.get('pages', 3)
         self.pages_combo.setCurrentIndex(max(0, min(pages - 1, self.pages_combo.count() - 1)))
@@ -1711,6 +1716,7 @@ class SettingsWidget(QWidget):
                 'glass_ui': self.glass_ui_check.isChecked(),
                 'pin_window': self.pin_check.isChecked(),
                 window_placement.ENABLED_KEY: self.movable_window_check.isChecked(),
+                'show_on_startup': self.show_on_startup_check.isChecked(),
                 'pages': self.pages_combo.currentIndex() + 1,
                 'language': new_language,
             }

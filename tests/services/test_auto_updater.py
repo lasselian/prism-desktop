@@ -433,10 +433,10 @@ def test_restart_app_macos_opens_bundle(monkeypatch, sandbox, tmp_path):
 @pytest.mark.parametrize(
     "is_frozen,plat,expected",
     [
-        (False, "linux", [sys.executable] + sys.argv),
-        (True, "linux", ["/tmp/new.AppImage"]),
-        (True, "win32", [sys.executable]),
-        (False, "darwin", [sys.executable] + sys.argv),
+        (False, "linux", [sys.executable] + sys.argv + ["--show"]),
+        (True, "linux", ["/tmp/new.AppImage", "--show"]),
+        (True, "win32", [sys.executable, "--show"]),
+        (False, "darwin", [sys.executable] + sys.argv + ["--show"]),
     ],
 )
 def test_relaunch_app_restarts_without_claiming_an_update(monkeypatch, sandbox, config_dir, is_frozen, plat, expected):
@@ -450,3 +450,13 @@ def test_relaunch_app_restarts_without_claiming_an_update(monkeypatch, sandbox, 
     assert popen.call_args.kwargs == ({} if plat == "win32" else {"start_new_session": True})
     au.QApplication.quit.assert_called_once()
     assert au.consume_update_flag() is None
+
+
+def test_relaunch_app_passes_show_through_open_on_macos(monkeypatch, sandbox, config_dir, tmp_path):
+    popen = mock.Mock()
+    monkeypatch.setattr(au.subprocess, "Popen", popen)
+    monkeypatch.setattr(au.sys, "platform", "darwin")
+    monkeypatch.setattr(au.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(au.sys, "executable", str(tmp_path / "P.app" / "Contents" / "MacOS" / "p"))
+    au.relaunch_app()
+    assert popen.call_args.args[0] == ["open", "-n", str(tmp_path / "P.app"), "--args", "--show"]

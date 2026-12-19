@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "点击窗口外部时保持窗口不关闭",
   "settings.appearance.movable_window_toggle": "可移动窗口",
   "settings.appearance.movable_window_tooltip": "拖动仪表板的右边缘，或不用于调整大小的上边缘或下边缘，即可将其移到任意位置。下次会在相同位置打开。关闭此选项会让它回到系统托盘旁。",
+  "settings.appearance.show_on_startup_toggle": "启动时打开",
+  "settings.appearance.show_on_startup_tooltip": "每次启动 Prism 时打开仪表板。关闭后，Prism 会在系统托盘中启动，可通过托盘图标或快捷键打开。",
   "settings.shortcut.label": "切换应用：",
   "settings.shortcut.placeholder": "无",
   "settings.shortcut.recording": "请按下按键...",

@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "ウィンドウ外をクリックしてもウィンドウを開いたままにします",
   "settings.appearance.movable_window_toggle": "ウィンドウを移動可能にする",
   "settings.appearance.movable_window_tooltip": "ダッシュボードの右端、またはサイズ変更に使わない上端か下端をドラッグすると、好きな場所に移動できます。次回も同じ場所で開きます。オフにするとシステムトレイの横に戻ります。",
+  "settings.appearance.show_on_startup_toggle": "起動時に開く",
+  "settings.appearance.show_on_startup_tooltip": "Prism の起動時に毎回ダッシュボードを開きます。オフにすると、Prism はシステムトレイで起動し、トレイアイコンかショートカットで開きます。",
   "settings.shortcut.label": "アプリの切り替え：",
   "settings.shortcut.placeholder": "なし",
   "settings.shortcut.recording": "キーを押してください...",

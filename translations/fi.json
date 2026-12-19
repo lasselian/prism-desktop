@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Pidä ikkuna auki, kun napsautat sen ulkopuolelle",
   "settings.appearance.movable_window_toggle": "Siirrettävä ikkuna",
   "settings.appearance.movable_window_tooltip": "Vedä kojelautaa sen oikeasta reunasta tai siitä ylä- tai alareunasta, joka ei muuta kokoa, siirtääksesi sen minne haluat. Se avautuu uudelleen samaan paikkaan. Kun tämä poistetaan käytöstä, se palaa ilmoitusalueen viereen.",
+  "settings.appearance.show_on_startup_toggle": "Avaa käynnistyksessä",
+  "settings.appearance.show_on_startup_tooltip": "Avaa kojelauta aina, kun Prism käynnistyy. Kun pois päältä, Prism käynnistyy ilmoitusalueelle ja avautuu kuvakkeesta tai pikanäppäimellä.",
   "settings.shortcut.label": "Sovelluksen vaihto:",
   "settings.shortcut.placeholder": "Ei mitään",
   "settings.shortcut.recording": "Paina näppäimiä...",

@@ -82,6 +82,8 @@
   "settings.appearance.pin_tooltip": "Hold vinduet åbent, når du klikker uden for det",
   "settings.appearance.movable_window_toggle": "Flytbart vindue",
   "settings.appearance.movable_window_tooltip": "Træk betjeningspanelet i højre kant, eller i den øverste eller nederste kant, der ikke ændrer størrelsen, for at flytte det hvorhen du vil. Det åbner igen, hvor du efterlod det. Slås dette fra, kommer det tilbage ved systembakken.",
+  "settings.appearance.show_on_startup_toggle": "Åbn ved opstart",
+  "settings.appearance.show_on_startup_tooltip": "Åbn betjeningspanelet hver gang Prism starter. Når det er slået fra, starter Prism i bakken og åbnes fra bakkeikonet eller genvejen.",
   "settings.shortcut.label": "App-skift:",
   "settings.shortcut.placeholder": "Ingen",
   "settings.shortcut.recording": "Tryk taster...",

@@ -117,7 +117,7 @@ import qasync
 from core import py315_compat
 
 py315_compat.apply()  # before dbus_next is imported and before any socket I/O
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 from PyQt6.QtCore import QObject, pyqtSlot, QTimer, QRect, Qt
 from PyQt6.QtGui import QGuiApplication, QPixmap
 
@@ -163,6 +163,7 @@ from services.power_buttons import needs_sync as power_buttons_need_sync, sync_p
 from services.location_manager import get_location
 from ui.icons import load_mdi_font, icon_signals
 from services.update_checker import UpdateCheckerThread
+from services.auto_updater import SHOW_ARG
 from core.temperature_utils import normalize_temperature_unit
 from core.build_info import APP_VERSION, get_display_version
 from core.localization_manager import init_localization, is_rtl, t
@@ -288,8 +289,8 @@ class PrismDesktopApp(QObject):
         self._temperature_unit_initialized = 'temperature_unit' in self.config.get('appearance', {})
         self._glass_ui_active = self.config.get('appearance', {}).get('glass_ui', False)
 
-        # Show Dashboard on Startup
-        if self.dashboard:
+        # Show the dashboard on the first launch, then only if the user opted in
+        if self.dashboard and self._should_show_on_startup():
             QTimer.singleShot(0, self._show_dashboard_near_tray)
 
         # Welcome walkthrough on first launch
@@ -299,6 +300,15 @@ class PrismDesktopApp(QObject):
         icon_signals.mapping_loaded.connect(self._on_mdi_mapping_loaded)
 
         QTimer.singleShot(2000, self.check_for_updates)
+
+    def _should_show_on_startup(self) -> bool:
+        """Open the dashboard at launch on the first run (until the welcome is done) or when opted in."""
+        if not self.config.get("welcome_shown", False) or WELCOME_ARG in sys.argv or SHOW_ARG in sys.argv:
+            return True
+        # Without a tray icon (stock GNOME) a hidden start leaves only the shortcut to open it.
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return True
+        return bool(self.config.get("appearance", {}).get("show_on_startup", False))
 
     def _maybe_show_welcome(self):
         """Show the welcome walkthrough on first launch (or when --welcome is passed)."""
