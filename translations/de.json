@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Hält das Fenster offen, wenn außerhalb geklickt wird",
   "settings.appearance.movable_window_toggle": "Verschiebbares Fenster",
   "settings.appearance.movable_window_tooltip": "Ziehe das Dashboard am rechten Rand oder am oberen bzw. unteren Rand, der die Größe nicht ändert, um es beliebig zu verschieben. Es öffnet sich wieder dort, wo du es gelassen hast. Beim Ausschalten kehrt es neben den Infobereich zurück.",
+  "settings.appearance.show_on_startup_toggle": "Beim Start öffnen",
+  "settings.appearance.show_on_startup_tooltip": "Öffnet das Dashboard bei jedem Start von Prism. Wenn aus, startet Prism im Infobereich und öffnet sich über das Symbol oder das Tastenkürzel.",
   "settings.shortcut.label": "App umschalten:",
   "settings.shortcut.placeholder": "Keiner",
   "settings.shortcut.recording": "Tasten drücken...",

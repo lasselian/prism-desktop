@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Mantiene la finestra aperta quando si fa clic all'esterno",
   "settings.appearance.movable_window_toggle": "Finestra spostabile",
   "settings.appearance.movable_window_tooltip": "Trascina la dashboard dal bordo destro, o dal bordo superiore o inferiore che non la ridimensiona, per spostarla dove vuoi. Si riapre dove l'hai lasciata. Disattivando l'opzione torna accanto all'area di notifica.",
+  "settings.appearance.show_on_startup_toggle": "Apri all'avvio",
+  "settings.appearance.show_on_startup_tooltip": "Apre la dashboard ogni volta che Prism si avvia. Se disattivato, Prism si avvia nell'area di notifica e si apre dall'icona o con la scorciatoia.",
   "settings.shortcut.label": "Attiva/disattiva app:",
   "settings.shortcut.placeholder": "Nessuno",
   "settings.shortcut.recording": "Premi i tasti...",

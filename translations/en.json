@@ -96,6 +96,8 @@
   "settings.appearance.pin_tooltip": "Keep the window open when clicking outside it",
   "settings.appearance.movable_window_toggle": "Movable window",
   "settings.appearance.movable_window_tooltip": "Drag the dashboard by its right edge, or the top or bottom edge that doesn't resize it, to move it anywhere. It reopens where you left it. Turning this off puts it back next to the tray.",
+  "settings.appearance.show_on_startup_toggle": "Open on startup",
+  "settings.appearance.show_on_startup_tooltip": "Open the dashboard every time Prism starts. When off, Prism starts in the tray and opens from the tray icon or the shortcut.",
   "settings.shortcut.label": "App Toggle:",
   "settings.shortcut.placeholder": "None",
   "settings.shortcut.recording": "Press keys...",

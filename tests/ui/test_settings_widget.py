@@ -170,6 +170,16 @@ def test_save_reflects_edits(make, qtbot):
     assert cfg['mobile_app']['send_ram'] is False and cfg['assist']['auto_listen'] is False
 
 
+def test_show_on_startup_defaults_off_and_round_trips(make, qtbot):
+    w = make({})
+    assert not w.show_on_startup_check.isChecked()
+    w.show_on_startup_check.setChecked(True)
+    with qtbot.waitSignal(w.settings_saved) as sig:
+        w.save_settings()
+    assert sig.args[0]['appearance']['show_on_startup'] is True
+    assert make(sig.args[0]).show_on_startup_check.isChecked()
+
+
 def test_save_applies_theme_to_theme_manager(make):
     tm = ThemeManager()
     w = make(theme_manager=tm)

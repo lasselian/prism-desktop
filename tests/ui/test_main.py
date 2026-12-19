@@ -206,6 +206,31 @@ def test_toggle_dashboard_applies_camera_cache_only_when_hidden(app):
     assert app.dashboard.cache_applied == 1 and len(app.dashboard.toggled) == 2
 
 
+@pytest.mark.parametrize(
+    "welcome_shown, show_on_startup, argv, expected",
+    [
+        (False, False, [], True),  # first launch after install
+        (True, False, [], False),  # later launches stay in the tray
+        (True, True, [], True),  # opted in to open every time
+        (True, False, ["--welcome"], True),  # replaying the walkthrough
+        (True, False, ["--show"], True),  # relaunched from a "Restart now" toast
+    ],
+)
+def test_should_show_on_startup(app, main_mod, monkeypatch, welcome_shown, show_on_startup, argv, expected):
+    app.config["welcome_shown"] = welcome_shown
+    app.config["appearance"]["show_on_startup"] = show_on_startup
+    monkeypatch.setattr(main_mod.sys, "argv", ["prism", *argv])
+    monkeypatch.setattr(main_mod.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
+    assert app._should_show_on_startup() is expected
+
+
+def test_shows_on_startup_without_a_system_tray(app, main_mod, monkeypatch):
+    app.config["welcome_shown"] = True
+    monkeypatch.setattr(main_mod.sys, "argv", ["prism"])
+    monkeypatch.setattr(main_mod.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))
+    assert app._should_show_on_startup() is True
+
+
 def test_tray_geometry_defaults_to_empty_rect(app):
     assert app._tray_geometry() == QRect()
     app.tray_manager = SimpleNamespace(geometry=lambda: QRect(1, 2, 3, 4))

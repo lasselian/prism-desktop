@@ -20,6 +20,9 @@ from PyQt6.QtWidgets import QApplication
 from core.build_info import REPO_ROOT, APP_VERSION
 from core.utils import get_config_path
 
+# Tells a relaunched Prism to open its dashboard even when it normally starts in the tray.
+SHOW_ARG = "--show"
+
 logger = logging.getLogger(__name__)
 
 _REPO = "lasselian/prism-desktop"
@@ -412,7 +415,11 @@ def relaunch_app() -> None:
     # Its own session, so the new instance outlives this one's process group.
     detach = {} if sys.platform.startswith("win") else {"start_new_session": True}
     # With no installer running, a packaged Windows build starts itself again.
-    subprocess.Popen(_relaunch_command() or [sys.executable], **detach)
+    command = _relaunch_command() or [sys.executable]
+    # The user asked for this restart, so come back with the dashboard open.
+    if SHOW_ARG not in command:
+        command += ["--args", SHOW_ARG] if command[0] == "open" else [SHOW_ARG]
+    subprocess.Popen(command, **detach)
     QApplication.quit()
 
 

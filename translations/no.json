@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Hold vinduet åpent når du klikker utenfor det",
   "settings.appearance.movable_window_toggle": "Flyttbart vindu",
   "settings.appearance.movable_window_tooltip": "Dra dashbordet i høyre kant, eller i den øvre eller nedre kanten som ikke endrer størrelsen, for å flytte det hvor du vil. Det åpnes igjen der du forlot det. Slås dette av, går det tilbake ved systemstatusfeltet.",
+  "settings.appearance.show_on_startup_toggle": "Åpne ved oppstart",
+  "settings.appearance.show_on_startup_tooltip": "Åpne dashbordet hver gang Prism starter. Når det er av, starter Prism i systemstatusfeltet og åpnes fra ikonet eller snarveien.",
   "settings.shortcut.label": "App-toggle:",
   "settings.shortcut.placeholder": "Ingen",
   "settings.shortcut.recording": "Trykk taster...",

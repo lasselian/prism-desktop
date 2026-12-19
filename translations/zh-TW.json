@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "點擊視窗外部時保持視窗不關閉",
   "settings.appearance.movable_window_toggle": "可移動視窗",
   "settings.appearance.movable_window_tooltip": "拖曳儀表板的右側邊緣，或不用於調整大小的上緣或下緣，即可將它移到任何位置。下次會在相同位置開啟。關閉此選項會讓它回到系統匣旁。",
+  "settings.appearance.show_on_startup_toggle": "啟動時開啟",
+  "settings.appearance.show_on_startup_tooltip": "每次啟動 Prism 時開啟儀表板。關閉後，Prism 會在系統匣中啟動，可透過系統匣圖示或快速鍵開啟。",
   "settings.shortcut.label": "切換應用程式：",
   "settings.shortcut.placeholder": "無",
   "settings.shortcut.recording": "請按下按鍵...",

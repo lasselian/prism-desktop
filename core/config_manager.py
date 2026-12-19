@@ -71,6 +71,7 @@ class ConfigManager:
                 "tray_position": "top" if sys.platform == "darwin" else "bottom",
                 "pages": 1,
                 "pin_window": False,
+                "show_on_startup": False,
             },
             "shortcut": {"type": "keyboard", "value": "<ctrl>+<alt>+h"},
             "assist_shortcut": {},

@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Håll fönstret öppet när du klickar utanför det",
   "settings.appearance.movable_window_toggle": "Flyttbart fönster",
   "settings.appearance.movable_window_tooltip": "Dra instrumentpanelen i högerkanten, eller i den övre eller nedre kanten som inte ändrar storleken, för att flytta den vart du vill. Den öppnas igen där du lämnade den. Stängs detta av hamnar den bredvid aktivitetsfältets meddelandefält igen.",
+  "settings.appearance.show_on_startup_toggle": "Öppna vid start",
+  "settings.appearance.show_on_startup_tooltip": "Öppna instrumentpanelen varje gång Prism startar. När det är av startar Prism i systemfältet och öppnas från ikonen eller kortkommandot.",
   "settings.shortcut.label": "App-toggle:",
   "settings.shortcut.placeholder": "Ingen",
   "settings.shortcut.recording": "Tryck tangenter...",

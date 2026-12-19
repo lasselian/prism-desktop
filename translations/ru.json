@@ -90,6 +90,8 @@
   "settings.appearance.pin_tooltip": "Оставлять окно открытым при клике вне его области",
   "settings.appearance.movable_window_toggle": "Перемещаемое окно",
   "settings.appearance.movable_window_tooltip": "Перетащите панель за правый край или за верхний или нижний край, который не меняет её размер, чтобы переместить её куда угодно. Она откроется там же, где вы её оставили. При отключении панель вернётся к области уведомлений.",
+  "settings.appearance.show_on_startup_toggle": "Открывать при запуске",
+  "settings.appearance.show_on_startup_tooltip": "Открывать панель при каждом запуске Prism. Если выключено, Prism запускается в трее и открывается по значку или сочетанию клавиш.",
   "settings.shortcut.label": "Показать/Скрыть:",
   "settings.shortcut.placeholder": "Нет",
   "settings.shortcut.recording": "Нажмите клавиши...",

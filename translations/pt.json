@@ -78,6 +78,8 @@
   "settings.appearance.pin_tooltip": "Mantém a janela aberta ao clicar fora dela",
   "settings.appearance.movable_window_toggle": "Janela móvel",
   "settings.appearance.movable_window_tooltip": "Arraste o painel pela margem direita, ou pela margem superior ou inferior que não o redimensiona, para o mover para onde quiser. Volta a abrir onde o deixou. Ao desativar, regressa para junto da bandeja do sistema.",
+  "settings.appearance.show_on_startup_toggle": "Abrir ao iniciar",
+  "settings.appearance.show_on_startup_tooltip": "Abre o painel sempre que o Prism inicia. Desligado, o Prism inicia na área de notificação e abre pelo ícone ou pelo atalho.",
   "settings.shortcut.label": "Alternar App:",
   "settings.shortcut.placeholder": "Nenhum",
   "settings.shortcut.recording": "Prima as teclas...",
