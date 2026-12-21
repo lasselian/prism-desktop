@@ -21,11 +21,12 @@ _SUPPORTED_LANGUAGES = {
     "zh-TW": "中文（繁體）",
     "ja": "日本語",
     "he": "עברית",
+    "ar": "العربية",
 }
 
 # Languages written right-to-left. The UI applies an RTL layout direction
 # for these so labels, forms and menus mirror correctly.
-_RTL_LANGUAGES = {"he"}
+_RTL_LANGUAGES = {"he", "ar"}
 
 
 class _LocalizationManager:
