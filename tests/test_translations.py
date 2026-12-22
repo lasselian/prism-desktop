@@ -134,10 +134,10 @@ def test_unknown_key_returns_the_key_itself(fresh_manager):
     assert fresh_manager.translate("no.such.key") == "no.such.key"
 
 
-def test_only_hebrew_is_right_to_left(fresh_manager):
+def test_only_hebrew_and_arabic_are_right_to_left(fresh_manager):
     for code in lm.supported_languages():
         fresh_manager.init(code)
-        assert fresh_manager.is_rtl == (code == "he")
+        assert fresh_manager.is_rtl == (code in ("he", "ar"))
 
 
 def literal_translation_keys():

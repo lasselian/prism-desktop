@@ -102,7 +102,7 @@ def test_format_not_applied_without_kwargs(manager):
     assert manager.translate("fmt") == "Hi {name}"
 
 
-def test_rtl_only_for_hebrew(manager):
+def test_rtl_for_hebrew(manager):
     manager.init("he")
     assert manager.is_rtl is True
     manager.init("en")
