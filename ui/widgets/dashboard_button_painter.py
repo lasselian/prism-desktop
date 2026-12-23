@@ -209,7 +209,12 @@ class DashboardButtonPainter:
     def _paint_type_content(button, btn_type):
         """What only some tile types draw themselves."""
         cls = DashboardButtonPainter
-        if btn_type == 'media_player':
+        if btn_type == 'lock':
+            if getattr(button, '_lock_hold_progress', 0.0) > 0.0:
+                cls._paint_lock_hold_ring(button)  # hold-to-unlock progress
+        elif button.offline:
+            return  # the labels say so; anything drawn here would be out of date
+        elif btn_type == 'media_player':
             cls._paint_media_player(button)
         elif btn_type == '3d_printer':
             cls._paint_3d_printer(button)
@@ -217,8 +222,6 @@ class DashboardButtonPainter:
             cls._draw_sun_button(button)
         elif btn_type == 'widget' and button.config.get('display_style') in ('gauge', 'bar', 'perimeter'):
             cls._paint_widget_sensor(button)
-        elif btn_type == 'lock' and getattr(button, '_lock_hold_progress', 0.0) > 0.0:
-            cls._paint_lock_hold_ring(button)  # hold-to-unlock progress
         elif btn_type == 'camera':
             cls._paint_camera(button)
 
@@ -278,7 +281,9 @@ class DashboardButtonPainter:
     @staticmethod
     def _paint_bevel(button, btn_type):
         """A subtle edge lip on every configured tile, so it reads as a glass/plastic tile."""
-        if not button.config or btn_type == 'forbidden' or getattr(button, 'button_style', 'Gradient') != 'Gradient':
+        if not button.config or btn_type == 'forbidden' or button.offline:
+            return
+        if getattr(button, 'button_style', 'Gradient') != 'Gradient':
             return
         is_light = button.theme_manager and button.theme_manager.get_effective_theme() == 'light'
         painter = QPainter(button)

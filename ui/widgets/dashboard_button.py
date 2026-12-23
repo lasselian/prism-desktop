@@ -250,6 +250,8 @@ class DashboardButton(QFrame):
 
         # Internal state
         self._state = "off"
+        self._entity_unavailable = False
+        self._connection_lost = False
         self._value = None
         self._ha_icon = None  # Icon from Home Assistant state
         self._media_state = {}  # Full media player state
@@ -716,7 +718,9 @@ class DashboardButton(QFrame):
             return
 
         updater = self._VIEW_UPDATERS.get(btn_type)
-        if updater is None:
+        if self.offline:
+            self._update_offline_view()
+        elif updater is None:
             self._update_default_view(btn_type)
         else:
             updater(self)
@@ -741,6 +745,7 @@ class DashboardButton(QFrame):
         return (
             *(cfg.get(key) for key in keys),
             self._state,
+            self.offline,
             str(self._value),
             self._ha_icon,
             self.span_x,
@@ -774,6 +779,7 @@ class DashboardButton(QFrame):
         should_run = (
             self.config.get('type') == 'media_player' and self.config.get('animated_bg', True)
         ) or self.config.get('type') == 'sun'
+        should_run = should_run and not self.offline
         if should_run and not self._anim_bg_timer.isActive():
             self._anim_bg_timer.start()
         elif not should_run and self._anim_bg_timer.isActive():
@@ -820,7 +826,8 @@ class DashboardButton(QFrame):
 
         # Gauge 2x1+ reserves a left margin sized from the current width/height.
         # Recompute on resize so the right-hand QLabels don't overlap the arc.
-        if self.config.get('type') == 'widget' and self.config.get('display_style') == 'gauge' and self.span_x >= 2:
+        is_gauge = self.config.get('type') == 'widget' and self.config.get('display_style') == 'gauge'
+        if is_gauge and self.span_x >= 2 and not self.offline:
             arc_size = max(min(self.height() - 16, self.width() // 2 - 10), 32)
             new_left = arc_size + 16
             if new_left != getattr(self, '_content_left_margin', 8):
@@ -840,6 +847,15 @@ class DashboardButton(QFrame):
         self._cached_display_pixmap = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.update()
+
+    def _update_offline_view(self):
+        """The same look for every tile type: a crossed-out cloud and the name."""
+        self.value_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.value_label.setFont(get_mdi_font(26))
+        self.value_label.setText(Icons.CLOUD_OFF_OUTLINE)
+        self.name_label.setText(self.config.get('label', ''))
+        self.value_label.show()
+        self.name_label.show()
 
     def _update_forbidden_view(self):
         """Show forbidden icon."""
@@ -1168,6 +1184,23 @@ class DashboardButton(QFrame):
         'pin_window': _update_pin_window_view,
     }
 
+    @property
+    def offline(self) -> bool:
+        """True while what the tile last showed can't be trusted."""
+        if not self.config or self.config.get('type') in ('pin_window', 'forbidden'):
+            return False  # nothing from Home Assistant on these
+        return self._connection_lost or self._entity_unavailable
+
+    def set_connection_lost(self, lost: bool):
+        if lost != self._connection_lost:
+            self._connection_lost = lost
+            self._refresh_look()
+
+    def _refresh_look(self):
+        self.update_content()
+        self.update_style()
+        self.update()
+
     def set_state(self, state: str):
         """Set the state (on/off) for switches."""
         self._state = state
@@ -1216,6 +1249,7 @@ class DashboardButton(QFrame):
     def reset_state(self):
         """Reset internal state to default."""
         self._state = "off"
+        self._entity_unavailable = False
         self._value = None
         self._brightness = 255
         self._ha_icon = None
@@ -1258,6 +1292,12 @@ class DashboardButton(QFrame):
         icon = attributes.get('icon')
         if icon:
             self.set_ha_icon(icon)
+
+        # A printer that is switched off reads "unavailable"; its tile has its own view for that.
+        unavailable = state.get('state') == 'unavailable' and btn_type != '3d_printer'
+        if unavailable != self._entity_unavailable:
+            self._entity_unavailable = unavailable
+            self._refresh_look()
 
         if btn_type in _RAW_STATE_DEFAULTS:
             # The raw HA state drives both the view text and the "on" styling.
@@ -1441,8 +1481,9 @@ class DashboardButton(QFrame):
         painter.drawPixmap(QRectF(0, 0, btn_w, btn_h), pixmap, QRectF(src_x, src_y, src_w, src_h))
         painter.end()
 
-        self.value_label.hide()
-        self.name_label.hide()
+        if not self.offline:
+            self.value_label.hide()
+            self.name_label.hide()
         self.update()
 
     def update_style(self):
@@ -1453,6 +1494,7 @@ class DashboardButton(QFrame):
             self.config.get('color'),
             bool(self.config.get('entity_id')),
             self._state,
+            self.offline,
             self._brightness,
             self._show_dimming,
             getattr(self, 'button_style', 'Gradient'),
@@ -1582,7 +1624,7 @@ class DashboardButton(QFrame):
         self.lock_hold_anim.setEndValue(0.0)
         self.lock_hold_anim.start()
         self.trigger_feedback()
-        self.clicked.emit({**self.config, 'action': 'unlock'})
+        self.clicked.emit({**self.config, 'action': 'unlock', 'held': True})
 
     def mousePressEvent(self, event):
         """Track click start."""

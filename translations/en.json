@@ -267,6 +267,7 @@
   "tray.reset_position": "Reset window position",
   "notifications.connected": "Connected",
   "notifications.entity_unavailable": "{label} is unavailable",
+  "notifications.hold_to_unlock": "To unlock {label}, hold its tile on the dashboard",
   "notifications.glass_ui_warning": "Glass UI is experimental — not optimised for light mode and may impact performance on low-end hardware.",
   "notifications.page_full": "Page {page_num} is full. Cannot move button.",
   "notifications.move_as_1x1": "No room at {orig_w}×{orig_h} on Page {page_num}. Move as 1×1?",

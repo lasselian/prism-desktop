@@ -214,6 +214,7 @@ class PrismDesktopApp(QObject):
         self._ha_websocket: Optional[HAWebSocket] = None
         self._ws_task: Optional[asyncio.Task] = None
         self._ws_connected = False
+        self._offline_timer = self._make_offline_timer()
 
         # Location reporting (Windows only)
         self._location_task: Optional[asyncio.Task] = None
@@ -1344,6 +1345,7 @@ class PrismDesktopApp(QObject):
         entity_id = config.get('entity_id', '')
         if entity_id:
             state = await self.ha_client.get_state(entity_id)
+            label = config.get('label') or entity_id.split('.', 1)[-1].replace('_', ' ').title()
             # Stateless trigger entities (scenes, buttons) report 'unknown' until
             # first used, so only 'unavailable' means they can't be triggered.
             blocked = (
@@ -1354,9 +1356,20 @@ class PrismDesktopApp(QObject):
             if state and state.get('state') in blocked:
                 from ui.notifications import notify_entity_unavailable
 
-                label = config.get('label') or entity_id.split('.', 1)[-1].replace('_', ' ').title()
                 notify_entity_unavailable(self.dashboard, label)
                 return
+            if config.get('type') == 'lock' and config.get('action') != 'lock' and not config.get('held'):
+                # Shortcuts and quick search can lock but never unlock: a stray
+                # key press must not open a door. That takes holding the tile.
+                if not state:
+                    logger.warning("Lock skipped: could not read state of %s", entity_id)
+                    return
+                if config.get('action') == 'unlock' or state.get('state') == 'locked':
+                    from ui.notifications import notify_hold_to_unlock
+
+                    notify_hold_to_unlock(self.dashboard, label)
+                    return
+                config = {**config, 'action': 'lock'}
         await self.service_dispatcher.handle_button_click(config)
 
     @pyqtSlot(str, float)
@@ -1551,6 +1564,8 @@ class PrismDesktopApp(QObject):
     def on_ws_connected(self):
         logger.info("WS Connected")
         self._ws_connected = True
+        self._offline_timer.stop()
+        self._show_connection_lost(False)
         # First, so every request below goes to the URL that is reachable now.
         self._follow_websocket_url()
         _create_task_safe(self._ensure_temperature_unit_default())
@@ -1749,7 +1764,21 @@ class PrismDesktopApp(QObject):
     def on_ws_disconnected(self):
         logger.info("WS Disconnected")
         self._ws_connected = False
+        if not self._offline_timer.isActive():  # also called after every failed retry
+            self._offline_timer.start()
         _create_task_safe(self._push_sensor_state(False))
+
+    def _make_offline_timer(self) -> QTimer:
+        """Waits a moment before the tiles say "offline": most dropped connections are back within seconds."""
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(5000)
+        timer.timeout.connect(lambda: self._show_connection_lost(True))
+        return timer
+
+    def _show_connection_lost(self, lost: bool):
+        if self.dashboard:
+            self.dashboard.set_connection_lost(lost)
 
     @pyqtSlot(str)
     def on_ws_error(self, error):
