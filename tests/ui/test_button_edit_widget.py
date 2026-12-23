@@ -1,7 +1,9 @@
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 
 from ui.button_edit_widget import ButtonEditWidget, HueSlider
+from ui.theme_manager import ThemeManager
 
 ENTITIES = [
     {'entity_id': 'light.kitchen', 'attributes': {'friendly_name': 'Kitchen Light'}},
@@ -373,3 +375,13 @@ def test_hue_slider_maps_x_to_hue(qtbot):
 
 def test_content_height_positive(make):
     assert make().get_content_height() > 0
+
+
+@pytest.mark.parametrize("theme", ['light', 'dark'])
+def test_switch_labels_follow_the_theme(make, theme):
+    tm = ThemeManager()
+    tm.set_theme(theme)
+    w = make(theme_manager=tm)
+    assert w.custom_shortcut_check._text_color == QColor(tm.get_colors()['text'])
+    tm.set_theme('dark' if theme == 'light' else 'light')
+    assert w.custom_shortcut_check._text_color == QColor(tm.get_colors()['text'])

@@ -1,5 +1,6 @@
 import copy
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -629,3 +630,13 @@ def test_unsupported_hibernate_row_is_hidden(make, monkeypatch):
     w = make({})
     assert w.power_hibernate_check.isHidden()
     assert not w.power_lock_check.isHidden()
+
+
+def test_recorded_shortcut_is_saved_at_once(make, qtbot):
+    saves = []
+    w = make()
+    w.dashboard = SimpleNamespace(save_config_requested=SimpleNamespace(emit=lambda: saves.append(dict(w.config))))
+    w._store_shortcut('assist_shortcut', {'value': '<alt>+a'})
+    assert saves[0]['assist_shortcut'] == {'value': '<alt>+a'}
+    w.load_config()  # what leaving Settings does
+    assert w.config['assist_shortcut'] == {'value': '<alt>+a'}

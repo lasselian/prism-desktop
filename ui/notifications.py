@@ -34,6 +34,17 @@ def notify_entity_unavailable(dashboard, label: str):
     )
 
 
+def notify_hold_to_unlock(dashboard, label: str):
+    """Shown when a shortcut or quick search would have unlocked a lock."""
+    dashboard.show_toast(
+        t("notifications.hold_to_unlock", label=label),
+        kind="warning",
+        key=f"hold_to_unlock:{label}",
+        urgent=True,
+        system_when_hidden=True,
+    )
+
+
 # ── Glass UI ─────────────────────────────────────────────────────────────────
 
 

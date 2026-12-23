@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A keyboard shortcut or quick search can no longer unlock a door. They still lock it; to unlock, hold the lock's tile on the dashboard. Before, one key press was enough.
+- An unlocked door now shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
+- Tiles whose device is offline have their own look, a crossed-out cloud, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.
+- Scripts, automations and closed blinds, and rain, pouring rain and snow on Linux, show the right icon.
+- Settings and the tile editor scroll when they don't fit on the screen. On a small laptop screen, *Open on startup* was out of reach.
+- Leaving Settings with **Back** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
+- A shortcut recorded in Settings is saved right away, without pressing **Save**.
+- The tile editor says "Edit Button" when you edit a tile, and its switches can be read in the light theme.
+
 ## 1.9.2
 
 ### Start in the tray

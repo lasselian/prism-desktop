@@ -355,6 +355,38 @@ def test_blocked_label_falls_back_to_title_cased_entity_name(clickable):
     assert clickable.toasts == ['Living Room']
 
 
+@pytest.mark.parametrize(
+    "extra,state,sent",
+    [
+        # A shortcut or quick search: may lock, never unlock.
+        ({}, 'locked', None),
+        ({}, 'unlocked', 'lock'),
+        ({}, 'jammed', 'lock'),
+        ({'action': 'toggle'}, 'locked', None),
+        ({'action': 'lock'}, 'locked', 'lock'),
+        ({'action': 'unlock'}, 'locked', None),
+        ({'action': 'unlock'}, 'unlocked', None),
+        # The tile, held until the ring closed.
+        ({'action': 'unlock', 'held': True}, 'locked', 'unlock'),
+    ],
+)
+def test_only_a_held_tile_can_unlock(clickable, monkeypatch, extra, state, sent):
+    from ui import notifications
+
+    hints = []
+    monkeypatch.setattr(notifications, 'notify_hold_to_unlock', lambda d, label: hints.append(label))
+    clickable.ha_client = FakeClient({'state': state})
+    run(clickable._handle_button_click({'type': 'lock', 'entity_id': 'lock.front_door', **extra}))
+    assert [c['action'] for c in clickable.service_dispatcher.clicks] == ([sent] if sent else [])
+    assert hints == ([] if sent else ['Front Door'])
+
+
+def test_lock_shortcut_does_nothing_when_the_state_cannot_be_read(clickable):
+    clickable.ha_client = FakeClient(None)
+    run(clickable._handle_button_click({'type': 'lock', 'entity_id': 'lock.front_door'}))
+    assert clickable.service_dispatcher.clicks == []
+
+
 def test_click_without_entity_dispatches_directly(clickable):
     clickable.ha_client = FakeClient(None)
     cfg = {'type': 'script'}
@@ -925,3 +957,24 @@ def test_glass_restart_toast_offers_a_restart(qtbot, monkeypatch, enabling):
     assert fields['on_action'] is auto_updater.relaunch_app
     assert fields['action_text'] == t('notifications.restart_now')
     assert (fields['duration_ms'], fields['icon'], fields['key']) == (10000, 'restart', 'glass_ui_restart')
+
+
+def test_tiles_go_offline_only_when_the_connection_stays_away(app, main_mod, monkeypatch):
+    shown = []
+    app.dashboard = SimpleNamespace(set_connection_lost=shown.append)
+    app._ha_websocket = None
+    monkeypatch.setattr(main_mod, '_create_task_safe', lambda coro: coro.close())
+    timer = app._offline_timer = app._make_offline_timer()
+
+    app.on_ws_disconnected()
+    assert timer.isActive() and shown == []  # not yet: it may be back in a second
+    app.on_ws_connected()
+    assert not timer.isActive() and shown == [False]
+
+    app.on_ws_disconnected()
+    timer.setInterval(60_000)  # restarts the countdown, so a second drop must not do it again
+    left = timer.remainingTime()
+    app.on_ws_disconnected()  # a failed retry
+    assert timer.remainingTime() <= left
+    timer.timeout.emit()
+    assert shown == [False, True]
