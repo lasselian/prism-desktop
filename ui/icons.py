@@ -10,7 +10,7 @@ import sys
 import urllib.request
 import ssl
 from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtGui import QFontDatabase, QFont
+from PyQt6.QtGui import QFont, QFontDatabase, QFontMetricsF
 from core.utils import SYSTEM_FONT, get_resource_path, get_config_path
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,23 @@ def get_mdi_font(size: int = 24) -> QFont:
     font = QFont(MDI_FONT_FAMILY)
     font.setPixelSize(size)
     return font
+
+
+TILE_ICON = 24  # pixels: the same on every tile, whatever its size and state
+
+
+def tile_icon(icon: str) -> tuple[QFont, int, int]:
+    """(font, blank pixels left of the icon, right of it).
+
+    Most icons leave a sixth of their box blank. The few that fill it, such as the weather, are drawn smaller.
+    """
+    font, largest = get_mdi_font(TILE_ICON), TILE_ICON * 5 / 6
+    ink = QFontMetricsF(font).tightBoundingRect(icon)
+    size = max(ink.width(), ink.height())
+    if size > largest + 0.5:
+        font.setPixelSize(round(TILE_ICON * largest / size))
+        ink = QFontMetricsF(font).tightBoundingRect(icon)
+    return font, round(ink.left()), round(QFontMetricsF(font).horizontalAdvance(icon) - ink.right())
 
 
 # MDI Icon Unicode Codepoints

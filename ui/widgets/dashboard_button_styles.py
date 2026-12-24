@@ -44,7 +44,7 @@ class DashboardButtonStyleManager:
             # Forbidden slot: visually muted, no hover, no interaction
             return cls._muted_style(colors, is_gradient, colors['border'])
         tone = tile_tone(button)
-        if button.picture is not None or (tone == 'on' and button.config.get('type') == 'media_player'):
+        if button.picture is not None or button.sky or (tone == 'on' and button.config.get('type') == 'media_player'):
             return cls._neutral_style(colors, is_gradient) + _labels(*_ON_COLOUR)  # over what the painter draws
         if tone == 'neutral':
             return cls._neutral_style(colors, is_gradient)
@@ -87,7 +87,7 @@ class DashboardButtonStyleManager:
         return (
             _TILE.format(background=background(colors['base'], is_gradient, 115))
             + f"DashboardButton:hover {{ {hover} }}"
-            + _labels(colors['text'], colors['text'], secondary(colors))
+            + _labels(secondary(colors), colors['text'], secondary(colors))
         )
 
     @staticmethod

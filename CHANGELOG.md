@@ -8,6 +8,7 @@
 - Colour now means something. A light, switch or fan that is on has the colour you chose; red needs attention, such as an unlocked door or a stuck vacuum; orange is heating and blue-green is cooling. Everything else is a calm grey. Blinds, scenes, locked doors, number tiles and thermostats that aren't heating are no longer filled with colour; the colour you chose for them still shows in their controls.
 - A thermostat tile shows the temperature in the room, and what the thermostat is doing about it.
 - Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
+- Icons are the same size on every tile, large or small. They are grey on a tile that is off, so the ones that are on stand out.
 - White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
 - 3D printer, media player, camera, sun, weather, number and gauge tiles have the same layout as the others: the icon on top, the name and what it is doing below. A camera picture or album art fills the tile, darker behind the text.
 - A 3D printer tile shows its name in every size, *Printing · 42%* with a line that fills up, and the nozzle and bed temperatures in full. It is red when the printer reports an error.
@@ -16,7 +17,7 @@
 
 ### Larger tiles show more
 
-- A weather tile of 2x2 or larger shows the coming days: the weather, the highest and the lowest temperature. The temperature now, humidity and wind are at the top.
+- A weather tile of 2x2 or larger is a picture of the weather outside, with the temperature on it: sun, clouds, rain, snow, fog, wind, lightning or a clear night. Click it for the coming days.
 - A thermostat tile of 2x2 or larger is a dial with the temperature in the room and a dot at the temperature you set. Gauges have their value inside the arc, and the sun tile the time of the next sunset or sunrise.
 - Sensors, number tiles, 3D printers, lights, blinds and fans have their value in large type on tiles that are two rows tall. A light also says how bright it is, a blind how far it is open and a fan how fast it runs, from 2x1 up.
 - Robot vacuums and lawn mowers show their battery on wide tiles, if Home Assistant still reports it with the vacuum or mower itself. Newer versions often have a separate battery sensor instead, which can be a tile of its own.

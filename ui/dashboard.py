@@ -1736,13 +1736,10 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.overlay_manager.update_entity_state(entity_id, state)
 
     def set_forecast(self, entity_id: str, forecasts: list):
-        """The coming days, for the weather tiles and the weather card."""
+        """The coming days, for the weather card."""
         if not forecasts and self._forecasts.get(entity_id):
             return  # a request that failed: keep the last good one
         self._forecasts[entity_id] = forecasts
-        for button in self.buttons:
-            if button.config and button.config.get('entity_id') == entity_id:
-                button.update_content()
         self.overlay_manager.update_forecast(entity_id, forecasts)
 
     def set_connection_lost(self, lost: bool):

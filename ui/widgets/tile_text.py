@@ -163,8 +163,8 @@ def climate_activity(state_obj: dict) -> str:
     return 'on'
 
 
-def climate_text(label: str, state_obj: dict, unit_preference) -> tuple[str, tuple]:
-    """('Hallway 16°', ('Heating to 21.5°', '→ 21.5°')): the room first, then the target."""
+def climate_text(state_obj: dict, unit_preference) -> tuple[str, tuple, tuple]:
+    """('16°', ('Heating to 21.5°', '→ 21.5°'), ('16° · Heating to 21.5°', '16 → 21.5°', '16°')): the room, the state, both."""
     attrs = state_obj.get('attributes') or {}
 
     def degrees(key):
@@ -173,22 +173,26 @@ def climate_text(label: str, state_obj: dict, unit_preference) -> tuple[str, tup
         text = format_temperature(attrs[key], attrs.get('temperature_unit'), unit_preference, precision=1, fallback='')
         return text.rstrip('CF')
 
-    name = f"{label} {degrees('current_temperature')}".strip()
     target = degrees('temperature')
     if not target and degrees('target_temp_low') and degrees('target_temp_high'):
         target = f"{degrees('target_temp_low')}–{degrees('target_temp_high')}"
-    return name, _climate_state(state_obj, target)
+    room, states = degrees('current_temperature'), _climate_state(state_obj, target)
+    return room, states, _with_room(room, states, target)
 
 
 def climate_card_text(state_obj: dict, target: str, unit: str) -> tuple:
-    """('16° · Heating to 21.5°', '16° → 21.5°', '16°'); target is the one on the card, which can be newer."""
+    """('16° · Heating to 21.5°', '16 → 21.5°', '16°'); target is the one on the card, which can be newer."""
     attrs = state_obj.get('attributes') or {}
     room = convert_temperature(attrs.get('current_temperature'), attrs.get('temperature_unit'), unit)
     states = _climate_state(state_obj, target)
-    if room is None:
+    return _with_room('' if room is None else f"{room:.1f}".removesuffix('.0') + '°', states, target)
+
+
+def _with_room(room: str, states: tuple, target: str) -> tuple:
+    """From long to short; two temperatures without a word or an arrow between them would say nothing."""
+    if not room:
         return states
-    room = f"{room:.1f}".removesuffix('.0') + '°'
-    return f"{room} · {states[0]}", *(f"{room} {text}" for text in states[1:] if text != target), room
+    return f"{room} · {states[0]}", *(f"{room.rstrip('°')} {text}" for text in states[1:] if text != target), room
 
 
 def _climate_state(state_obj: dict, target: str) -> tuple:

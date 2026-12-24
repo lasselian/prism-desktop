@@ -5,8 +5,9 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap
 
 from core.localization_manager import init_localization
-from ui.icons import Icons, load_mdi_font, weather_icon
+from ui.icons import _WEATHER_ICONS, Icons, load_mdi_font, weather_icon
 from ui.theme_manager import ThemeManager
+from ui.visuals.weather_sky import SKIES
 from ui.widgets import dashboard_button as db
 from ui.widgets import dashboard_button_painter as painter_mod
 from ui.widgets import dashboard_button_styles as styles_mod
@@ -117,13 +118,13 @@ def test_apply_ha_state_climate_sets_state_and_target(make):
     b = make(cfg('climate'))
     attrs = {'temperature': 21, 'current_temperature': 18.5, 'temperature_unit': '°C'}
     b.apply_ha_state({'state': 'heat', 'attributes': {**attrs, 'hvac_action': 'heating'}})
-    assert (b.name_label.text(), b.state_label.text()) == ('Thing 18.5°', '→ 21°')
+    assert (b.name_label.text(), b.state_label.text()) == ('Thing', '18.5 → 21°')
     b.set_spans(2, 1)  # room for the words
-    assert b.state_label.text() == 'Heating to 21°'
+    assert b.state_label.text() == '18.5° · Heating to 21°'
     b.apply_ha_state({'state': 'heat', 'attributes': {**attrs, 'hvac_action': 'idle'}})
-    assert b.state_label.text() == 'Set to 21°'
+    assert b.state_label.text() == '18.5° · Set to 21°'
     b.apply_ha_state({'state': 'off', 'attributes': attrs})
-    assert (b.name_label.text(), b.state_label.text()) == ('Thing 18.5°', 'Off')
+    assert (b.name_label.text(), b.state_label.text()) == ('Thing', '18.5° · Off')
 
 
 @pytest.mark.parametrize("ha,word", [('open', 'Open'), ('closed', 'Closed'), ('opening', 'Opening')])
@@ -192,41 +193,53 @@ def test_weather_state_stored_and_rendered(make):
     assert not b.grab().isNull()
 
 
-def _forecast(days=5):
-    """From yesterday on: Home Assistant can still have yesterday's just after midnight."""
-    noon = datetime.now().astimezone().replace(hour=12)
-    return [
-        {
-            'datetime': (noon + timedelta(days=i - 1)).isoformat(),
-            'condition': 'rainy',
-            'temperature': 10 + i,
-            'templow': i,
-        }
-        for i in range(days + 1)
-    ]
+WARM = {'temperature': 17.3, 'temperature_unit': '°C', 'humidity': 60, 'wind_speed': 10}
 
 
 @pytest.mark.parametrize(
-    "span,days,state,headline",
-    [((1, 1), 0, '17.3°C', ''), ((2, 1), 0, '17.3°C', ''), ((1, 2), 0, '', '17.3°C'), ((2, 2), 3, '11° / 1°', '17.3°')],
+    "span,state,headline,readings",
+    [((1, 1), '17.3°C', '', 0), ((2, 1), '17.3°C', '', 2), ((1, 2), '', '17.3°', 0), ((2, 2), '', '17°', 0)],
 )
-def test_weather_tile_shows_more_when_it_is_larger(make, span, days, state, headline):
-    b = make(cfg('weather', span_x=span[0], span_y=span[1]))
+def test_weather_tile(make, span, state, headline, readings):
+    b = make(cfg('weather'))
     b.set_spans(*span)
-    b._forecasts = {'weather.x': _forecast()}  # the dashboard has them; here the tile is its own window
-    attrs = {'temperature': 17.3, 'temperature_unit': '°C', 'humidity': 60, 'wind_speed': 10}
-    b.set_weather_state({'state': 'sunny', 'attributes': attrs})
-    assert (len(b.forecast), b.state_label.text(), b.headline[0]) == (days, state, headline)
-    assert len(b.readings) == (2 if span[0] == 2 else 0)
-    assert not any(day.is_today for day in b.forecast)
+    b.set_weather_state({'state': 'sunny', 'attributes': WARM})
+    assert (b.state_label.text(), b.headline[0], len(b.readings)) == (state, headline, readings)
+    # A large one is a picture of the weather, so it needs no icon.
+    assert (b.sky, bool(b.value_label.text())) == (('sunny', False) if span == (2, 2) else (None, True))
     assert not b.grab().isNull()
 
 
-def test_large_weather_tile_without_a_forecast_shows_the_temperature(make):
+def test_every_kind_of_weather_has_its_own_sky(make):
     b = make(cfg('weather'))
     b.set_spans(2, 2)
-    b.set_weather_state({'state': 'sunny', 'attributes': {'temperature': 20, 'temperature_unit': '°C'}})
-    assert b.headline[0].startswith('20') and b.forecast == [] and b.state_label.text() == ''
+    pictures = set()
+    for condition in SKIES:
+        b.set_weather_state({'state': condition, 'attributes': WARM})
+        image = b.grab().toImage()
+        pictures.add(bytes(image.constBits().asstring(image.sizeInBytes())))
+        assert styles_mod._white_contrast(SKIES[condition][1]) >= 4.5, condition  # the name stands on this colour
+    assert len(pictures) == len(SKIES)
+    assert set(_WEATHER_ICONS) - set(SKIES) == {'exceptional'}
+
+
+@pytest.mark.parametrize("condition", ['exceptional', 'unknown'])
+def test_weather_without_a_sky_keeps_its_icon(make, condition):
+    b = make(cfg('weather'))
+    b.set_spans(2, 2)
+    b.set_weather_state({'state': condition, 'attributes': {}})
+    assert b.sky is None and b.value_label.text() == weather_icon(condition)
+
+
+def test_values_in_large_type_have_one_size(make):
+    """It follows the tile's width, not how long the value is."""
+    sizes = set()
+    for degrees in (24, 18.1, 9):
+        b = make(cfg('climate'))
+        b.set_spans(1, 2)
+        b.apply_ha_state({'state': 'heat', 'attributes': {'current_temperature': degrees, 'temperature': 22}})
+        sizes.add(b.headline[1])
+    assert sizes == {28}
 
 
 @pytest.mark.parametrize(

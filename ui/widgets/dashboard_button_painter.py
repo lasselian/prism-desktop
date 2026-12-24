@@ -15,11 +15,12 @@ from PyQt6.QtGui import (
     QConicalGradient,
     QRadialGradient,
 )
-from ui.icons import get_icon, get_mdi_font, Icons, weather_font, weather_icon
+from ui.icons import TILE_ICON, get_icon, get_mdi_font, Icons, tile_icon, weather_font, weather_icon
 from core.utils import SYSTEM_FONT
 from core.localization_manager import is_rtl
 from core.temperature_utils import format_temperature
 from ui.visuals.background_generator import BackgroundGenerator
+from ui.visuals.weather_sky import draw_sky
 from ui.widgets import tile_text
 from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, tile_tone
 
@@ -202,6 +203,8 @@ class DashboardButtonPainter:
         painter.setClipPath(clip)
         if button.picture is not None:
             _draw_picture(painter, button)
+        if button.sky:
+            draw_sky(painter, QRectF(button.rect()), button.sky)
         if btn_type == 'media_player':
             _draw_media(painter, button)
         elif btn_type == 'sun':
@@ -221,10 +224,6 @@ class DashboardButtonPainter:
             _draw_level(painter, button)
         if button.headline[0]:
             _draw_headline(painter, button)
-        if button.forecast:
-            ink, muted = _ink(button.name_label), _ink(button.state_label)
-            top, bottom = 50, button.name_label.y() - 4
-            draw_forecast(painter, QRectF(9, top, button.width() - 18, bottom - top), button.forecast, ink, muted)
         if button.readings:
             _draw_readings(painter, button)
         painter.end()
@@ -659,6 +658,9 @@ def cover_crop(pixmap, width: int, height: int):
 # ── Shared by the tiles that draw something ──
 
 
+_ICON_Y = 6 + TILE_ICON / 2  # the middle of a tile's icon
+
+
 def _ink(label) -> QColor:
     """The colour a tile's label has, so that what is drawn next to it matches."""
     return label.palette().color(label.foregroundRole())
@@ -671,6 +673,8 @@ def _drawing_colors(button) -> tuple[QColor, QColor]:
     track.setAlpha(50)
     if button.picture is not None or tile_tone(button) != 'neutral':
         return ink, track
+    if button.config.get('type') == 'climate' and button._state == 'off':
+        return QColor('#8a8a8a'), track
     color = button.config.get('color')
     if not color or color.lower() == _DEFAULT_SENSOR_COLOR:  # the "default sensor colour" counts as unset
         color = button.theme_manager.get_colors().get('accent') if button.theme_manager else None
@@ -726,15 +730,11 @@ def _draw_level(painter, button):
 
 
 def _draw_headline(painter, button):
-    """The value in large type: above the name, or beside the icon when a forecast is below it."""
+    """The value in large type, above the name."""
     text, pixels = button.headline
     height = pixels * 1.3
-    if button.forecast:
-        rect = QRectF(9 + 28 + 8, 23 - height / 2, button.width() - 18 - 36, height)
-        rect.moveLeft(button.width() - rect.right() if is_rtl() else rect.left())
-    else:
-        gap = 12 if button.level is not None else 1
-        rect = QRectF(9, button.name_label.y() - gap - height, button.width() - 18, height)
+    gap = 12 if button.level is not None else 1
+    rect = QRectF(9, button.name_label.y() - gap - height, button.width() - 18, height)
     painter.setFont(tile_text.text_font(pixels))
     painter.setPen(_ink(button.name_label))
     side = Qt.AlignmentFlag.AlignRight if is_rtl() else Qt.AlignmentFlag.AlignLeft
@@ -774,15 +774,14 @@ def _draw_readings(painter, button):
     draw_readings(
         painter,
         button.readings,
-        QRectF(9, 10, button.width() - 18, 20),
+        QRectF(9, _ICON_Y - 10, button.width() - 18, 20),
         button.width() - 18 - 36,
         _ink(button.state_label),
-        stacked=bool(button.forecast),
     )
 
 
-def draw_readings(painter, readings, rect: QRectF, room: float, color: QColor, stacked: bool = False) -> float:
-    """Icon and value pairs at the far end of rect: next to each other as far as there is room, or below each other.
+def draw_readings(painter, readings, rect: QRectF, room: float, color: QColor) -> float:
+    """Icon and value pairs at the far end of rect: next to each other as far as there is room.
 
     Returns the width they take.
     """
@@ -791,11 +790,11 @@ def draw_readings(painter, readings, rect: QRectF, room: float, color: QColor, s
     icon_w, metrics = 18, QFontMetrics(text_font)
     widths = [icon_w + metrics.horizontalAdvance(text) + 1 for _, text in readings]
     gap = 10
-    while not stacked and widths and sum(widths) + gap * (len(widths) - 1) > room:
+    while widths and sum(widths) + gap * (len(widths) - 1) > room:
         widths.pop()
     if not widths:
         return 0
-    across = max(widths) if stacked else sum(widths) + gap * (len(widths) - 1)
+    across = sum(widths) + gap * (len(widths) - 1)
     x = rect.x() if is_rtl() else rect.right() - across
     y = rect.y()
     painter.setPen(color)
@@ -805,10 +804,7 @@ def draw_readings(painter, readings, rect: QRectF, room: float, color: QColor, s
         painter.drawText(QRectF(x, y, icon_w, rect.height()), side, icon)
         painter.setFont(text_font)
         painter.drawText(QRectF(x + icon_w, y, width - icon_w, rect.height()), side, text)
-        if stacked:
-            y += rect.height() - 1
-        else:
-            x += width + gap
+        x += width + gap
     return across
 
 
@@ -973,7 +969,7 @@ def _draw_media(painter, button):
         y, size = h / 2 + 18, 34
         play = (play_icon, w / 2, h / 4, 44)
     else:
-        y, size = (20, 32) if button.span_y == 1 else (h / 2, 44)
+        y, size = (_ICON_Y, 32) if button.span_y == 1 else (h / 2, 44)
         play = (play_icon, w / 2, y, size)
     edge = 9 + size / 2
     controls = (Icons.PREVIOUS, edge, y, size), play, (Icons.NEXT, w - edge, y, size)
@@ -987,7 +983,7 @@ def _draw_control(painter, button, icon: str, circle: QRectF):
         painter.setBrush(QColor(0, 0, 0, 120))
         painter.drawEllipse(circle)
     painter.setFont(get_mdi_font(24 if circle.width() < 40 else 32))
-    painter.setPen(_ink(button.name_label))
+    painter.setPen(_ink(button.value_label))
     painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, icon)
 
 
@@ -1132,13 +1128,11 @@ def _draw_gauge(painter, button, fraction, marks=()):
 
 
 def _draw_inside_arc(painter, button, square: QRectF, thickness: float):
-    """The icon and, on a large tile, the value below it."""
+    """The icon and the value below it, on a large tile; a small arc has no room for them."""
     text, pixels = tile_text.fit_large(button.arc_text, square.width() - 2 * thickness - 24)
-    if not button.arc_icon and not text:
+    if not button.large:
         return
-    font = get_mdi_font()
-    font.setPixelSize(24 if text else int(square.width() * 0.34))
-    painter.setFont(font)
+    painter.setFont(tile_icon(button.arc_icon)[0])
     painter.setPen(_ink(button.value_label))
     bottom = square.center().y() + 4
     inside = QRectF(square.x(), square.y() + thickness, square.width(), bottom - square.y() - thickness)
@@ -1147,6 +1141,7 @@ def _draw_inside_arc(painter, button, square: QRectF, thickness: float):
         inside.setBottom(value.top() + 2)
         painter.drawText(inside, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, button.arc_icon)
         painter.setFont(tile_text.text_font(pixels))
+        painter.setPen(_ink(button.name_label))
         painter.drawText(value, Qt.AlignmentFlag.AlignCenter, text)
     else:
         painter.drawText(inside, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, button.arc_icon)

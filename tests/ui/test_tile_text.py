@@ -62,18 +62,20 @@ def test_climate_activity(state_obj, activity):
 
 
 def test_climate_text_leads_with_the_room_temperature():
-    assert tile_text.climate_text('Hall', climate('heat', 21.5, 16, 'heating'), None) == (
-        'Hall 16°',
+    assert tile_text.climate_text(climate('heat', 21.5, 16, 'heating'), None) == (
+        '16°',
         ('Heating to 21.5°', '→ 21.5°'),
+        ('16° · Heating to 21.5°', '16 → 21.5°', '16°'),
     )
     ranged = climate('heat_cool', current=21, action='idle', target_temp_low=19, target_temp_high=24)
-    assert tile_text.climate_text('Hall', ranged, None) == ('Hall 21°', ('Set to 19°–24°', '19°–24°'))
-    assert tile_text.climate_text('Hall', climate('fan_only', current=21), None) == ('Hall 21°', ('Fan',))
-    assert tile_text.climate_text('Hall', {}, None) == ('Hall', ('Off',))
+    # "21 19°–24°" would say nothing, so the short text is only the room.
+    assert tile_text.climate_text(ranged, None)[2] == ('21° · Set to 19°–24°', '21°')
+    assert tile_text.climate_text(climate('fan_only', current=21), None) == ('21°', ('Fan',), ('21° · Fan', '21°'))
+    assert tile_text.climate_text({}, None) == ('', ('Off',), ('Off',))
 
 
 def test_climate_text_in_the_chosen_unit():
-    assert tile_text.climate_text('Hall', climate('heat', 20, 10, 'heating'), 'fahrenheit')[0] == 'Hall 50°'
+    assert tile_text.climate_text(climate('heat', 20, 10, 'heating'), 'fahrenheit')[0] == '50°'
 
 
 def test_fit_prefers_the_longest_text_that_fits(qapp):
@@ -113,7 +115,7 @@ def test_printer_state(state, normal):
 def test_climate_card_text_from_long_to_short():
     state = climate('heat', target=21.5, current=20.4, action='heating')
     # The target is the one on the card, which can be newer than Home Assistant's.
-    assert tile_text.climate_card_text(state, '22°', 'C') == ('20.4° · Heating to 22°', '20.4° → 22°', '20.4°')
+    assert tile_text.climate_card_text(state, '22°', 'C') == ('20.4° · Heating to 22°', '20.4 → 22°', '20.4°')
     assert tile_text.climate_card_text(climate('off', current=17), '', 'C') == ('17° · Off', '17°')
     assert tile_text.climate_card_text(climate('heat', current=20), '', 'F') == ('68° · Heat', '68°')
     assert tile_text.climate_card_text(climate('off'), '', 'C') == ('Off',)

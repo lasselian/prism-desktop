@@ -1,5 +1,6 @@
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF
+from PyQt6.QtGui import QFontMetricsF
 
 from core.localization_manager import init_localization
 from ui.icons import Icons
@@ -548,3 +549,33 @@ def test_the_text_on_a_dimmed_tile_stays_readable(make, theme, brightness, dark_
     b._show_dimming, b._brightness = True, brightness
     style = DashboardButtonStyleManager._on_style(b, themes.get_colors(), False)
     assert ('#1e1e1e' in style) is dark_text
+
+
+@pytest.mark.parametrize("span", [(1, 1), (2, 1), (1, 2), (2, 2)])
+def test_icons_look_the_same_size_on_every_tile(make, span):
+    """Whatever the tile shows: on, off, offline, a long name, a value or a level line."""
+    long_name = 'Robot vacuum in the kitchen upstairs'
+    heating = {'state': 'heat', 'attributes': {'current_temperature': 20.4, 'temperature': 21.5}}
+    tiles = {
+        'on': (cfg(), 'on'),
+        'off': (cfg(), 'off'),
+        'offline': (cfg(), 'unavailable'),
+        'long name': (cfg(label=long_name), 'on'),
+        'locked': (cfg('lock'), 'locked'),
+        'blinds': (cfg('curtain'), 'open'),
+        'fan': (cfg('fan'), 'off'),
+        'weather': (cfg('weather'), {'state': 'partlycloudy', 'attributes': {'temperature': 17}}),
+        'level': (cfg('widget', display_style='bar'), '47%'),
+        'number': (cfg('widget'), '1342 W'),
+        'climate': (cfg('climate'), heating),
+    }
+    sizes = {}
+    for name, (config, state) in tiles.items():
+        tile = make(config)
+        tile.set_spans(*span)
+        tile.set_value(state) if config['type'] in ('widget', 'weather', 'climate') else tile.set_state(state)
+        if icon := tile.value_label.text():  # a large thermostat or weather tile draws its own
+            ink = QFontMetricsF(tile.value_label.font()).tightBoundingRect(icon)
+            sizes[name] = max(ink.width(), ink.height())
+    assert len(sizes) >= 9
+    assert all(17 <= size <= 21.5 for size in sizes.values()), sizes
