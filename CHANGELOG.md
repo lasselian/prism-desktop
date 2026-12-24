@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+### Clearer tiles
+
+- Every tile now says what its device is doing in words, under its name: *On*, *Closed*, *Heating to 21.5°*, *Unlocked*, *Docked*. Names are written the way you typed them, no longer in capitals.
+- Colour now means something. A light, switch or fan that is on has the colour you chose; red needs attention, such as an unlocked door or a stuck vacuum; orange is heating and blue-green is cooling. Everything else is a calm grey. Blinds, scenes, locked doors, number tiles and thermostats that aren't heating are no longer filled with colour; the colour you chose for them still shows in their controls.
+- A thermostat tile shows the temperature in the room, and what the thermostat is doing about it.
+- Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
+- White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
+
 ### Fixes
 
 - A keyboard shortcut or quick search can no longer unlock a door. They still lock it; to unlock, hold the lock's tile on the dashboard. Before, one key press was enough.
 - An unlocked door now shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
-- Tiles whose device is offline have their own look, a crossed-out cloud, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.
+- Tiles whose device is offline have their own look, a dashed outline and the word *Offline*, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.
 - Scripts, automations and closed blinds, and rain, pouring rain and snow on Linux, show the right icon.
 - Settings and the tile editor scroll when they don't fit on the screen. On a small laptop screen, *Open on startup* was out of reach.
 - Leaving Settings with **Back** drops the changes you didn't save. Before, they still showed the next time you opened Settings.

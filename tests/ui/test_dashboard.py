@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import QApplication
 from core.localization_manager import current_language, t
 from ui.constants import calculate_width
 from ui.dashboard import Dashboard
-from ui.icons import Icons
 from ui.theme_manager import ThemeManager
 
 BUTTONS = [
@@ -124,7 +123,7 @@ def test_cached_state_applied_when_button_assigned_later(make_dashboard):
 
 def test_widget_state_formats_value_with_unit(dash):
     dash.update_entity_state('sensor.temp', {'state': '21.5', 'attributes': {'unit_of_measurement': 'W'}})
-    assert by_entity(dash, 'sensor.temp').value_label.text() == '21.5W'
+    assert by_entity(dash, 'sensor.temp').state_label.text() == '21.5 W'
 
 
 def test_live_update_flashes_indicator_only_when_live(make_dashboard):
@@ -1014,7 +1013,8 @@ def test_dashboard_on_kwin_uses_compositor_blur(make_dashboard, monkeypatch):
 
 
 def shown_on(tile):
-    return tile.styleSheet(), [None if w.isHidden() else w.text() for w in (tile.value_label, tile.name_label)]
+    labels = (tile.value_label, tile.name_label, tile.state_label)
+    return tile.styleSheet(), [None if w.isHidden() else w.text() for w in labels]
 
 
 @pytest.mark.parametrize(
@@ -1038,9 +1038,8 @@ def test_unavailable_entity_shows_the_offline_look_until_it_is_back(make_dashboa
     before = shown_on(tile)
 
     d.update_entity_state('x.y', {'state': 'unavailable', 'attributes': {}})
-    assert tile.value_label.text() == Icons.CLOUD_OFF_OUTLINE and not tile.value_label.isHidden()
-    assert tile.name_label.text() == 'Thing' and not tile.name_label.isHidden()
     assert shown_on(tile) != before
+    assert shown_on(tile)[1][1:] == ['Thing', 'Offline'] and 'background: transparent' in tile.styleSheet()
     tile.grab()
 
     d.update_entity_state('x.y', {'state': 'off', 'attributes': {}})

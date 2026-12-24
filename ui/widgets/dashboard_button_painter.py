@@ -199,8 +199,8 @@ class DashboardButtonPainter:
         btn_type = button.config.get('type')
         cls._paint_type_content(button, btn_type)
         cls._paint_feedback(button, btn_type)
-        if not button.config:
-            cls._paint_empty_slot(button)
+        if not button.config or button.offline:
+            cls._paint_dashed_outline(button)
         if button._resize_handle_opacity > 0.01:
             cls._paint_resize_handle(button)
         cls._paint_bevel(button, btn_type)
@@ -249,7 +249,7 @@ class DashboardButtonPainter:
             painter.end()
 
         label = button.config.get('label')
-        if label:
+        if label and (has_cached or crop):  # without a picture the labels name the tile
             if has_cached:
                 bg_pix, x_off, y_off = cached, 0, 0
             else:
@@ -299,6 +299,7 @@ class DashboardButtonPainter:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = button.rect()
         w, h = rect.width(), rect.height()
+        is_small = button.span_x == 1 and button.span_y == 1
         is_huge = button.span_x >= 2 and button.span_y >= 2
         accent = _media_accent(button)
 
@@ -329,19 +330,20 @@ class DashboardButtonPainter:
             _draw_transport_row(painter, w, h // 2 - 20, 40, play_icon, 30)
             attrs = (button._media_state or {}).get('attributes', {})
             _draw_song_pill(painter, w, h, attrs.get('media_title', ''), attrs.get('media_artist', ''), art)
+        elif is_small:
+            pass  # the labels show the button, the name and the song
         elif button.span_y >= 2:
-            # 1x2: play/pause in the upper half, previous | next below
+            # 1x2: play/pause in the upper half, previous | next below, then the song
             painter.setFont(get_mdi_font(30))
             painter.drawText(QRect(0, 0, w, h // 2), Qt.AlignmentFlag.AlignCenter, play_icon)
             painter.setFont(get_mdi_font(24))
-            ctrl_y, ctrl_h = h // 2 + 8, h // 2 - 8
+            ctrl_y, ctrl_h = h // 2 + 4, h // 2 - 4 - _SONG_LINE_H
             painter.drawText(QRect(0, ctrl_y, w // 2, ctrl_h), Qt.AlignmentFlag.AlignCenter, Icons.PREVIOUS)
             painter.drawText(QRect(w // 2, ctrl_y, w // 2, ctrl_h), Qt.AlignmentFlag.AlignCenter, Icons.NEXT)
-        elif button.span_x >= 2:
-            _draw_transport_row(painter, w, 0, h, play_icon, 28)  # 2x1
+            _draw_song_line(painter, button, w, h)
         else:
-            painter.setFont(get_mdi_font(28))  # 1x1: play/pause only
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, play_icon)
+            _draw_transport_row(painter, w, 0, h - _SONG_LINE_H + 6, play_icon, 28)  # 2x1
+            _draw_song_line(painter, button, w, h)
         painter.end()
 
     @staticmethod
@@ -546,8 +548,8 @@ class DashboardButtonPainter:
         painter.end()
 
     @staticmethod
-    def _paint_empty_slot(button):
-        # Dashed border for empty slots (drawn over stylesheet bg)
+    def _paint_dashed_outline(button):
+        # Empty slots and offline tiles (drawn over stylesheet bg)
         painter = QPainter(button)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = button.rect().adjusted(1, 1, -1, -1)
@@ -638,7 +640,7 @@ class DashboardButtonPainter:
             painter.setFont(font)
             fm = painter.fontMetrics()
 
-            text_w = fm.horizontalAdvance(label.upper())
+            text_w = fm.horizontalAdvance(label)
             painter.setFont(old_font)  # restore
 
             pill_w = max(48, text_w + 24)
@@ -651,7 +653,7 @@ class DashboardButtonPainter:
             painter.setFont(font)
             fm = painter.fontMetrics()
 
-            text_w = fm.horizontalAdvance(label.upper())
+            text_w = fm.horizontalAdvance(label)
             painter.setFont(old_font)  # restore
 
             pill_w = max(48, text_w + 24)
@@ -664,7 +666,7 @@ class DashboardButtonPainter:
             painter.setFont(font)
             fm = painter.fontMetrics()
 
-            text_w = fm.horizontalAdvance(label.upper())
+            text_w = fm.horizontalAdvance(label)
             painter.setFont(old_font)  # restore
 
             pill_w = min(rect.width() * 0.9, max(48, text_w + 24))  # Max width constraint
@@ -699,7 +701,7 @@ class DashboardButtonPainter:
         font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.setPen(text_color)
-        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label.upper())
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
 
     @staticmethod
     def draw_rainbow_border(painter, rect, angle):
@@ -1176,6 +1178,19 @@ def _paint_printer_compact(painter, button, view: _PrinterView):
 # ── Media player tile ──
 
 
+def _draw_fitted(painter, rect: QRectF, text: str, pixels: int, weight):
+    """One centred line, a little smaller if it is too long, and only then cut off."""
+    font = QFont(SYSTEM_FONT)
+    font.setWeight(weight)
+    for size in range(pixels, pixels - 4, -1):
+        font.setPixelSize(size)
+        if QFontMetrics(font).horizontalAdvance(text) <= rect.width():
+            break
+    painter.setFont(font)
+    text = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+
 def _media_accent(button) -> str:
     """The tile's colour, else the theme accent."""
     color = button.config.get('color')
@@ -1223,6 +1238,18 @@ def _draw_media_background(painter, button, rect, accent: str):
         bg = BackgroundGenerator.generate(w, h, seed=seed, light_mode=light_mode)
     painter.drawPixmap(0, 0, bg)
     _fill_bottom_gradient(painter, rect, accent, 200 if button._state == "playing" else 120)
+
+
+_SONG_LINE_H = 28
+
+
+def _draw_song_line(painter, button, w: int, h: int):
+    """The song, else the speaker's name, on one line along the bottom."""
+    attrs = (button._media_state or {}).get('attributes', {})
+    playing = attrs.get('media_title') if button._state in ('playing', 'paused', 'buffering') else None
+    text = playing or button.config.get('label', '')
+    line = QRectF(10, h - _SONG_LINE_H, w - 20, _SONG_LINE_H - 6)
+    _draw_fitted(painter, line, text, 12, QFont.Weight.DemiBold)
 
 
 def _draw_transport_row(painter, w: int, y: int, h: int, play_icon: str, font_size: int):
@@ -1467,10 +1494,9 @@ def _paint_sensor_gauge(painter, button, rect, fraction, text: str, colors):
         arc_size = int(min(w - 16, h * 0.55))
         arc_rect = QRectF(rect.x() + (w - arc_size) / 2, rect.y() + 16, arc_size, arc_size)
     elif button.span_x == 1:
-        # 1x1: the arc and the value under it, centred as one block
-        arc_size = max(int((w - 8) * 0.72), 24)
-        top_pad = max(6, (h - (arc_size // 2 + 24)) // 2)
-        arc_rect = QRectF(rect.x() + (w - arc_size) / 2, rect.y() + top_pad, arc_size, arc_size)
+        # 1x1: the value inside the arc, the name below
+        arc_size = max(int((w - 8) * 0.82), 24)
+        arc_rect = QRectF(rect.x() + (w - arc_size) / 2, rect.y() + 12, arc_size, arc_size)
     else:
         # 2x1+: arc on the left, the QLabels on the right. Only the top half of
         # arc_rect is visible, so that half is centred vertically.
@@ -1484,11 +1510,12 @@ def _paint_sensor_gauge(painter, button, rect, fraction, text: str, colors):
     baseline_y = arc_rect.y() + arc_size / 2
     below = QRectF(rect.x(), baseline_y, w, rect.y() + h - baseline_y)
     painter.setPen(text_color)
-    if button.span_y == 1:
-        painter.setFont(QFont(SYSTEM_FONT, 11))
-        painter.drawText(below, Qt.AlignmentFlag.AlignCenter, text)
-        return
     label = button.config.get('label', '')
+    if button.span_y == 1:
+        inside = QRectF(rect.x() + 22, baseline_y - 18, w - 44, 22)
+        _draw_fitted(painter, inside, text, 13, QFont.Weight.Bold)
+        _draw_fitted(painter, QRectF(rect.x() + 9, h - 25, w - 18, 18), label, 12, QFont.Weight.DemiBold)
+        return
     value_h = below.height() * 0.5 if label else below.height()
     painter.setFont(QFont(SYSTEM_FONT, 13, QFont.Weight.Bold))
     painter.drawText(QRectF(rect.x(), baseline_y, w, value_h), Qt.AlignmentFlag.AlignCenter, text)
@@ -1498,5 +1525,5 @@ def _paint_sensor_gauge(painter, button, rect, fraction, text: str, colors):
         painter.setPen(label_color)
         painter.setFont(QFont(SYSTEM_FONT, 9, QFont.Weight.DemiBold))
         painter.drawText(
-            QRectF(rect.x(), baseline_y + value_h, w, below.height() * 0.5), Qt.AlignmentFlag.AlignCenter, label.upper()
+            QRectF(rect.x(), baseline_y + value_h, w, below.height() * 0.5), Qt.AlignmentFlag.AlignCenter, label
         )

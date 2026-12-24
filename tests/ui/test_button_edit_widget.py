@@ -252,6 +252,16 @@ def test_display_style_controls_range_rows(make):
     assert not w.form.isRowVisible(w.sensor_min_spin)
 
 
+def test_icon_can_be_chosen_for_a_sensor_shown_as_text(make):
+    w = make()
+    set_type(w, 'widget')
+    assert not w.icon_input.isHidden()
+    w.display_style_combo.setCurrentIndex(1)  # the gauge has no icon
+    assert w.icon_input.isHidden() and not w.color_widget.isHidden()
+    set_type(w, 'switch')
+    assert not w.icon_input.isHidden()
+
+
 def test_select_color_preset_and_custom(make, qtbot):
     w = make()
     preset = w.color_buttons[1][1]

@@ -4,6 +4,7 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
 
 from ui.theme_manager import ThemeManager
 from ui.widgets import dashboard_button as db
+from ui.widgets import dashboard_button_styles as styles_mod
 from ui.widgets.dashboard_button_painter import DashboardButtonPainter as P
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager as SM
 
@@ -52,13 +53,13 @@ def test_every_type_builds_and_renders(make, btype):
 def test_widget_numeric_value_formatting(make):
     b = make(cfg('widget', precision=1))
     b.set_value("21.456C")
-    assert b.value_label.text() == "21.5C"
-    b.set_value("unavailable")
-    assert b.value_label.text() == "unavailable"
+    assert b.state_label.text() == "21.5 C"
+    b.set_value("not_home")
+    assert b.state_label.text() == "Not home"
 
 
 def test_widget_without_value_shows_dashes(make):
-    assert make(cfg('widget')).value_label.text() == "--"
+    assert make(cfg('widget')).state_label.text() == "--"
 
 
 def test_widget_fraction_from_sensor_range(make):
@@ -114,18 +115,23 @@ def test_apply_ha_state_widget_unit_only_for_numbers(make):
 
 def test_apply_ha_state_climate_sets_state_and_target(make):
     b = make(cfg('climate'))
-    b.apply_ha_state({'state': 'heat', 'attributes': {'temperature': 21, 'temperature_unit': '°C'}})
-    assert b._state == 'on'
-    assert '21' in b.value_label.text()
-    b.apply_ha_state({'state': 'off', 'attributes': {}})
-    assert b._state == 'off'
+    attrs = {'temperature': 21, 'current_temperature': 18.5, 'temperature_unit': '°C'}
+    b.apply_ha_state({'state': 'heat', 'attributes': {**attrs, 'hvac_action': 'heating'}})
+    assert (b.name_label.text(), b.state_label.text()) == ('Thing 18.5°', '→ 21°')
+    b.set_spans(2, 1)  # room for the words
+    assert b.state_label.text() == 'Heating to 21°'
+    b.apply_ha_state({'state': 'heat', 'attributes': {**attrs, 'hvac_action': 'idle'}})
+    assert b.state_label.text() == 'Set to 21°'
+    b.apply_ha_state({'state': 'off', 'attributes': attrs})
+    assert (b.name_label.text(), b.state_label.text()) == ('Thing 18.5°', 'Off')
 
 
-@pytest.mark.parametrize("ha,expected", [('open', 'open'), ('closed', 'closed'), ('opening', 'closed')])
-def test_apply_ha_state_curtain(make, ha, expected):
+@pytest.mark.parametrize("ha,word", [('open', 'Open'), ('closed', 'Closed'), ('opening', 'Opening')])
+def test_apply_ha_state_curtain(make, ha, word):
     b = make(cfg('curtain'))
+    assert b.state_label.text() == 'Unknown'  # nothing heard yet
     b.apply_ha_state({'state': ha, 'attributes': {}})
-    assert b._state == expected
+    assert b.state_label.text() == word
 
 
 @pytest.mark.parametrize(
@@ -159,13 +165,13 @@ def test_apply_ha_state_sun_updates_attributes(make):
 def test_apply_ha_state_input_number_shows_formatted_value(make):
     b = make(cfg('input_number'))
     b.apply_ha_state({'state': '5', 'attributes': {'step': 0.5, 'unit_of_measurement': 'x'}})
-    assert b.value_label.text() == "5.0x"
+    assert b.state_label.text() == "5.0x"
 
 
 def test_input_number_non_numeric_state_shown_raw(make):
     b = make(cfg('input_number'))
     b.apply_ha_state({'state': 'unknown', 'attributes': {'unit_of_measurement': 'x'}})
-    assert b.value_label.text() == "unknownx"
+    assert b.state_label.text() == "Unknown"
 
 
 def test_media_state_sets_tooltip(make, monkeypatch):
@@ -431,7 +437,7 @@ def test_lock_that_is_not_locked_uses_alert_color_regardless_of_config(make, sta
     b._state = state
     b.button_style = 'Flat'
     SM.apply_style(b)
-    assert '#EA4335' in b.styleSheet()
+    assert '#c4321f' in b.styleSheet()
     assert '#00ff00' not in b.styleSheet()
 
 
@@ -509,3 +515,49 @@ def test_resize_handle_fade_restarts_only_for_a_new_target(make):
     b._fade_resize_handle(1.0)
     b._fade_resize_handle(0.0)
     assert starts == [1.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    "btype,state,extra,tone",
+    [
+        ('lock', 'locked', {}, 'neutral'),
+        ('lock', 'unlocked', {}, 'alert'),
+        ('curtain', 'open', {}, 'neutral'),
+        ('script', 'off', {}, 'neutral'),
+        ('script', 'on', {}, 'on'),
+        ('switch', 'on', {}, 'on'),
+        ('switch', 'off', {}, 'neutral'),
+        ('automation', 'on', {}, 'on'),
+        ('automation', 'on', {'action': 'trigger'}, 'neutral'),
+        ('climate', 'heating', {}, 'heating'),
+        ('climate', 'on', {}, 'neutral'),
+        ('vacuum', 'cleaning', {}, 'on'),
+        ('vacuum', 'docked', {}, 'neutral'),
+        ('vacuum', 'error', {}, 'alert'),
+        ('alarm_control_panel', 'armed_home', {}, 'neutral'),
+        ('alarm_control_panel', 'triggered', {}, 'alert'),
+        ('input_number', '5', {'color': '#ff0000'}, 'neutral'),
+    ],
+)
+def test_a_tile_is_coloured_only_when_that_means_something(make, btype, state, extra, tone):
+    b = make(cfg(btype, **extra))
+    b._state = state
+    assert styles_mod.tile_tone(b) == tone
+
+
+@pytest.mark.parametrize("color", ['#4285F4', '#34A853', '#FF6D01', '#0078d4', '#000000'])
+def test_white_text_is_readable_on_a_tile_that_is_on(color):
+    shade, dark_text = styles_mod._readable(color)
+    assert not dark_text and styles_mod._white_contrast(shade) >= 4.5
+
+
+def test_a_pale_tile_gets_dark_text():
+    assert styles_mod._readable('#FFEE88') == ('#FFEE88', True)
+
+
+def test_small_gauge_shows_its_name(make):
+    with_name, without = (
+        make(cfg('widget', display_style='gauge')),
+        make(cfg('widget', display_style='gauge', label='')),
+    )
+    assert with_name.grab().toImage() != without.grab().toImage()
