@@ -69,6 +69,8 @@ from ui.constants import (
 from ui.widgets.notification_pill import Notice
 from ui.managers.notice_center import NoticeCenter
 from ui.widgets.assist_overlay import AssistOverlay
+from ui.widgets.connect_screen import ConnectScreen
+from core.ha_signin import DEFAULT_ADDRESS
 from ui.widgets.quick_search import QuickSearchBar
 from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
 from ui.managers.overlay_manager import OverlayManager
@@ -117,6 +119,24 @@ class FormScrollArea(QScrollArea):
 
     def can_scroll(self) -> bool:
         return self.verticalScrollBar().maximum() > 0
+
+
+def open_in_browser(url: str):
+    try:
+        if sys.platform == 'linux':
+            # QDesktopServices.openUrl() can segfault on some KDE/D-Bus
+            # configurations — use xdg-open in a detached subprocess instead.
+            import subprocess
+
+            subprocess.Popen(
+                ['xdg-open', url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            QDesktopServices.openUrl(QUrl(url))
+    except Exception:
+        QDesktopServices.openUrl(QUrl(url))
 
 
 class FrozenScrollArea(QScrollArea):
@@ -1050,6 +1070,11 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.grid_scroll.setStyleSheet("background: transparent;")
         self.grid_scroll.setWidget(self.grid_widget)
+        self.connect_screen = ConnectScreen()
+        self.connect_screen.hide()
+        cover = QVBoxLayout(self.grid_scroll)  # in place of the grid, and gone with it in Settings
+        cover.setContentsMargins(GRID_MARGIN_LEFT, GRID_MARGIN_TOP, GRID_MARGIN_RIGHT, GRID_MARGIN_BOTTOM)
+        cover.addWidget(self.connect_screen)
 
         self.stack_widget.addWidget(self.grid_scroll)
 
@@ -1166,23 +1191,8 @@ class Dashboard(WindowMoveMixin, QWidget):
             url = self.ha_url_provider().strip()
         else:
             url = self.config.get('home_assistant', {}).get('url', '').strip()
-        if not url:
-            return
-        try:
-            if sys.platform == 'linux':
-                # QDesktopServices.openUrl() can segfault on some KDE/D-Bus
-                # configurations — use xdg-open in a detached subprocess instead.
-                import subprocess
-
-                subprocess.Popen(
-                    ['xdg-open', url],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            else:
-                QDesktopServices.openUrl(QUrl(url))
-        except Exception:
-            QDesktopServices.openUrl(QUrl(url))
+        if url:
+            open_in_browser(url)
         self.hide()
 
     ASSIST_OVERLAY_MARGIN = 10
@@ -1445,6 +1455,8 @@ class Dashboard(WindowMoveMixin, QWidget):
                 'border': '#555555',
             }
         bg_color, border_color = self._get_container_colors(colors)
+        if self.theme_manager:
+            self.connect_screen.apply_theme(colors)
 
         self.container.setStyleSheet(f"""
             QFrame#dashboardContainer {{
@@ -1553,6 +1565,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         return (
             not self._assist_active
             and not self.quick_search.isVisible()
+            and self.connect_screen.isHidden()
             and self.stack_widget.currentWidget() is self.grid_scroll
         )
 
@@ -1790,6 +1803,14 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def on_button_dropped(self, source: int, target: int):
         self.buttons_reordered.emit(source, target)
+
+    def show_connect_screen(self, show: bool, address: str = ''):
+        """Show the "Connect to Home Assistant" button in place of the grid while Prism isn't set up."""
+        if show and self.connect_screen.isHidden():
+            self.connect_screen.address.setText(address or DEFAULT_ADDRESS)
+            self.connect_screen.show_ready()
+        self.connect_screen.setVisible(show)
+        self.grid_widget.setVisible(not show)
 
     def on_theme_changed(self, theme: str):
         for button in self.buttons:

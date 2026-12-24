@@ -1160,3 +1160,17 @@ def test_editor_title_says_what_it_does(forms):
     forms(lambda: d.transition_to('grid'), 3000)
     forms(lambda: d.show_edit_button(0, dict(BUTTONS[0])), 3000)
     assert d.edit_widget.title_label.text() == t('button_editor.title_edit')
+
+
+def test_connect_screen_takes_the_place_of_the_grid(dash, qtbot):
+    dash.show()
+    dash.show_connect_screen(True, 'http://10.0.0.5:8123')
+    screen = dash.connect_screen
+    assert screen.isVisible() and not dash.grid_widget.isVisible()
+    assert screen.address.text() == 'http://10.0.0.5:8123'
+    assert not dash._quick_search_available()
+    screen.show_waiting()
+    dash.show_connect_screen(True)  # another setting was saved meanwhile
+    assert 'browser window' in screen.message.text()
+    dash.show_connect_screen(False)
+    assert not screen.isVisible() and dash.grid_widget.isVisible() and dash._quick_search_available()

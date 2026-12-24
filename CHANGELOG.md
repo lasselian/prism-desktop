@@ -10,6 +10,13 @@
 - Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
 - White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
 
+### Sign in with your browser
+
+- The first time, the dashboard shows one button: **Connect to Home Assistant**. Press it, sign in in your browser, and Prism is connected. There is no token to create or copy.
+- Prism looks for Home Assistant at `homeassistant.local`. If it isn't there, type the address you use in your browser.
+- Prism creates its own token, named *Prism Desktop* with the computer's name and the time. It is stored as before, and you can remove it in your Home Assistant profile under *Security*.
+- The walkthrough now starts once you are connected. You can still enter an address and a token under *Settings*, and nothing changes if you are already connected.
+
 ### Easier to add a tile
 
 - Press **+** and search for the device. Prism picks the right type and name, and the tile uses the icon it has in Home Assistant. Change the name or colour if you like, and press **Save**.

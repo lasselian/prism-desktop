@@ -215,7 +215,7 @@ def notify_language_restart(dashboard):
 # ── First run ────────────────────────────────────────────────────────────────
 
 _WELCOME_KEY = "welcome"
-_WELCOME_STEPS = 5
+_WELCOME_STEPS = (1, 2, 3, 5)  # 4 was about pasting a token; a translation may still have it
 
 
 def notify_welcome(dashboard, on_done):
@@ -224,7 +224,7 @@ def notify_welcome(dashboard, on_done):
     `on_done` runs once however it ends: Done, Skip, or dismiss_welcome().
     """
     guide = Guide(
-        pages=[(t(f"welcome.step_{i}.title"), t(f"welcome.step_{i}.body")) for i in range(1, _WELCOME_STEPS + 1)],
+        pages=[(t(f"welcome.step_{i}.title"), t(f"welcome.step_{i}.body")) for i in _WELCOME_STEPS],
         skip_text=t("welcome.btn_skip"),
         next_text=t("welcome.btn_next"),
         done_text=t("welcome.btn_done"),
