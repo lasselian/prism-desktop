@@ -23,6 +23,21 @@ def main_mod(tmp_path_factory):
     return main
 
 
+class FakeConnectScreen:
+    def __init__(self):
+        self.hidden = True
+        self.said = []
+
+    def isHidden(self):
+        return self.hidden
+
+    def show_waiting(self):
+        self.said.append('waiting')
+
+    def show_ready(self, reason=''):
+        self.said.append(reason or 'ready')
+
+
 class FakeDash:
     def __init__(self, cols=4, rows=2, page=0):
         self.cols, self.rows, self.current_page = cols, rows, page
@@ -36,6 +51,10 @@ class FakeDash:
         self.toggled = []
         self.cache_applied = 0
         self._visible = False
+        self.connect_screen = FakeConnectScreen()
+
+    def show_connect_screen(self, show, address=''):
+        self.connect_screen.hidden = not show
 
     def set_buttons(self, buttons, appearance):
         self.set_calls.append((list(buttons), appearance))
@@ -103,6 +122,7 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj._camera_cache = {}
     obj._image_pic_paths = {}
     obj._welcome_banner = None
+    obj._sign_in_task = None
     obj._assist_opened_dashboard = True
     obj.camera_pip = FakePip()
     obj._available_entities = []
@@ -353,6 +373,38 @@ def test_blocked_label_falls_back_to_title_cased_entity_name(clickable):
     clickable.ha_client = FakeClient({'state': 'unavailable'})
     run(clickable._handle_button_click({'entity_id': 'light.living_room'}))
     assert clickable.toasts == ['Living Room']
+
+
+@pytest.mark.parametrize(
+    "extra,state,sent",
+    [
+        # A shortcut or quick search: may lock, never unlock.
+        ({}, 'locked', None),
+        ({}, 'unlocked', 'lock'),
+        ({}, 'jammed', 'lock'),
+        ({'action': 'toggle'}, 'locked', None),
+        ({'action': 'lock'}, 'locked', 'lock'),
+        ({'action': 'unlock'}, 'locked', None),
+        ({'action': 'unlock'}, 'unlocked', None),
+        # The tile, held until the ring closed.
+        ({'action': 'unlock', 'held': True}, 'locked', 'unlock'),
+    ],
+)
+def test_only_a_held_tile_can_unlock(clickable, monkeypatch, extra, state, sent):
+    from ui import notifications
+
+    hints = []
+    monkeypatch.setattr(notifications, 'notify_hold_to_unlock', lambda d, label: hints.append(label))
+    clickable.ha_client = FakeClient({'state': state})
+    run(clickable._handle_button_click({'type': 'lock', 'entity_id': 'lock.front_door', **extra}))
+    assert [c['action'] for c in clickable.service_dispatcher.clicks] == ([sent] if sent else [])
+    assert hints == ([] if sent else ['Front Door'])
+
+
+def test_lock_shortcut_does_nothing_when_the_state_cannot_be_read(clickable):
+    clickable.ha_client = FakeClient(None)
+    run(clickable._handle_button_click({'type': 'lock', 'entity_id': 'lock.front_door'}))
+    assert clickable.service_dispatcher.clicks == []
 
 
 def test_click_without_entity_dispatches_directly(clickable):
@@ -925,3 +977,94 @@ def test_glass_restart_toast_offers_a_restart(qtbot, monkeypatch, enabling):
     assert fields['on_action'] is auto_updater.relaunch_app
     assert fields['action_text'] == t('notifications.restart_now')
     assert (fields['duration_ms'], fields['icon'], fields['key']) == (10000, 'restart', 'glass_ui_restart')
+
+
+def test_tiles_go_offline_only_when_the_connection_stays_away(app, main_mod, monkeypatch):
+    shown = []
+    app.dashboard = SimpleNamespace(set_connection_lost=shown.append)
+    app._ha_websocket = None
+    monkeypatch.setattr(main_mod, '_create_task_safe', lambda coro: coro.close())
+    timer = app._offline_timer = app._make_offline_timer()
+
+    app.on_ws_disconnected()
+    assert timer.isActive() and shown == []  # not yet: it may be back in a second
+    app.on_ws_connected()
+    assert not timer.isActive() and shown == [False]
+
+    app.on_ws_disconnected()
+    timer.setInterval(60_000)  # restarts the countdown, so a second drop must not do it again
+    left = timer.remainingTime()
+    app.on_ws_disconnected()  # a failed retry
+    assert timer.remainingTime() <= left
+    timer.timeout.emit()
+    assert shown == [False, True]
+
+
+@pytest.fixture
+def signing_in(app, main_mod, monkeypatch):
+    """The app before it is connected, with a stand-in for the browser part of the sign-in."""
+    app.config['home_assistant'] = {'url': '', 'token': ''}
+    app.outcome = ('http://ha:8123', 'long-lived')
+    app.opened, app.welcomed, app.dashboard._visible = [], 0, True
+    app.dashboard.raise_ = app.dashboard.activateWindow = lambda: None
+
+    async def sign_in(address, open_browser):
+        open_browser(f'http://{address}/auth')
+        await asyncio.sleep(0)
+        if isinstance(app.outcome, Exception):
+            raise app.outcome
+        return app.outcome
+
+    async def adopt(new_config):
+        app._update_connect_screen()
+
+    monkeypatch.setattr(main_mod, 'sign_in', sign_in)
+    monkeypatch.setattr(main_mod, 'open_in_browser', app.opened.append)
+    monkeypatch.setattr(app, '_process_settings_change', adopt)
+    monkeypatch.setattr(app, '_maybe_show_welcome', lambda: setattr(app, 'welcomed', app.welcomed + 1))
+    app._update_connect_screen()
+    return app
+
+
+async def test_signing_in_connects_and_then_shows_the_walkthrough(signing_in):
+    app = signing_in
+    assert not app.dashboard.connect_screen.hidden and app.welcomed == 0
+    await app._sign_in('ha')
+    assert app.config['home_assistant'] == {'url': 'http://ha:8123', 'token': 'long-lived'}
+    assert app.opened == ['http://ha/auth'] and app.dashboard.focus == [True, False]
+    assert app.dashboard.connect_screen.hidden and app.welcomed == 1
+
+
+@pytest.mark.parametrize("error,reason", [('timeout', 'timeout'), (None, 'failed')])
+async def test_a_failed_sign_in_says_why_and_changes_nothing(signing_in, main_mod, error, reason):
+    app = signing_in
+    app.outcome = main_mod.SignInError(error) if error else OSError('no port')
+    await app._sign_in('ha')
+    assert app.dashboard.connect_screen.said == ['waiting', reason] and not app.dashboard.connect_screen.hidden
+    assert app.config['home_assistant'] == {'url': '', 'token': ''} and app.dashboard.focus == [True, False]
+
+
+async def test_a_sign_in_can_be_cancelled(signing_in):
+    app = signing_in
+    task = asyncio.ensure_future(app._sign_in('ha'))
+    await asyncio.sleep(0)
+    app._cancel_sign_in()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert app.dashboard.connect_screen.said[-1] == 'ready' and app._sign_in_task is None
+    assert app.config['home_assistant']['token'] == '' and app.dashboard.focus == [True, False]
+
+
+def test_the_walkthrough_waits_for_a_connection(app, main_mod, monkeypatch):
+    monkeypatch.setattr(main_mod.sys, 'argv', ['prism'])
+    app.dashboard.btn_settings = None  # touching it would fail
+    app._maybe_show_welcome()
+    assert app.dashboard.focus == []
+
+
+def test_connecting_keeps_the_grid_size_of_a_new_config(app):
+    sizes = []
+    app.dashboard.cols, app.dashboard.rows = 6, 2
+    app.dashboard.set_cols, app.dashboard.set_rows = sizes.append, sizes.append
+    app._apply_layout_settings()
+    assert sizes == [2, 6]

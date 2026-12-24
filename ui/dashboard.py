@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QScrollArea,
     QSizePolicy,
+    QComboBox,
+    QAbstractSpinBox,
 )
 from PyQt6.QtCore import (
     Qt,
@@ -67,6 +69,8 @@ from ui.constants import (
 from ui.widgets.notification_pill import Notice
 from ui.managers.notice_center import NoticeCenter
 from ui.widgets.assist_overlay import AssistOverlay
+from ui.widgets.connect_screen import ConnectScreen
+from core.ha_signin import DEFAULT_ADDRESS
 from ui.widgets.quick_search import QuickSearchBar
 from core.quick_search import DEFAULT_QUICK_SEARCH_SHORTCUT
 from ui.managers.overlay_manager import OverlayManager
@@ -92,6 +96,47 @@ FOOTER_BUTTON_STYLE = 'background: rgba(255,255,255,0.1); border: none; border-r
 logger = logging.getLogger(__name__)
 
 QWIDGETSIZE_MAX = 16777215
+
+
+class FormScrollArea(QScrollArea):
+    """Holds Settings or the tile editor; scrolls only when that is taller than the screen allows."""
+
+    def __init__(self, form: QWidget):
+        super().__init__()
+        self.setWidget(form)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # see _lock_view_sizes
+        # The bar draws itself: grey, so it shows on the light and the dark theme.
+        self.setStyleSheet(
+            "* { background: transparent; }"
+            "QScrollBar:vertical { background: transparent; width: 8px; }"
+            "QScrollBar::handle:vertical { background: rgba(128, 128, 128, 0.6); border-radius: 4px; min-height: 32px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
+        )
+
+    def can_scroll(self) -> bool:
+        return self.verticalScrollBar().maximum() > 0
+
+
+def open_in_browser(url: str):
+    try:
+        if sys.platform == 'linux':
+            # QDesktopServices.openUrl() can segfault on some KDE/D-Bus
+            # configurations — use xdg-open in a detached subprocess instead.
+            import subprocess
+
+            subprocess.Popen(
+                ['xdg-open', url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            QDesktopServices.openUrl(QUrl(url))
+    except Exception:
+        QDesktopServices.openUrl(QUrl(url))
 
 
 class FrozenScrollArea(QScrollArea):
@@ -153,6 +198,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.notice_center = NoticeCenter(self)
         self._page_count: int = 1
         self._entity_states: dict = {}  # Map entity_id -> full state dict
+        self._connection_lost = False
         self._settings_editor_target: tuple | None = None  # (page, row, col) stashed for the editor
 
         # Entrance Animation
@@ -1024,6 +1070,11 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.grid_scroll.setStyleSheet("background: transparent;")
         self.grid_scroll.setWidget(self.grid_widget)
+        self.connect_screen = ConnectScreen()
+        self.connect_screen.hide()
+        cover = QVBoxLayout(self.grid_scroll)  # in place of the grid, and gone with it in Settings
+        cover.setContentsMargins(GRID_MARGIN_LEFT, GRID_MARGIN_TOP, GRID_MARGIN_RIGHT, GRID_MARGIN_BOTTOM)
+        cover.addWidget(self.connect_screen)
 
         self.stack_widget.addWidget(self.grid_scroll)
 
@@ -1140,23 +1191,8 @@ class Dashboard(WindowMoveMixin, QWidget):
             url = self.ha_url_provider().strip()
         else:
             url = self.config.get('home_assistant', {}).get('url', '').strip()
-        if not url:
-            return
-        try:
-            if sys.platform == 'linux':
-                # QDesktopServices.openUrl() can segfault on some KDE/D-Bus
-                # configurations — use xdg-open in a detached subprocess instead.
-                import subprocess
-
-                subprocess.Popen(
-                    ['xdg-open', url],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            else:
-                QDesktopServices.openUrl(QUrl(url))
-        except Exception:
-            QDesktopServices.openUrl(QUrl(url))
+        if url:
+            open_in_browser(url)
         self.hide()
 
     ASSIST_OVERLAY_MARGIN = 10
@@ -1419,6 +1455,8 @@ class Dashboard(WindowMoveMixin, QWidget):
                 'border': '#555555',
             }
         bg_color, border_color = self._get_container_colors(colors)
+        if self.theme_manager:
+            self.connect_screen.apply_theme(colors)
 
         self.container.setStyleSheet(f"""
             QFrame#dashboardContainer {{
@@ -1527,6 +1565,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         return (
             not self._assist_active
             and not self.quick_search.isVisible()
+            and self.connect_screen.isHidden()
             and self.stack_widget.currentWidget() is self.grid_scroll
         )
 
@@ -1720,9 +1759,15 @@ class Dashboard(WindowMoveMixin, QWidget):
                 if live and state:
                     button.flash_refresh_indicator()
             elif role == 'redraw':
-                # The painter reads the latest value from _entity_states.
+                # The tile reads the latest value from _entity_states.
                 button.update_content()
         self.overlay_manager.update_entity_state(entity_id, state)
+
+    def set_connection_lost(self, lost: bool):
+        """Show every tile as offline while Home Assistant can't be reached."""
+        self._connection_lost = lost
+        for button in self.buttons:
+            button.set_connection_lost(lost)
 
     def update_camera_image(self, entity_id: str, pixmap):
         """Update a camera button with a new image."""
@@ -1758,6 +1803,14 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def on_button_dropped(self, source: int, target: int):
         self.buttons_reordered.emit(source, target)
+
+    def show_connect_screen(self, show: bool, address: str = ''):
+        """Show the "Connect to Home Assistant" button in place of the grid while Prism isn't set up."""
+        if show and self.connect_screen.isHidden():
+            self.connect_screen.address.setText(address or DEFAULT_ADDRESS)
+            self.connect_screen.show_ready()
+        self.connect_screen.setVisible(show)
+        self.grid_widget.setVisible(not show)
 
     def on_theme_changed(self, theme: str):
         for button in self.buttons:
@@ -2128,16 +2181,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.settings_widget.request_delete_shortcut.connect(self._on_settings_delete_shortcut)
 
         # Wrap in ScrollArea for smooth animation (avoids squashing)
-        self.settings_scroll = QScrollArea()
-        self.settings_scroll.setWidgetResizable(True)
-        self.settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.settings_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        # Transparent background
-        self.settings_scroll.setStyleSheet("background: transparent;")
-        # Disable wheel scrolling - content should fit
-        self.settings_scroll.wheelEvent = lambda e: e.ignore()
-        self.settings_scroll.setWidget(self.settings_widget)
+        self.settings_scroll = FormScrollArea(self.settings_widget)
 
         # Add ScrollArea to stack (index 1)
         self.stack_widget.addWidget(self.settings_scroll)
@@ -2157,16 +2201,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.edit_widget.size_changed.connect(self._on_edit_size_changed)
         self.edit_widget.custom_colors_changed.connect(self._on_custom_colors_changed)
 
-        self.edit_scroll = QScrollArea()
-        self.edit_scroll.setWidget(self.edit_widget)
-        self.edit_scroll.setWidgetResizable(True)
-        self.edit_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.edit_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.edit_scroll.setStyleSheet("background: transparent; border: none;")
-        self.edit_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        # Disable wheel scrolling - content should fit
-        self.edit_scroll.wheelEvent = lambda e: e.ignore()
-
+        self.edit_scroll = FormScrollArea(self.edit_widget)
         self.stack_widget.addWidget(self.edit_scroll)
 
     def _on_settings_saved(self, config: dict):
@@ -2315,6 +2350,8 @@ class Dashboard(WindowMoveMixin, QWidget):
             return
 
         target_height = self._calculate_view_height('edit_button')
+        # Also when the window is already as tall as the screen allows and stays that way.
+        self.edit_widget.setFixedHeight(self.edit_widget.get_content_height())
 
         if abs(target_height - self.height()) <= 2:
             return
@@ -2404,9 +2441,16 @@ class Dashboard(WindowMoveMixin, QWidget):
             return self._wayland_stage.bounds(self._screen_for_tray_geometry()).height()
         return screen.availableGeometry().height()
 
+    def _set_form_scroll_bars(self, policy):
+        for name in ('settings_scroll', 'edit_scroll'):
+            if hasattr(self, name):
+                getattr(self, name).setVerticalScrollBarPolicy(policy)
+
     def _lock_view_sizes(self, target_view: str, target_height: int):
         """Lock widget sizes before animation to prevent jitter."""
         width = self._fixed_width - (ROOT_MARGIN * 2)
+        # Mid-animation everything is briefly too tall: bars wait for _on_transition_done.
+        self._set_form_scroll_bars(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         if target_view == 'settings':
             if self.settings_widget:
@@ -2419,7 +2463,8 @@ class Dashboard(WindowMoveMixin, QWidget):
 
         elif target_view == 'edit_button':
             if hasattr(self, 'edit_widget'):
-                self.edit_widget.setFixedSize(width, target_height)
+                # At its own height even when the window can't be that tall: the rest scrolls.
+                self.edit_widget.setFixedSize(width, self.edit_widget.get_content_height())
 
         elif target_view == 'grid':
             # Lock Grid Widget size to true grid height
@@ -2436,6 +2481,8 @@ class Dashboard(WindowMoveMixin, QWidget):
         if self._current_view == view_name:
             return
 
+        if self._current_view == 'settings' and self.settings_widget:
+            self.settings_widget.load_config()  # drop what wasn't saved
         # 1. Capture state before transition
         if self._current_view == 'grid':
             self._grid_height = self.height() - self._drawer_h()
@@ -2493,10 +2540,12 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def _show_view_widget(self, view_name: str):
         if view_name == 'settings':
+            self.settings_scroll.verticalScrollBar().setValue(0)
             self.stack_widget.setCurrentWidget(self.settings_scroll)
         elif view_name == 'grid':
             self.stack_widget.setCurrentWidget(self.grid_scroll)
         elif view_name == 'edit_button' and hasattr(self, 'edit_scroll'):
+            self.edit_scroll.verticalScrollBar().setValue(0)
             self.stack_widget.setCurrentWidget(self.edit_scroll)
 
     def show_settings(self):
@@ -2644,6 +2693,7 @@ class Dashboard(WindowMoveMixin, QWidget):
                 self.height_anim.finished.disconnect(self._on_transition_done)
         except TypeError:  # not connected
             pass
+        self._set_form_scroll_bars(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         # Unlock grid size so it behaves normally (if we are in grid view)
         if self._current_view == 'grid':
@@ -2781,6 +2831,15 @@ class Dashboard(WindowMoveMixin, QWidget):
         """App-level event filter to reset resize cursor when mouse moves over child widgets."""
         from PyQt6.QtCore import QEvent
 
+        if (
+            event.type() == QEvent.Type.Wheel
+            and isinstance(obj, (QComboBox, QAbstractSpinBox))
+            and isinstance(form := self.stack_widget.currentWidget(), FormScrollArea)
+            and form.can_scroll()
+            and form.isAncestorOf(obj)
+        ):
+            event.ignore()  # on to the scroll area, instead of changing the value under the cursor
+            return True
         if (
             event.type() == QEvent.Type.MouseMove
             and not self._is_resizing_window
@@ -2929,7 +2988,7 @@ def _entity_role(cfg: dict, entity_id: str) -> str | None:
     """'state' if the entity drives this tile, 'redraw' if the tile only shows it, else None.
 
     A 3D printer tile is driven by its state entity and also shows its
-    camera, nozzle and bed entities.
+    camera, progress and temperatures.
     """
     if cfg.get('entity_id') == entity_id:
         return 'state'
@@ -2937,5 +2996,5 @@ def _entity_role(cfg: dict, entity_id: str) -> str | None:
         return None
     if entity_id == cfg.get('printer_state_entity'):
         return 'state'
-    shown = (cfg.get('printer_camera_entity'), cfg.get('printer_nozzle_entity'), cfg.get('printer_bed_entity'))
-    return 'redraw' if entity_id in shown else None
+    shown = ('camera', 'progress', 'nozzle', 'nozzle_target', 'bed', 'bed_target')
+    return 'redraw' if entity_id in [cfg.get(f'printer_{name}_entity') for name in shown] else None

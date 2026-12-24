@@ -29,6 +29,7 @@ from core.quick_search import (
 )
 from ui.icons import get_icon, get_mdi_font
 from ui.utils.key_events import event_matches_shortcut
+from ui.widgets.tile_text import state_word
 
 _ENTITY_ROLE = Qt.ItemDataRole.UserRole
 _STATE_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -53,7 +54,7 @@ def _state_text(entity_id: str, state: dict | None) -> str:
     value = (state or {}).get('state', '')
     if value in ('', 'unknown') or entity_domain(entity_id) in _TIMESTAMP_STATE_DOMAINS:
         return ''
-    return str(value).replace('_', ' ')
+    return state_word(value)
 
 
 class _ResultDelegate(QStyledItemDelegate):
@@ -85,27 +86,34 @@ class _ResultDelegate(QStyledItemDelegate):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(rect, 8, 8)
 
+        def mirrored(part: QRectF) -> QRectF:
+            """The same part of the row, counted from the right in a right-to-left language."""
+            if option.direction == Qt.LayoutDirection.LeftToRight:
+                return part
+            return QRectF(rect.left() + rect.right() - part.right(), part.top(), part.width(), part.height())
+
         text_rect = rect.adjusted(12, 0, -12, 0)
         icon = index.data(_ICON_ROLE)
         if icon and rect.width() >= _ICON_MIN_ROW_WIDTH:
-            self._paint_icon(painter, text_rect, *icon)
+            icon_rect = QRectF(text_rect.left(), text_rect.top(), _ICON_SLOT - 6, text_rect.height())
+            self._paint_icon(painter, mirrored(icon_rect), *icon)
             text_rect.adjust(_ICON_SLOT, 0, 0, 0)
         state = index.data(_STATE_ROLE) or ''
         state_width = painter.fontMetrics().horizontalAdvance(state) if state else 0
         dim = QColor(fg)
         dim.setAlphaF(0.5)
         painter.setPen(dim)
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, state)
+        painter.drawText(mirrored(text_rect), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, state)
 
         name_rect = text_rect.adjusted(0, 0, -(state_width + 12), 0)
         name = painter.fontMetrics().elidedText(
             index.data(Qt.ItemDataRole.DisplayRole) or '', Qt.TextElideMode.ElideRight, int(name_rect.width())
         )
         painter.setPen(fg)
-        painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+        painter.drawText(mirrored(name_rect), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
         painter.restore()
 
-    def _paint_icon(self, painter, text_rect: QRectF, glyph: str, active: bool):
+    def _paint_icon(self, painter, icon_rect: QRectF, glyph: str, active: bool):
         painter.save()
         painter.setFont(self._icon_font)
         if active:
@@ -114,7 +122,6 @@ class _ResultDelegate(QStyledItemDelegate):
             dim = QColor(self._owner.fg_color)
             dim.setAlphaF(0.7)
             painter.setPen(dim)
-        icon_rect = QRectF(text_rect.left(), text_rect.top(), _ICON_SLOT - 6, text_rect.height())
         painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, glyph)
         painter.restore()
 
@@ -222,7 +229,7 @@ class QuickSearchBar(QWidget):
             selected_id = entity.get('entity_id', '') if entity else ''
         self.results.clear()
         selected_row = None
-        for entity in search_entities(self._entities, self.input.text()):
+        for entity in self._matches():
             entity_id = entity.get('entity_id', '')
             item = QListWidgetItem(entity_label(entity))
             item.setData(_ENTITY_ROLE, entity)
@@ -243,6 +250,9 @@ class QuickSearchBar(QWidget):
             empty = QListWidgetItem(t('quick_search.no_results'))
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             self.results.addItem(empty)
+
+    def _matches(self) -> list[dict]:
+        return search_entities(self._entities, self.input.text())
 
     def _move_selection(self, step: int):
         count = self.results.count()

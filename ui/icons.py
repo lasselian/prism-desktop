@@ -71,17 +71,17 @@ class Icons:
 
     # Lights
     LIGHTBULB = "\U000f0335"  # mdi-lightbulb
-    LIGHTBULB_OFF = "\U000f0336"  # mdi-lightbulb-off
+    LIGHTBULB_OFF = "\U000f0336"  # mdi-lightbulb-outline (a light that is off is drawn as an outline)
     LIGHTBULB_OUTLINE = "\U000f0336"  # mdi-lightbulb-outline
     LAMP = "\U000f06b5"  # mdi-lamp
 
     # Covers/Blinds/Curtains
-    BLINDS = "\U000f00ce"  # mdi-blinds
+    BLINDS = "\U000f00ac"  # mdi-blinds
     BLINDS_OPEN = "\U000f1011"  # mdi-blinds-open
     CURTAINS = "\U000f1846"  # mdi-curtains
     CURTAINS_CLOSED = "\U000f1847"  # mdi-curtains-closed
     WINDOW_SHUTTER = "\U000f111c"  # mdi-window-shutter
-    WINDOW_SHUTTER_OPEN = "\U000f111d"  # mdi-window-shutter-open
+    WINDOW_SHUTTER_OPEN = "\U000f111e"  # mdi-window-shutter-open
 
     # Climate/Temperature
     THERMOMETER = "\U000f050f"  # mdi-thermometer
@@ -95,7 +95,7 @@ class Icons:
     # Sensors
     GAUGE = "\U000f029a"  # mdi-gauge
     FLASH = "\U000f0241"  # mdi-flash (power)
-    FLASH_OUTLINE = "\U000f0242"  # mdi-flash-outline
+    FLASH_OUTLINE = "\U000f06d5"  # mdi-flash-outline
     WEATHER_PARTLY_CLOUDY = "\U000f0595"  # mdi-weather-partly-cloudy
 
     # Common
@@ -114,22 +114,21 @@ class Icons:
     # Switches
     TOGGLE_SWITCH = "\U000f0521"  # mdi-toggle-switch
     TOGGLE_SWITCH_OFF = "\U000f0522"  # mdi-toggle-switch-off
-    SWITCH = "\U000f07e2"  # same as lightbulb, use for generic
 
     # Scripts
-    SCRIPT = "\U000f0488"  # mdi-script-text-outline
+    SCRIPT = "\U000f0bc3"  # mdi-script-text-outline
     PALETTE_OUTLINE = "\U000f0e0c"  # mdi-palette-outline (Corrected)
     SCENE_THEME = PALETTE_OUTLINE  # Default scene icon
 
     # Automation
-    AUTOMATION = "\U000f0469"  # mdi-robot
+    AUTOMATION = "\U000f06a9"  # mdi-robot
 
     # Empty/placeholder
     CIRCLE_OUTLINE = "\U000f0766"  # mdi-circle-outline
-    CHECKBOX_BLANK_CIRCLE_OUTLINE = "\U000f0130"
+    CHECKBOX_BLANK_CIRCLE_OUTLINE = "\U000f0130"  # mdi-checkbox-blank-circle-outline
 
     # Forbidden / blocked
-    FORBIDDEN = "\U000f0119"  # mdi-block-helper
+    FORBIDDEN = "\U000f00ad"  # mdi-block-helper
 
     # Weather
     WEATHER_NIGHT = "\U000f0594"  # mdi-weather-night
@@ -139,9 +138,9 @@ class Icons:
     WEATHER_LIGHTNING = "\U000f0593"  # mdi-weather-lightning
     WEATHER_LIGHTNING_RAINY = "\U000f067e"  # mdi-weather-lightning-rainy
     # WEATHER_PARTLY_CLOUDY already defined above
-    WEATHER_POURING = "\U000f0598"  # mdi-weather-pouring
-    WEATHER_RAINY = "\U000f0596"  # mdi-weather-rainy
-    WEATHER_SNOWY = "\U000f0597"  # mdi-weather-snowy
+    WEATHER_POURING = "\U000f0596"  # mdi-weather-pouring
+    WEATHER_RAINY = "\U000f0597"  # mdi-weather-rainy
+    WEATHER_SNOWY = "\U000f0598"  # mdi-weather-snowy
     WEATHER_SNOWY_RAINY = "\U000f067f"  # mdi-weather-snowy-rainy
     WEATHER_SUNNY = "\U000f0599"  # mdi-weather-sunny
     WEATHER_WINDY = "\U000f059d"  # mdi-weather-windy
@@ -150,7 +149,7 @@ class Icons:
     ALERT_CIRCLE_OUTLINE = "\U000f05d6"  # mdi-alert-circle-outline
 
     # Camera
-    CAMERA = "\U000f0024"  # mdi-camera
+    CAMERA = "\U000f0100"  # mdi-camera
     VIDEO = "\U000f0567"  # mdi-video
     VIDEO_OFF = "\U000f0568"  # mdi-video-off
 
@@ -164,18 +163,18 @@ class Icons:
 
     # Security / Lock
     LOCK = "\U000f033e"  # mdi-lock
-    LOCK_OPEN = "\U000f0341"  # mdi-lock-open
+    LOCK_OPEN = "\U000f033f"  # mdi-lock-open
 
     # 3D Printer
     PRINTER_3D = "\U000f042b"  # mdi-printer-3d
-    PRINTER_3D_NOZZLE = "\U000f0e46"  # mdi-printer-3d-nozzle
-    RADIATOR = "\U000f0445"  # mdi-radiator (used for heat bed)
+    PRINTER_3D_NOZZLE = "\U000f0e5b"  # mdi-printer-3d-nozzle
+    RADIATOR = "\U000f0438"  # mdi-radiator (used for heat bed)
 
     # Lawn Mower
     MOWER = "\U000f11f7"  # mdi-robot-mower
 
     # Vacuum
-    VACUUM = "\U000f097c"  # mdi-robot-vacuum
+    VACUUM = "\U000f070d"  # mdi-robot-vacuum
 
     # Network / Connection
     LAN_CONNECT = "\U000f0318"  # mdi-lan-connect
@@ -189,7 +188,7 @@ class Icons:
 
     # Editing / management
     PENCIL_OUTLINE = "\U000f03eb"  # mdi-pencil (F03EB; outline variant not in bundled font)
-    TRASH_CAN_OUTLINE = "\U000f0a79"  # mdi-trash-can-outline
+    TRASH_CAN_OUTLINE = "\U000f0a79"  # mdi-trash-can (filled, like the pencil above)
 
 
 # --- MDI Mapping Logic ---
@@ -308,11 +307,16 @@ _CLIMATE_ICONS = {"heat": Icons.FIRE, "cool": Icons.SNOWFLAKE, "on": Icons.THERM
 def _lock_icon(state: str) -> str:
     if state == "jammed":
         return get_icon("lock-alert")
-    return Icons.LOCK if state == "locked" else Icons.LOCK_OPEN
+    if state == "locked":
+        return Icons.LOCK
+    if state in ("unlocked", "unlocking", "locking", "open", "opening"):
+        return Icons.LOCK_OPEN
+    return get_icon("lock-question")  # not known (yet): claim neither
 
 
 # Entity type -> icon, or a function of the state for types whose icon changes.
 _TYPE_ICONS = {
+    '3d_printer': Icons.PRINTER_3D,
     "switch": lambda state: Icons.LIGHTBULB if state == "on" else Icons.LIGHTBULB_OFF,
     "script": Icons.SCRIPT,
     "automation": Icons.AUTOMATION,
@@ -322,5 +326,12 @@ _TYPE_ICONS = {
     "fan": Icons.FAN,
     "lock": _lock_icon,
     "alarm_control_panel": lambda state: get_icon(_ALARM_ICON_MAP.get(state, "shield-off-outline")),
+    "scene": Icons.SCENE_THEME,
+    "vacuum": Icons.VACUUM,
+    "lawn_mower": Icons.MOWER,
+    "media_player": Icons.PLAY_PAUSE,
+    "camera": Icons.VIDEO_OFF,
+    "input_number": Icons.GAUGE,
+    "weather": Icons.WEATHER_CLOUDY,
     "sun": Icons.WEATHER_SUNNY,  # MDI fallback; the painter draws the real sun tile
 }

@@ -1,7 +1,9 @@
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 
 from ui.button_edit_widget import ButtonEditWidget, HueSlider
+from ui.theme_manager import ThemeManager
 
 ENTITIES = [
     {'entity_id': 'light.kitchen', 'attributes': {'friendly_name': 'Kitchen Light'}},
@@ -250,6 +252,14 @@ def test_display_style_controls_range_rows(make):
     assert not w.form.isRowVisible(w.sensor_min_spin)
 
 
+def test_icon_can_be_chosen_for_every_sensor_style(make):
+    w = make()
+    set_type(w, 'widget')
+    for style in range(w.display_style_combo.count()):
+        w.display_style_combo.setCurrentIndex(style)
+        assert not w.icon_input.isHidden()
+
+
 def test_select_color_preset_and_custom(make, qtbot):
     w = make()
     preset = w.color_buttons[1][1]
@@ -345,7 +355,7 @@ def test_recording_without_input_manager_unchecks(make):
 
 
 def test_enter_saves_and_escape_cancels(make, qtbot):
-    w = make()
+    w = make({'type': 'switch', 'entity_id': 'light.kitchen'})
     with qtbot.waitSignal(w.saved):
         qtbot.keyClick(w, Qt.Key.Key_Return)
     with qtbot.waitSignal(w.cancelled):
@@ -373,3 +383,118 @@ def test_hue_slider_maps_x_to_hue(qtbot):
 
 def test_content_height_positive(make):
     assert make().get_content_height() > 0
+
+
+@pytest.mark.parametrize("theme", ['light', 'dark'])
+def test_switch_labels_follow_the_theme(make, theme):
+    tm = ThemeManager()
+    tm.set_theme(theme)
+    w = make(theme_manager=tm)
+    assert w.custom_shortcut_check._text_color == QColor(tm.get_colors()['text'])
+    tm.set_theme('dark' if theme == 'light' else 'light')
+    assert w.custom_shortcut_check._text_color == QColor(tm.get_colors()['text'])
+
+
+def pick(w, qtbot, text):
+    """Type in the search field and press Enter, as a user would."""
+    w.picker.input.setText(text)
+    qtbot.keyClick(w.picker.input, Qt.Key.Key_Return)
+
+
+def rows_shown(w):
+    return [not x.isHidden() for x in (w.label_input, w.color_widget, w.type_combo, w.entity_combo, w.more_btn)]
+
+
+@pytest.mark.parametrize(
+    "text,entity_id,btn_type,label",
+    [
+        ('kitchen', 'light.kitchen', 'switch', 'Kitchen Light'),
+        ('temp', 'sensor.temp', 'widget', 'Temp'),
+        ('print', 'sensor.print_state', 'widget', 'Print State'),
+        ('hall', 'climate.hall', 'climate', 'Hall'),
+    ],
+)
+def test_adding_by_search_fills_in_the_tile(make, qtbot, text, entity_id, btn_type, label):
+    w = make()
+    assert w.form_page.isHidden() and w.save_btn.isHidden()
+    pick(w, qtbot, text)
+    assert not w.form_page.isHidden() and w.picker.isHidden()
+    cfg = saved_of(w, qtbot)
+    assert (cfg['entity_id'], cfg['type'], cfg['label']) == (entity_id, btn_type, label)
+    assert cfg['icon'] == ''  # follows Home Assistant's
+
+
+def test_the_rest_is_under_more_options(make, qtbot):
+    w = make()
+    pick(w, qtbot, 'kitchen')
+    assert rows_shown(w) == [True, True, False, False, True]
+    w.more_btn.click()
+    assert rows_shown(w) == [True, True, True, True, False]
+    assert not w.service_combo.isHidden() and w.printer_state_combo.isHidden() and w.precision_spin.isHidden()
+
+
+def test_editing_a_tile_shows_everything(make):
+    w = make({'type': 'switch', 'entity_id': 'light.kitchen'})
+    assert w.picker.isHidden() and rows_shown(w) == [True, True, True, True, False]
+
+
+def test_back_returns_to_the_search_and_then_cancels(make, qtbot):
+    w = make()
+    pick(w, qtbot, 'temp')
+    w.cancel_btn.click()
+    assert w.form_page.isHidden() and not w.picker.isHidden()
+    pick(w, qtbot, 'kitchen')
+    assert saved_of(w, qtbot)['color'] == '#4285F4'  # not the grey a sensor gets
+    w.cancel_btn.click()
+    with qtbot.waitSignal(w.cancelled):
+        qtbot.keyClick(w.picker.input, Qt.Key.Key_Escape)
+
+
+def test_search_offers_only_what_can_be_a_tile(make):
+    w = make(entities=[*ENTITIES, {'entity_id': 'person.me', 'attributes': {'friendly_name': 'Me'}}])
+    names = {w.picker.results.item(i).text() for i in range(w.picker.results.count())}
+    assert names == {'Kitchen Light', 'Fan', 'Temp', 'Print State', 'Go', 'Hall'}
+
+
+def test_without_entities_the_form_opens(make, qtbot):
+    w = make(entities=[])
+    assert w.picker.isHidden() and not w.form_page.isHidden()
+    with qtbot.waitSignal(w.cancelled):
+        w.cancel_btn.click()
+
+
+def test_by_hand_opens_the_whole_form(make):
+    w = make()
+    w.by_hand_btn.click()
+    assert rows_shown(w) == [True, True, True, True, False]
+
+
+def test_a_new_tile_keeps_nothing_of_the_tile_edited_before(make, qtbot):
+    old = {'type': 'widget', 'entity_id': 'sensor.temp', 'display_style': 'gauge', 'sensor_max': 40, 'precision': 3}
+    w = make({**old, 'custom_shortcut': {'enabled': True, 'value': '<ctrl>+1'}})
+    w.config = {}
+    w.load_config()
+    pick(w, qtbot, 'temp')
+    cfg = saved_of(w, qtbot)
+    assert (cfg['display_style'], cfg['sensor_max'], cfg['precision']) == ('normal', 100.0, 1)
+    assert cfg['custom_shortcut'] == {'enabled': False, 'value': ''}
+
+
+@pytest.mark.parametrize("expand_first", [False, True])
+def test_nothing_stays_hidden_after_the_short_form(make, qtbot, expand_first):
+    """The app has one editor: what a new tile hides must be back for the next one."""
+    w = make()
+    pick(w, qtbot, 'temp')
+    if expand_first:
+        w.more_btn.click()
+    w.cancel_btn.click()
+    w.by_hand_btn.click()
+    assert rows_shown(w) == [True, True, True, True, False] and not w.shortcut_header.isHidden()
+    w._go_back()
+    pick(w, qtbot, 'temp')
+    w.config = {'type': 'switch', 'entity_id': 'light.kitchen', 'label': 'Lamp'}
+    w.load_config()
+    assert rows_shown(w) == [True, True, True, True, False] and not w.friendly_toggle_btn.isHidden()
+    assert not w.icon_input.isHidden() and not w.custom_shortcut_check.isHidden()
+    labels = [w.form.labelForField(x) for x in (w.type_combo, w.entity_combo, w.icon_input)]
+    assert not any(label.isHidden() for label in labels)

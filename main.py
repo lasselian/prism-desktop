@@ -128,7 +128,8 @@ from ui.theme_manager import ThemeManager
 from ui.utils.wayland_blur import is_gnome_glass_supported
 from core.ha_client import HAClient
 from core.ha_websocket import HAWebSocket
-from ui.dashboard import Dashboard
+from core.ha_signin import SignInError, sign_in
+from ui.dashboard import Dashboard, open_in_browser
 from ui.grid_layout_engine import is_real_button, plan_move
 from ui.widgets.dashboard_button import pip_camera_entity
 
@@ -214,6 +215,7 @@ class PrismDesktopApp(QObject):
         self._ha_websocket: Optional[HAWebSocket] = None
         self._ws_task: Optional[asyncio.Task] = None
         self._ws_connected = False
+        self._offline_timer = self._make_offline_timer()
 
         # Location reporting (Windows only)
         self._location_task: Optional[asyncio.Task] = None
@@ -312,8 +314,8 @@ class PrismDesktopApp(QObject):
 
     def _maybe_show_welcome(self):
         """Show the welcome walkthrough on first launch (or when --welcome is passed)."""
-        if self.config.get("welcome_shown", False) and WELCOME_ARG not in sys.argv:
-            return
+        if WELCOME_ARG not in sys.argv and (self.config.get("welcome_shown", False) or not self._has_connection()):
+            return  # it follows once Prism is connected
         dash = self.dashboard
         if not dash:
             return
@@ -324,6 +326,57 @@ class PrismDesktopApp(QObject):
         dash.set_ignore_focus_loss(True)
         dash.btn_settings.clicked.connect(self._end_welcome)
         notify_welcome(dash, self._on_welcome_done)
+
+    # ── Connecting to Home Assistant ──
+
+    def _has_connection(self) -> bool:
+        ha_config = self.config.get('home_assistant', {})
+        return bool(ha_config.get('url') and ha_config.get('token'))
+
+    def _update_connect_screen(self):
+        """One button until there is an address and a token; then the walkthrough, the first time."""
+        connected = self._has_connection()
+        was_shown = not self.dashboard.connect_screen.isHidden()
+        self.dashboard.show_connect_screen(not connected, self.config.get('home_assistant', {}).get('url', ''))
+        if connected and was_shown:
+            self._cancel_sign_in()  # connected through Settings meanwhile
+            self._maybe_show_welcome()
+
+    def _start_sign_in(self, address: str):
+        _create_task_safe(self._sign_in(address))
+
+    def _cancel_sign_in(self):
+        if self._sign_in_task:
+            self._sign_in_task.cancel()
+        self.dashboard.connect_screen.show_ready()
+
+    async def _sign_in(self, address: str):
+        """Sign in through the browser, then connect as if the address and token came from Settings."""
+        dash = self.dashboard
+
+        def open_page(url: str):
+            dash.connect_screen.show_waiting()
+            open_in_browser(url)
+
+        self._sign_in_task = asyncio.current_task()
+        # Stay open next to the browser: without a tray there may be no way to bring the dashboard back.
+        dash.set_ignore_focus_loss(True)
+        try:
+            url, token = await sign_in(address, open_page)
+        except Exception as e:
+            logger.error(f"Sign-in failed: {e if isinstance(e, SignInError) else type(e).__name__}")
+            dash.connect_screen.show_ready(e.reason if isinstance(e, SignInError) else 'failed')
+            return
+        finally:
+            self._sign_in_task = None
+            dash.set_ignore_focus_loss(False)
+        self.config.setdefault('home_assistant', {}).update(url=url, token=token)
+        await self._process_settings_change(self.config)
+        if dash.isVisible():
+            dash.raise_()
+            dash.activateWindow()
+        else:
+            self._show_dashboard_near_tray()
 
     def _end_welcome(self):
         from ui.notifications import dismiss_welcome
@@ -510,6 +563,10 @@ class PrismDesktopApp(QObject):
         self.dashboard.notice_center.system_notify = self.notification_manager.show_app_notification
 
         # Connect signals
+        self._sign_in_task = None
+        self.dashboard.connect_screen.connect_requested.connect(self._start_sign_in)
+        self.dashboard.connect_screen.cancelled.connect(self._cancel_sign_in)
+        self._update_connect_screen()
         self.dashboard.button_clicked.connect(self.on_button_clicked)
         self.dashboard.add_button_clicked.connect(self.on_edit_button_requested)
         self.dashboard.quick_search_opened.connect(self._on_quick_search_opened)
@@ -955,6 +1012,8 @@ class PrismDesktopApp(QObject):
         self.config = self.config_manager.config
         self._temperature_unit_initialized = 'temperature_unit' in self.config.get('appearance', {})
         self.save_config()
+        if self.dashboard:
+            self._update_connect_screen()
         return glass_ui_enabled
 
     def _notify_glass_ui_change(self, was_active: bool, just_enabled: bool):
@@ -979,8 +1038,9 @@ class PrismDesktopApp(QObject):
         if not self.dashboard:
             return
         appearance = self.config.get('appearance', {})
-        self.dashboard.set_rows(appearance.get('rows', 2))
-        self.dashboard.set_cols(appearance.get('cols', 4))
+        # A new config has no size yet: keep the one on screen
+        self.dashboard.set_rows(appearance.get('rows', self.dashboard.rows))
+        self.dashboard.set_cols(appearance.get('cols', self.dashboard.cols))
         self.dashboard.set_buttons(self.config.get('buttons', []), appearance)
         # Re-apply camera images after rebuild
         self.dashboard.apply_camera_cache(self._camera_cache)
@@ -1344,6 +1404,7 @@ class PrismDesktopApp(QObject):
         entity_id = config.get('entity_id', '')
         if entity_id:
             state = await self.ha_client.get_state(entity_id)
+            label = config.get('label') or entity_id.split('.', 1)[-1].replace('_', ' ').title()
             # Stateless trigger entities (scenes, buttons) report 'unknown' until
             # first used, so only 'unavailable' means they can't be triggered.
             blocked = (
@@ -1354,9 +1415,20 @@ class PrismDesktopApp(QObject):
             if state and state.get('state') in blocked:
                 from ui.notifications import notify_entity_unavailable
 
-                label = config.get('label') or entity_id.split('.', 1)[-1].replace('_', ' ').title()
                 notify_entity_unavailable(self.dashboard, label)
                 return
+            if config.get('type') == 'lock' and config.get('action') != 'lock' and not config.get('held'):
+                # Shortcuts and quick search can lock but never unlock: a stray
+                # key press must not open a door. That takes holding the tile.
+                if not state:
+                    logger.warning("Lock skipped: could not read state of %s", entity_id)
+                    return
+                if config.get('action') == 'unlock' or state.get('state') == 'locked':
+                    from ui.notifications import notify_hold_to_unlock
+
+                    notify_hold_to_unlock(self.dashboard, label)
+                    return
+                config = {**config, 'action': 'lock'}
         await self.service_dispatcher.handle_button_click(config)
 
     @pyqtSlot(str, float)
@@ -1551,6 +1623,8 @@ class PrismDesktopApp(QObject):
     def on_ws_connected(self):
         logger.info("WS Connected")
         self._ws_connected = True
+        self._offline_timer.stop()
+        self._show_connection_lost(False)
         # First, so every request below goes to the URL that is reachable now.
         self._follow_websocket_url()
         _create_task_safe(self._ensure_temperature_unit_default())
@@ -1749,7 +1823,21 @@ class PrismDesktopApp(QObject):
     def on_ws_disconnected(self):
         logger.info("WS Disconnected")
         self._ws_connected = False
+        if not self._offline_timer.isActive():  # also called after every failed retry
+            self._offline_timer.start()
         _create_task_safe(self._push_sensor_state(False))
+
+    def _make_offline_timer(self) -> QTimer:
+        """Waits a moment before the tiles say "offline": most dropped connections are back within seconds."""
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(5000)
+        timer.timeout.connect(lambda: self._show_connection_lost(True))
+        return timer
+
+    def _show_connection_lost(self, lost: bool):
+        if self.dashboard:
+            self.dashboard.set_connection_lost(lost)
 
     @pyqtSlot(str)
     def on_ws_error(self, error):

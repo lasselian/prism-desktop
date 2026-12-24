@@ -1,6 +1,7 @@
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF
 
+from core.localization_manager import init_localization
 from ui.icons import Icons
 from ui.widgets import dashboard_button as db
 from ui.widgets.dashboard_button import (
@@ -24,7 +25,9 @@ def cfg(btype='switch', **extra):
     [
         ("21.456 C", 1, (21.456, " C", "21.5 C")),
         ("21.456", 0, (21.456, "", "21")),
-        ("-3", 2, (-3.0, "", "-3.00")),
+        ("-3", 2, (-3.0, "", "-3")),  # no more decimals than were sent
+        ("1342W", 1, (1342.0, "W", "1342 W")),
+        ("21.04°C", 1, (21.04, "°C", "21.0°C")),
         ("1e3 W", 0, (1000.0, " W", "1000 W")),
         (".5%", 1, (0.5, "%", "0.5%")),
         ("12:34", 1, (None, "", "12:34")),
@@ -33,7 +36,7 @@ def cfg(btype='switch', **extra):
         ("unavailable", 1, (None, "", "unavailable")),
         ("", 1, (None, "", "")),
         (None, 1, (None, "", "--")),
-        (42, 1, (42.0, "", "42.0")),
+        (42, 1, (42.0, "", "42")),
     ],
 )
 def test_parse_sensor_value(raw, precision, expected):
@@ -251,6 +254,7 @@ def test_lock_unlock_after_hold_completes(make, qtbot):
     qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
     qtbot.waitUntil(lambda: bool(got), timeout=3000)
     assert got[0]['action'] == 'unlock'
+    assert got[0]['held'] is True  # what lets main.py pass the unlock on
 
 
 def test_lock_configured_action_wins(make):
@@ -316,14 +320,23 @@ def test_input_number_step_clamps_to_range(make):
     assert b._value['state'] == '9.0'
 
 
-def test_input_number_arrow_click_zones(make, qtbot):
-    b = make_number(make)
-    got = []
-    b.clicked.connect(got.append)
-    qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(5, 40))
-    qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPoint(5, 40))
-    qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(b.width() - 5, 40))
-    qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPoint(b.width() - 5, 40))
+@pytest.mark.parametrize("language", ['en', 'he'])
+@pytest.mark.parametrize("span", [(2, 1), (1, 2), (3, 2)])
+def test_number_tile_buttons(make, qtbot, language, span):
+    init_localization(language)
+    try:
+        b = make({'type': 'input_number', 'entity_id': 'input_number.x', 'span_x': span[0], 'span_y': span[1]})
+        b.apply_ha_state({'state': '5', 'attributes': {'min': 0, 'max': 10, 'step': 1}})
+        b.grab()  # lays out the labels
+        got = []
+        b.clicked.connect(got.append)
+        for rect in b.stepper_rects():
+            assert b.rect().contains(rect)
+            assert not rect.intersects(b.name_label.geometry())
+            qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=rect.center())
+            qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=rect.center())
+    finally:
+        init_localization('en')
     assert [g['value'] for g in got] == [4.0, 5.0]
 
 

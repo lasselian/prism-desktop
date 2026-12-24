@@ -1,4 +1,13 @@
-from PyQt6.QtWidgets import QFrame, QVBoxLayout, QLabel, QApplication, QGraphicsDropShadowEffect, QMenu, QGraphicsEffect
+from PyQt6.QtWidgets import (
+    QFrame,
+    QVBoxLayout,
+    QLabel,
+    QApplication,
+    QGraphicsDropShadowEffect,
+    QMenu,
+    QGraphicsEffect,
+    QStyle,
+)
 from PyQt6.QtCore import (
     Qt,
     QPoint,
@@ -13,15 +22,16 @@ from PyQt6.QtCore import (
     QRectF,
     QTimer,
     QRect,
+    QSize,
 )
-from PyQt6.QtGui import QColor, QFont, QDrag, QPixmap, QPainter, QCursor, QPainterPath
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QDrag, QPixmap, QPainter, QCursor, QPainterPath
 from ui.icons import get_icon, get_mdi_font, Icons, get_icon_for_type
 from core.utils import SYSTEM_FONT
-from core.localization_manager import t
+from core.localization_manager import is_rtl, t
 from core.temperature_utils import format_temperature, is_temperature_entity
-from ui.widgets.dashboard_button_painter import DashboardButtonPainter
-from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager
-import html
+from ui.widgets.dashboard_button_painter import WIDE_ARC, DashboardButtonPainter, printer_values, sun_time_remaining
+from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager, tile_tone
+from ui.widgets import tile_text
 import math
 import re
 import sys
@@ -77,6 +87,73 @@ _OVERLAY_REQUESTS = {
 }
 
 
+# Home Assistant leaves the icon out when it follows from the device class.
+_DEVICE_CLASS_ICONS = {
+    'battery': 'battery',
+    'carbon_dioxide': 'molecule-co2',
+    'current': 'current-ac',
+    'door': 'door',
+    'energy': 'lightning-bolt',
+    'gas': 'meter-gas',
+    'humidity': 'water-percent',
+    'illuminance': 'brightness-5',
+    'moisture': 'water',
+    'monetary': 'cash',
+    'motion': 'motion-sensor',
+    'occupancy': 'home-account',
+    'power': 'flash',
+    'pressure': 'gauge',
+    'signal_strength': 'wifi',
+    'temperature': 'thermometer',
+    'timestamp': 'clock-outline',
+    'voltage': 'sine-wave',
+    'water': 'water',
+    'wind_speed': 'weather-windy',
+    'window': 'window-closed',
+}
+
+_TILE_MARGIN = 9
+
+
+def _icon_font(pixels: int) -> QFont:
+    font = get_mdi_font()
+    font.setPixelSize(pixels)
+    return font
+
+
+def _text_font(pixels: int, weight) -> QFont:
+    font = QFont(SYSTEM_FONT)
+    font.setPixelSize(pixels)
+    font.setWeight(weight)
+    return font
+
+
+class _NameLabel(QLabel):
+    """A label whose lines sit closer together than QLabel can set them: two must fit a small tile."""
+
+    def _line_height(self) -> int:
+        pixels = self.font().pixelSize()
+        return pixels + 2 if pixels > 0 else self.fontMetrics().height()
+
+    def sizeHint(self) -> QSize:
+        # 2 more for the tails of letters like g and y
+        return QSize(super().sizeHint().width(), self._line_height() * (self.text().count('\n') + 1) + 2)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.sizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        align = QStyle.visualAlignment(self.layoutDirection(), self.alignment()) & Qt.AlignmentFlag.AlignHorizontal_Mask
+        lines, height = self.text().split('\n'), self._line_height()
+        top = (self.height() - 2 - height * len(lines)) // 2
+        for index, line in enumerate(lines):
+            box = QRect(0, top + index * height, self.width(), height)
+            painter.drawText(box, align | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextDontClip, line)
+
+
 def pip_camera_entity(cfg: dict | None) -> str:
     """The camera a tile config can pop out into picture-in-picture, or ''."""
     cfg = cfg or {}
@@ -114,11 +191,11 @@ def _parse_sensor_value(raw, precision=1):
     except (ValueError, TypeError):
         return None, '', text
     unit = parts[1]
-    if precision == 0:
-        formatted_num = f"{num:.0f}"
-    else:
-        formatted_num = f"{num:.{precision}f}"
-    return num, unit, f"{formatted_num}{unit}"
+    # Never more decimals than Home Assistant sent: "1342", not "1342.0".
+    sent = 5 if 'e' in parts[0].lower() else len(parts[0].partition('.')[2])
+    formatted_num = f"{num:.{min(precision, sent)}f}"
+    gap = ' ' if unit[:1].isalpha() else ''  # "1342 W", but "47%" and "21°C"
+    return num, unit, f"{formatted_num}{gap}{unit}"
 
 
 def _compute_fraction(num, vmin, vmax):
@@ -250,6 +327,8 @@ class DashboardButton(QFrame):
 
         # Internal state
         self._state = "off"
+        self._entity_unavailable = False
+        self._connection_lost = False
         self._value = None
         self._ha_icon = None  # Icon from Home Assistant state
         self._media_state = {}  # Full media player state
@@ -271,7 +350,6 @@ class DashboardButton(QFrame):
         self._input_scrub_mode = False
         self._input_drag_start_pos = None
         self._input_start_val = 0.0
-        self._hovering = False
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
@@ -292,12 +370,6 @@ class DashboardButton(QFrame):
         self.input_blink_anim.setKeyValueAt(0, 0.0)
         self.input_blink_anim.setKeyValueAt(0.5, 0.3)
         self.input_blink_anim.setKeyValueAt(1, 0.0)
-
-        # Input number arrow hover animation
-        self._arrow_opacity = 0.0
-        self.arrow_anim = QPropertyAnimation(self, b"arrow_opacity")
-        self.arrow_anim.setDuration(200)
-        self.arrow_anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
 
         # Click feedback animation
         self._content_opacity = 0.0
@@ -485,15 +557,6 @@ class DashboardButton(QFrame):
 
     input_blink_opacity = pyqtProperty(float, get_input_blink_opacity, set_input_blink_opacity)
 
-    def get_arrow_opacity(self):
-        return self._arrow_opacity
-
-    def set_arrow_opacity(self, val):
-        self._arrow_opacity = val
-        self.update()
-
-    arrow_opacity = pyqtProperty(float, get_arrow_opacity, set_arrow_opacity)
-
     def get_perimeter_fraction(self):
         return self._perimeter_fraction
 
@@ -535,9 +598,8 @@ class DashboardButton(QFrame):
 
     def set_bounce_offset(self, val):
         self._bounce_offset = val
-        m = 8
-        left = getattr(self, '_content_left_margin', m)
-        self.layout().setContentsMargins(left, m + int(val), m, m - int(val))
+        left, top, right, bottom = self._margins
+        self.layout().setContentsMargins(left, top + int(val), right, bottom - int(val))
 
     bounce_offset = pyqtProperty(float, get_bounce_offset, set_bounce_offset)
 
@@ -592,8 +654,9 @@ class DashboardButton(QFrame):
         if self._last_camera_pixmap and not self._last_camera_pixmap.isNull():
             self.set_camera_image(self._last_camera_pixmap)
 
-        # Force content update to adapt layout (1x1 -> 2x1 etc)
+        # Force content update to adapt layout (1x1 -> 2x1 etc); some sizes show a picture, others don't
         self.update_content()
+        self.update_style()
 
         if _will_animate:
             # Qt already repositioned the labels inside the new larger widget, so
@@ -602,6 +665,7 @@ class DashboardButton(QFrame):
             # the morph only animates the background; restore them in _on_morph_finished.
             self.value_label.hide()
             self.name_label.hide()
+            self.state_label.hide()
             self._relabel_after_morph = True
 
         self.update()
@@ -642,15 +706,16 @@ class DashboardButton(QFrame):
         self.value_label.setFont(font)
         self.value_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        # Name label
-        self.name_label = QLabel()
+        self.name_label = _NameLabel()
         self.name_label.setObjectName("nameLabel")
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.name_label.setTextFormat(Qt.TextFormat.PlainText)  # Security: Prevent HTML injection
-        self.name_label.setWordWrap(True)  # Enable text wrapping for long labels
         self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        name_font = QFont(SYSTEM_FONT, 9)
-        self.name_label.setFont(name_font)
+
+        self.state_label = QLabel()
+        self.state_label.setObjectName("stateLabel")
+        self.state_label.setTextFormat(Qt.TextFormat.PlainText)  # Security: Prevent HTML injection
+        self.state_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
         # Add drop shadows for readability on colored backgrounds
         self._shadow_val = QGraphicsDropShadowEffect()
@@ -665,9 +730,12 @@ class DashboardButton(QFrame):
         self._shadow_name.setOffset(0, 1)
         self.name_label.setGraphicsEffect(self._shadow_name)
 
+        # Centred by default; _show_tile moves the stretch between the icon and the text.
         layout.addStretch(1)
         layout.addWidget(self.value_label)
+        layout.addStretch(0)
         layout.addWidget(self.name_label)
+        layout.addWidget(self.state_label)
         layout.addStretch(1)
 
         self.setFixedSize(90 * self.span_x + (8 * (self.span_x - 1)), 80 * self.span_y + (8 * (self.span_y - 1)))
@@ -716,13 +784,16 @@ class DashboardButton(QFrame):
             return
 
         updater = self._VIEW_UPDATERS.get(btn_type)
-        if updater is None:
+        if self.offline:
+            self._update_offline_view()
+        elif updater is None:
             self._update_default_view(btn_type)
         else:
             updater(self)
         self.style().unpolish(self)
         self.style().polish(self)
         self._update_anim_bg_timer()
+        self.update()  # what the painter draws around the labels
 
     def _content_fingerprint(self) -> tuple:
         """Everything the content depends on; an unchanged fingerprint skips the rebuild."""
@@ -741,26 +812,140 @@ class DashboardButton(QFrame):
         return (
             *(cfg.get(key) for key in keys),
             self._state,
+            self.offline,
             str(self._value),
             self._ha_icon,
             self.span_x,
             self.span_y,
             self.temperature_unit_preference,
+            self.picture is not None,
+            self._details(),
         )
 
+    def _details(self):
+        """What some types show besides their state and value."""
+        btn_type = self.config.get('type')
+        if btn_type == 'media_player':
+            attrs = (self._media_state or {}).get('attributes', {})
+            return attrs.get('media_title'), attrs.get('media_artist')
+        if btn_type == '3d_printer':
+            return str(printer_values(self))
+        if btn_type == 'sun':
+            return self.sun_state, self._sun_countdown()
+        return None
+
+    @property
+    def picture(self) -> QPixmap | None:
+        """The camera frame or album art that fills this tile, if there is one to show."""
+        btn_type = self.config.get('type')
+        candidates = ()
+        if btn_type == 'camera' or (btn_type == '3d_printer' and self.span_x >= 2 and self.span_y >= 2):
+            candidates = (self._cached_display_pixmap, self._last_camera_pixmap)
+        elif btn_type == 'media_player' and (self.span_x >= 2 or self.span_y >= 2) and tile_tone(self) == 'on':
+            candidates = (self._album_art,) if self.config.get('show_album_art', True) else ()
+        if self.offline:
+            return None
+        return next((pixmap for pixmap in candidates if pixmap is not None and not pixmap.isNull()), None)
+
+    def _set_stretches(self, top: int, middle: int, bottom: int):
+        """The space above the icon or value, between it and the name, and below everything."""
+        for index, stretch in ((0, top), (2, middle), (5, bottom)):
+            if self.layout().stretch(index) != stretch:
+                self.layout().setStretch(index, stretch)
+
+    def _set_margins(self, *margins: int):
+        self._margins = margins  # what a bounce returns to
+        self.layout().setContentsMargins(*margins)
+
     def _reset_layout_overrides(self):
-        """Undo the bar/gauge layout tweaks; each view updater sets its own again.
+        """Back to the centred layout; each view updater sets its own again.
 
         Runs after the fingerprint check so that a no-op call doesn't tear down a
         layout that won't be re-applied.
         """
-        if getattr(self, '_bar_layout_active', False):
-            self._bar_layout_active = False
-            self.layout().setStretch(0, 1)
-            self.layout().setStretch(3, 1)
-        if getattr(self, '_content_left_margin', 8) != 8:
-            self._content_left_margin = 8
-            self.layout().setContentsMargins(8, 8, 8, 8)
+        self._set_stretches(1, 0, 1)
+        # Drawn by the painter around the labels
+        self.level = None  # 0 to 1: the line above the name
+        self.readings = ()  # (icon, text) pairs in the corner across from the icon
+        self.arc_icon = ''  # the icon, when it is inside a gauge
+        self._set_margins(8, 8, 8, 8)
+        self.layout().setSpacing(4)
+        self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.state_label.hide()
+
+    def _show_tile(self, type_name: str, icon: str, state, name: str | None = None, max_lines: int = 0):
+        """The layout most tiles share: icon on top, then the name and the state in words.
+
+        state is one text, or several from long to short: the longest that fits is shown.
+        """
+        name = self.config.get('label', '') if name is None else name
+        states = (state,) if isinstance(state, str) else tuple(state)
+        states = tuple(filter(None, states))
+        large = self.span_x >= 2
+        width = 90 * self.span_x + 8 * (self.span_x - 1) - 2 * _TILE_MARGIN
+        if self._wide_arc():
+            width -= WIDE_ARC + 12
+        if not name:
+            name, states = ''.join(states[:1]), ()
+
+        # The grid itself is never mirrored, so a tile follows the language on its own.
+        side = Qt.AlignmentFlag.AlignRight if is_rtl() else Qt.AlignmentFlag.AlignLeft
+        leading = side | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
+        self._set_stretches(0, 1, 0)
+        self.layout().setSpacing(0)
+        self.value_label.setAlignment(leading)
+        self.value_label.setTextFormat(Qt.TextFormat.PlainText)
+        tall = self.span_y >= 2
+        lines = 4 if tall else 1 if self.level is not None or self.readings else 2
+        lines = min(lines, max_lines or lines)
+        name_px = 14 if large else 12
+        if large and lines == 2 and len(tile_text.wrap(name, _text_font(14, QFont.Weight.DemiBold), width, 2)[0]) == 2:
+            name_px = 12  # a wide, low tile has no room for two lines of 14
+        low = not tall and (name_px == 12 or self.level is not None or self._wide_arc())
+        icon_px = 28 if tall or (large and not low) else 20
+        self.value_label.setFont(_icon_font(icon_px))
+        self.value_label.setIndent(-icon_px // 8)  # the glyph's own blank edge, so it lines up with the text
+        self.value_label.setText(icon)
+
+        self.name_label.setAlignment(leading)
+        self._set_name(name, name_px, width, lines)
+
+        for pixels in (13, 12, 11) if large else (12, 11):
+            font = _text_font(pixels, QFont.Weight.Normal)
+            text, complete = tile_text.fit(states, QFontMetrics(font), width)
+            if complete:
+                break
+        self.state_label.setFont(font)
+        self.state_label.setAlignment(leading)
+        self.state_label.setText(text)
+        # Arabic letters come from a font with taller lines. They take the blank strip below, not the name's place.
+        extra = max(0, self.state_label.sizeHint().height() - QFontMetrics(font).height())
+        self._set_margins(_TILE_MARGIN, 8, _TILE_MARGIN, max(0, 7 - extra))
+
+        self.setProperty("type", type_name)
+        self.value_label.show()
+        self.name_label.show()
+        self.state_label.setVisible(bool(states))
+
+    def _wide_arc(self) -> bool:
+        """A gauge or sun tile with room for its arc beside the text; on other sizes the arc is in the icon's place."""
+        arc = self.config.get('type') == 'sun' or self.config.get('display_style') == 'gauge'
+        return arc and self.span_x >= 2 and self.span_y == 1 and not self.offline
+
+    def _set_name(self, name: str, pixels: int, width: int, max_lines: int = 2):
+        for smaller in range(3):  # one long word ("Wohnzimmer") shrinks a little before it is cut
+            font = _text_font(pixels - smaller, QFont.Weight.DemiBold)
+            lines, complete = tile_text.wrap(name, font, width, max_lines)
+            if complete:
+                break
+        self.name_label.setFont(font)
+        self.name_label.setText('\n'.join(lines))
+
+    def _icon_or(self, default: str) -> str:
+        """The icon picked for this tile, else Home Assistant's, else the type's own."""
+        name = self.config.get('icon') or self._ha_icon
+        return get_icon(name) if name else default
 
     def set_temperature_unit_preference(self, preference: str):
         if self.temperature_unit_preference != preference:
@@ -774,6 +959,7 @@ class DashboardButton(QFrame):
         should_run = (
             self.config.get('type') == 'media_player' and self.config.get('animated_bg', True)
         ) or self.config.get('type') == 'sun'
+        should_run = should_run and not self.offline
         if should_run and not self._anim_bg_timer.isActive():
             self._anim_bg_timer.start()
         elif not should_run and self._anim_bg_timer.isActive():
@@ -784,18 +970,20 @@ class DashboardButton(QFrame):
         self._anim_bg_frame += 1
         if self.config.get('type') == 'sun':
             self.sun_pulse_phase = (self.sun_pulse_phase + 1.0 / 90.0) % 1.0
+            if self._anim_bg_frame % 90 == 0:
+                self.update_content()  # the countdown
         self.update()
 
     def _ensure_anim_bg_layers(self, seed: int):
         """Regenerate animated background layers if cache is stale."""
-        light_mode = bool(self.theme_manager and self.theme_manager.get_effective_theme() == 'light')
-        cache_key = (seed, self.width(), self.height(), light_mode)
+        cache_key = (seed, self.width(), self.height())
         if self._anim_bg_cache_key == cache_key and self._anim_bg_layers is not None:
             return
         from ui.visuals.background_generator import BackgroundGenerator
 
+        # Never the light version: the text and controls on it are white.
         self._anim_bg_layers = BackgroundGenerator.generate_layers(
-            self.width(), self.height(), seed=seed, light_mode=light_mode
+            self.width(), self.height(), seed=seed, light_mode=False
         )
         self._anim_bg_anchors = self._anim_bg_layers["anchors"]
         # Cache a tiny pixmap for reuse each frame (avoids allocation per frame)
@@ -809,6 +997,8 @@ class DashboardButton(QFrame):
     def showEvent(self, event):
         super().showEvent(event)
         self._update_anim_bg_timer()
+        if self.config.get('type') == 'sun':
+            self.update_content()  # the countdown stood still while hidden
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -817,16 +1007,6 @@ class DashboardButton(QFrame):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._anim_bg_cache_key = None  # force regen on next paint
-
-        # Gauge 2x1+ reserves a left margin sized from the current width/height.
-        # Recompute on resize so the right-hand QLabels don't overlap the arc.
-        if self.config.get('type') == 'widget' and self.config.get('display_style') == 'gauge' and self.span_x >= 2:
-            arc_size = max(min(self.height() - 16, self.width() // 2 - 10), 32)
-            new_left = arc_size + 16
-            if new_left != getattr(self, '_content_left_margin', 8):
-                self._content_left_margin = new_left
-                m = self.layout().contentsMargins()
-                self.layout().setContentsMargins(new_left, m.top(), m.right(), m.bottom())
 
     # --- View Helpers ---
 
@@ -841,6 +1021,11 @@ class DashboardButton(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.update()
 
+    def _update_offline_view(self):
+        """The same look for every tile type; what it last showed can't be trusted."""
+        btn_type = self.config.get('type', 'switch')
+        self._show_tile(btn_type, self._icon_or(get_icon_for_type(btn_type, 'unknown')), t('tile_state.offline'))
+
     def _update_forbidden_view(self):
         """Show forbidden icon."""
         self.value_label.setFont(get_mdi_font(22))
@@ -853,7 +1038,6 @@ class DashboardButton(QFrame):
 
     def _update_weather_view(self):
         """Update weather widget content."""
-        label = self.config.get('label', '')
         state_obj = self._value if isinstance(self._value, dict) else {}
         attrs = state_obj.get('attributes', {})
         emoji = self._get_weather_emoji(state_obj.get('state', 'unknown'))
@@ -864,54 +1048,29 @@ class DashboardButton(QFrame):
             precision=1,
         )
 
-        if self.span_x >= 2 and self.span_y >= 2:
-            text, text_format, font = _weather_huge_text(emoji, temp_str, attrs)
-        elif self.span_y >= 2:
-            text, text_format, font = _weather_tall_text(emoji, temp_str)
-        elif self.span_x >= 2:
-            text, text_format, font = _weather_wide_text(emoji, temp_str)
-        else:
-            # Small buttons: just the temperature
-            text, text_format, font = temp_str, Qt.TextFormat.PlainText, QFont(SYSTEM_FONT, 22, QFont.Weight.Bold)
-        self.value_label.setTextFormat(text_format)
-        self.value_label.setText(text)
-        self.value_label.setFont(font)
-
-        if label:
-            self.name_label.setText(label)
-            self.name_label.show()
-        else:
-            self.name_label.hide()
-        self.setProperty("type", "weather")
-        self.value_label.show()
+        if self.span_x >= 2:
+            self.readings = _weather_readings(attrs)
+        self._show_tile('weather', emoji, temp_str)
 
     def _update_widget_view(self):
         """Update generic sensor widget."""
-        label = self.config.get('label', '')
         style = self.config.get('display_style', 'normal')
         num, _unit, formatted = _parse_sensor_value(self._value, self.config.get('precision', 1))
         vmin = self.config.get('sensor_min', 0.0)
         vmax = self.config.get('sensor_max', 100.0)
         self._sensor_fraction = _compute_fraction(num, vmin, vmax)
-        if num is not None:
-            self._sensor_text = formatted
-        else:
-            self._sensor_text = str(self._value) if self._value is not None else '--'
+        self._sensor_text = formatted
         self._animate_sensor_fraction(style)
 
-        self.value_label.setText(self._sensor_text)
-        self.name_label.setText(label)
-        self.setProperty("type", "widget")
-        top_stretch, bottom_stretch = self._layout_sensor_labels(style, label)
-
-        # Layout: [stretch, value_label, name_label, stretch]. Only touch a stretch
-        # that changes, to avoid needless invalidations.
-        if self.layout().stretch(0) != top_stretch:
-            self.layout().setStretch(0, top_stretch)
-        if self.layout().stretch(3) != bottom_stretch:
-            self.layout().setStretch(3, bottom_stretch)
-        self.layout().setContentsMargins(self._content_left_margin, 8, 8, 8)
-        self.update()
+        text = '--' if self._value is None else tile_text.state_word(self._value)
+        if num is not None:  # a long number loses its decimals, then its unit, before it would be cut
+            text = (self._sensor_text, _parse_sensor_value(self._value, 0)[2], f"{num:.0f}")
+        icon = self._icon_or(Icons.GAUGE)
+        if style == 'bar':
+            self.level = self._sensor_fraction or 0.0
+        elif style == 'gauge' and not self._wide_arc():
+            icon, self.arc_icon = '', icon
+        self._show_tile('widget', icon, text)
 
     def _animate_sensor_fraction(self, style: str):
         if self._sensor_fraction is None:
@@ -924,42 +1083,8 @@ class DashboardButton(QFrame):
         elif style == 'gauge' and self.gauge_anim.state() != self.gauge_anim.State.Running:
             self._gauge_fraction = self._sensor_fraction
 
-    def _layout_sensor_labels(self, style: str, label: str) -> tuple:
-        """Show or hide the labels for a display style; return the (top, bottom) stretches."""
-        if style == 'bar':
-            # Painter draws the pill in the upper area; the name sits at the very bottom.
-            self.value_label.hide()
-            self.name_label.setVisible(bool(label))
-            self._bar_layout_active = True
-            self._content_left_margin = 8
-            return 1, 0
-        if style == 'gauge' and self.span_x >= 2:
-            # Arc on the left (a square region is reserved for it); labels flow into the right half.
-            self.value_label.setFont(QFont(SYSTEM_FONT, 16, QFont.Weight.Bold))
-            self.value_label.show()
-            self.name_label.setVisible(bool(label))
-            arc_size = max(min(self.height() - 16, self.width() // 2 - 10), 32)
-            self._content_left_margin = arc_size + 16
-            return 1, 1
-
-        self._bar_layout_active = False
-        self._content_left_margin = 8
-        if style == 'gauge':
-            # 1x1 and tall one-column gauges: the painter draws arc, value and label.
-            self.value_label.hide()
-            self.name_label.hide()
-        else:
-            # Normal text mode
-            self.value_label.setFont(QFont(SYSTEM_FONT, 16, QFont.Weight.Bold))
-            self.value_label.show()
-            self.name_label.show()
-        return 1, 1
-
     def _update_input_number_view(self):
         """Update view for input_number entities."""
-        label = self.config.get('label', '')
-        self.value_label.setFont(QFont(SYSTEM_FONT, 18, QFont.Weight.Bold))
-
         state_obj = self._value if isinstance(self._value, dict) else {}
         val = state_obj.get('state', '--')
         attrs = state_obj.get('attributes', {})
@@ -980,173 +1105,87 @@ class DashboardButton(QFrame):
                 formatted_num = f"{f_val:.{precision}f}"
                 display_val = f"{formatted_num}{unit}"
         except (ValueError, TypeError):
-            display_val = f"{val}{unit}"
+            display_val = val if val == '--' else tile_text.state_word(val)
 
-        self.value_label.setText(display_val)
-        self.name_label.setText(label)
-        self.setProperty("type", "input_number")
-        self.value_label.show()
-        self.name_label.show()
+        lines = 1 if self.span_x >= 2 and self.span_y == 1 else 2  # the - and + are above it
+        self._show_tile('input_number', self._icon_or(Icons.GAUGE), display_val, max_lines=lines)
 
     def _update_climate_view(self):
-        label = self.config.get('label', '')
-        self.value_label.setFont(QFont(SYSTEM_FONT, 16, QFont.Weight.Bold))
-        self.value_label.setText(self._value or "--")
-        self.name_label.setText(label)
-        self.setProperty("type", "climate")
-        self.value_label.show()
-        self.name_label.show()
+        state_obj = self._value if isinstance(self._value, dict) else {}
+        name, states = tile_text.climate_text(self.config.get('label', ''), state_obj, self.temperature_unit_preference)
+        default = {'heating': Icons.FIRE, 'cooling': Icons.SNOWFLAKE}.get(self._state, Icons.THERMOMETER)
+        self._show_tile('climate', self._icon_or(default), states, name=name)
 
     def _update_curtain_view(self):
-        label = self.config.get('label', '')
-        self.value_label.setFont(get_mdi_font(26))
-
-        icon_name = self.config.get('icon') or self._ha_icon
-        icon_char = get_icon(icon_name) if icon_name else None
-
-        if icon_char:
-            icon = icon_char
-        else:
-            icon = Icons.BLINDS_OPEN if self._state == "open" else Icons.BLINDS
-
-        self.value_label.setText(icon)
-        self.name_label.setText(label)
-        self.setProperty("type", "curtain")
-        self.value_label.show()
-        self.name_label.show()
+        icon = self._icon_or(get_icon_for_type('curtain', self._state))
+        self._show_tile('curtain', icon, self._state_word('curtain'))
 
     def _update_script_view(self):
-        self._update_simple_icon_view(Icons.SCRIPT, "script")
-
-    def _update_automation_view(self):
-        self._update_simple_icon_view(Icons.AUTOMATION, "automation")
+        running = self._state == 'on'
+        text = t('tile_state.running') if running else t('button_editor.type.script')
+        self._show_tile('script', self._icon_or(Icons.SCRIPT), text)
 
     def _update_scene_view(self):
-        self._update_simple_icon_view(Icons.SCENE_THEME, "scene")
-
-    def _update_fan_view(self):
-        label = self.config.get('label', '')
-        self.value_label.setFont(get_mdi_font(26))
-        self.value_label.setText(Icons.FAN)
-        self.name_label.setText(label)
-        self.setProperty("type", "fan")
-        self.value_label.show()
-        self.name_label.show()
-
-    def _update_simple_icon_view(self, default_icon, type_name):
-        """Helper for simple icon+label buttons."""
-        label = self.config.get('label', '')
-        self.value_label.setFont(get_mdi_font(26))
-
-        icon_name = self.config.get('icon') or self._ha_icon
-        icon_char = get_icon(icon_name) if icon_name else None
-
-        self.value_label.setText(icon_char if icon_char else default_icon)
-        self.name_label.setText(label)
-        self.setProperty("type", type_name)
-        self.value_label.show()
-        self.name_label.show()
+        # A scene's state is only when it was last used.
+        self._show_tile('scene', self._icon_or(Icons.SCENE_THEME), t('button_editor.type.scene'))
 
     def _update_media_player_view(self):
-        self.value_label.hide()
-        self.name_label.hide()
-        self.setProperty("type", "media_player")
-        self.update()
+        """The speaker and the song. On a 1x1 the icon is the control; the painter draws the controls of larger tiles."""
+        title, artist = self._details()
+        playing = title and self._state in ('playing', 'paused', 'buffering')
+        song = f"{title} · {artist}" if artist and self.span_x >= 2 else title
+        states = song if playing else tile_text.state_word(self._state)
+        small = self.span_x == 1 and self.span_y == 1
+        icon = {'playing': Icons.PAUSE, 'paused': Icons.PLAY}.get(self._state, Icons.PLAY_PAUSE) if small else ''
+        self._show_tile('media_player', icon, states, max_lines=0 if small else 1)
 
     def _update_camera_view(self):
-        self.value_label.hide()
-        self.name_label.hide()
-        self.setProperty("type", "camera")
-
-        if not self._cached_display_pixmap or self._cached_display_pixmap.isNull():
-            self.value_label.show()
-            self.value_label.setFont(get_mdi_font(26))
-            self.value_label.setText(Icons.VIDEO)
+        self._show_tile('camera', '' if self.picture else Icons.VIDEO, '', max_lines=1 if self.picture else 0)
 
     def _update_3d_printer_view(self):
-        self.value_label.hide()
-        self.name_label.hide()
-        self.setProperty("type", "3d_printer")
-        self.update()
-        if not self._cached_display_pixmap or self._cached_display_pixmap.isNull():
-            self.value_label.show()
-            self.value_label.setFont(get_mdi_font(26))
-            self.value_label.setText(Icons.VIDEO)
+        values, state = printer_values(self), tile_text.printer_state(self._state)
+        word = tile_text.state_word(state)
+        states = (word,)
+        if 0 < values.progress < 100 and state in ('printing', 'heating', 'preparing', 'paused'):
+            self.level = values.progress / 100
+            states = (f"{word} · {values.progress:.0f}%", f"{values.progress:.0f}%")
+        if self.span_x >= 2 and state not in ('off', 'offline'):
+            both = ((Icons.PRINTER_3D_NOZZLE, values.nozzle), (get_icon('heating-coil'), values.bed))
+            self.readings = [(icon, text) for icon, text in both if text != '--']
+        name = self.config.get('label') or t('button_editor.type.3d_printer')
+        self._show_tile('3d_printer', '' if self.picture else Icons.PRINTER_3D, states, name=name)
 
-    def _update_lawn_mower_view(self):
-        """Update lawn mower widget — sensor-style with state text + label."""
-        label = self.config.get('label', '')
-        self.value_label.setFont(QFont(SYSTEM_FONT, 16, QFont.Weight.Bold))
-        state_str = self._state or 'unknown'
-        self.value_label.setText(state_str.replace('_', ' ').capitalize())
-        self.name_label.setText(label)
-        self.setProperty("type", "lawn_mower")
-        self.value_label.show()
-        self.name_label.show()
-
-    def _update_vacuum_view(self):
-        """Update vacuum widget — sensor-style with state text + label."""
-        label = self.config.get('label', '')
-        self.value_label.setFont(QFont(SYSTEM_FONT, 16, QFont.Weight.Bold))
-        state_str = self._state or 'unknown'
-        self.value_label.setText(state_str.replace('_', ' ').capitalize())
-        self.name_label.setText(label)
-        self.setProperty("type", "vacuum")
-        self.value_label.show()
-        self.name_label.show()
-
-    def _update_alarm_view(self):
-        """Alarm control panel — shield icon reflecting arm state, same layout as lock/curtain."""
-        label = self.config.get('label', '')
-        self.value_label.setFont(get_mdi_font(26))
-
-        icon_name = self.config.get('icon') or self._ha_icon
-        icon_char = get_icon(icon_name) if icon_name else None
-        icon = icon_char if icon_char else get_icon_for_type('alarm_control_panel', self._state or 'disarmed')
-
-        self.value_label.setText(icon)
-        self.name_label.setText(label)
-        self.setProperty("type", "alarm_control_panel")
-        self.value_label.show()
-        self.name_label.show()
+    def _sun_countdown(self) -> str:
+        above = self.sun_state == 'above_horizon'
+        return sun_time_remaining(self.sun_next_setting if above else self.sun_next_rising) or '--'
 
     def _update_sun_view(self):
-        """Sun entity: all rendering is done by the painter."""
-        self._state = 'on'  # always active so QSS renders at full opacity
-        self.value_label.hide()
-        self.name_label.hide()
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        self.setProperty("type", "sun")
-        self.update()
+        above = self.sun_state == 'above_horizon'
+        icon = ''
+        if self._wide_arc():
+            icon = get_icon('weather-sunset-down' if above else 'weather-sunset-up')
+        what = t('sun.until_sunset') if above else t('sun.until_sunrise')
+        self._show_tile('sun', icon, what, name=self._sun_countdown())
 
     def _update_pin_window_view(self):
         """Pin Window button — icon and state reflect current app pin setting."""
         is_pinned = getattr(self, '_app_config', {}).get('appearance', {}).get('pin_window', False)
         self._state = 'on' if is_pinned else 'off'
-        self.value_label.setFont(get_mdi_font(26))
-        self.value_label.setText(Icons.PIN if is_pinned else get_icon('pin-off'))
-        self.name_label.hide()
-        self.setProperty("type", "pin_window")
-        self.value_label.show()
+        icon = Icons.PIN if is_pinned else get_icon('pin-off')
+        self._show_tile('pin_window', icon, tile_text.state_word(self._state), t('button_editor.type.pin_window'))
 
     def _update_default_view(self, btn_type):
-        """Default view for switch, light, lock, etc."""
-        label = self.config.get('label', '')
-        self.value_label.setFont(get_mdi_font(26))
+        """Switch, light, fan, lock, alarm, automation, vacuum and mower: icon, name, state."""
+        icon = self._icon_or(get_icon_for_type(btn_type, self._state))
+        self._show_tile(btn_type, icon, self._state_word(btn_type))
 
-        icon_name = self.config.get('icon') or self._ha_icon
-        icon_char = get_icon(icon_name) if icon_name else None
-
-        if icon_char:
-            icon = icon_char
-        else:
-            icon = get_icon_for_type(btn_type, self._state)
-
-        self.value_label.setText(icon)
-        self.name_label.setText(label)
-        self.setProperty("type", btn_type)
-        self.value_label.show()
-        self.name_label.show()
+    def _state_word(self, btn_type: str) -> str:
+        if self.config.get('entity_id', '').startswith(('button.', 'input_button.')):
+            return ''  # their state is the time of the last press
+        # "off" is also what a tile starts with, and a lock is never off: nothing is known about it yet.
+        never_off = btn_type in ('lock', 'curtain', 'vacuum', 'lawn_mower', 'alarm_control_panel')
+        return tile_text.state_word('unknown' if never_off and self._state == 'off' else self._state)
 
     _VIEW_UPDATERS = {
         'weather': _update_weather_view,
@@ -1154,19 +1193,31 @@ class DashboardButton(QFrame):
         'climate': _update_climate_view,
         'curtain': _update_curtain_view,
         'script': _update_script_view,
-        'automation': _update_automation_view,
         'scene': _update_scene_view,
-        'fan': _update_fan_view,
         'media_player': _update_media_player_view,
         'camera': _update_camera_view,
         '3d_printer': _update_3d_printer_view,
-        'lawn_mower': _update_lawn_mower_view,
-        'vacuum': _update_vacuum_view,
-        'alarm_control_panel': _update_alarm_view,
         'input_number': _update_input_number_view,
         'sun': _update_sun_view,
         'pin_window': _update_pin_window_view,
     }
+
+    @property
+    def offline(self) -> bool:
+        """True while what the tile last showed can't be trusted."""
+        if not self.config or self.config.get('type') in ('pin_window', 'forbidden'):
+            return False  # nothing from Home Assistant on these
+        return self._connection_lost or self._entity_unavailable
+
+    def set_connection_lost(self, lost: bool):
+        if lost != self._connection_lost:
+            self._connection_lost = lost
+            self._refresh_look()
+
+    def _refresh_look(self):
+        self.update_content()
+        self.update_style()
+        self.update()
 
     def set_state(self, state: str):
         """Set the state (on/off) for switches."""
@@ -1211,11 +1262,12 @@ class DashboardButton(QFrame):
     def set_album_art(self, pixmap):
         """Set the album art pixmap."""
         self._album_art = pixmap
-        self.update()  # Trigger repaint
+        self._refresh_look()
 
     def reset_state(self):
         """Reset internal state to default."""
         self._state = "off"
+        self._entity_unavailable = False
         self._value = None
         self._brightness = 255
         self._ha_icon = None
@@ -1230,9 +1282,6 @@ class DashboardButton(QFrame):
 
         self.input_blink_anim.stop()
         self._input_blink_opacity = 0.0
-
-        self.arrow_anim.stop()
-        self._arrow_opacity = 0.0
 
         self.pulse_anim.stop()
         self._pulse_opacity = 0.0
@@ -1256,8 +1305,16 @@ class DashboardButton(QFrame):
         attributes = state.get('attributes', {})
         btn_type = self.config.get('type', 'switch')
         icon = attributes.get('icon')
+        if not icon and btn_type == 'widget':
+            icon = _DEVICE_CLASS_ICONS.get(attributes.get('device_class'))
         if icon:
             self.set_ha_icon(icon)
+
+        # A printer that is switched off reads "unavailable"; its tile has its own view for that.
+        unavailable = state.get('state') == 'unavailable' and btn_type != '3d_printer'
+        if unavailable != self._entity_unavailable:
+            self._entity_unavailable = unavailable
+            self._refresh_look()
 
         if btn_type in _RAW_STATE_DEFAULTS:
             # The raw HA state drives both the view text and the "on" styling.
@@ -1279,6 +1336,8 @@ class DashboardButton(QFrame):
                 )
             )
             return
+        if attributes.get('device_class') in ('door', 'garage_door', 'opening', 'window'):
+            value = {'on': 'open', 'off': 'closed'}.get(value, value)
         try:
             float(value)
             numeric = True
@@ -1288,20 +1347,11 @@ class DashboardButton(QFrame):
         self.set_value(f"{value}{unit}" if numeric else str(value))
 
     def _apply_climate_state(self, state: dict, attributes: dict):
-        # The target temperature, and on/off styling from the HVAC state
-        self.set_value(
-            format_temperature(
-                attributes.get('temperature', '--'),
-                attributes.get('temperature_unit'),
-                self.temperature_unit_preference,
-                precision=1,
-            )
-        )
-        self.set_state('on' if state.get('state', 'off') not in ['off', 'unavailable'] else 'off')
+        self._value = state  # the view needs the room temperature, the target and the unit
+        self.set_state(tile_text.climate_activity(state))
 
     def _apply_curtain_state(self, state: dict, attributes: dict):
-        # "open" when the cover is up/open; opening, closing and closed all count as closed
-        self.set_state('open' if state.get('state', 'closed') == 'open' else 'closed')
+        self.set_state(state.get('state', 'closed'))
 
     def _apply_weather_state(self, state: dict, attributes: dict):
         self.set_weather_state(state)  # needs the full object for the forecast attributes
@@ -1319,6 +1369,7 @@ class DashboardButton(QFrame):
         self.sun_next_setting = attributes.get('next_setting')
         self.sun_elevation = float(attributes.get('elevation', 0.0))
         self.sun_rising = bool(attributes.get('rising', False))
+        self.update_content()
         self.update()
 
     def _apply_toggle_state(self, state: dict, attributes: dict):
@@ -1441,9 +1492,7 @@ class DashboardButton(QFrame):
         painter.drawPixmap(QRectF(0, 0, btn_w, btn_h), pixmap, QRectF(src_x, src_y, src_w, src_h))
         painter.end()
 
-        self.value_label.hide()
-        self.name_label.hide()
-        self.update()
+        self._refresh_look()
 
     def update_style(self):
         """Update visual style based on state and theme."""
@@ -1453,6 +1502,8 @@ class DashboardButton(QFrame):
             self.config.get('color'),
             bool(self.config.get('entity_id')),
             self._state,
+            self.offline,
+            self.picture is not None,
             self._brightness,
             self._show_dimming,
             getattr(self, 'button_style', 'Gradient'),
@@ -1582,7 +1633,7 @@ class DashboardButton(QFrame):
         self.lock_hold_anim.setEndValue(0.0)
         self.lock_hold_anim.start()
         self.trigger_feedback()
-        self.clicked.emit({**self.config, 'action': 'unlock'})
+        self.clicked.emit({**self.config, 'action': 'unlock', 'held': True})
 
     def mousePressEvent(self, event):
         """Track click start."""
@@ -1639,22 +1690,21 @@ class DashboardButton(QFrame):
         return False
 
     def _input_arrow_step(self, pos) -> int:
-        """+1/-1 on an arrow zone, else 0.
-
-        One row tall and wider than one column: left/right quarters step down/up.
-        Two rows or taller: top/bottom quarters step up/down. A 1x1 tile only drags.
-        """
-        if self.span_y == 1:
-            if self.span_x == 1:
-                return 0
-            coord, size, low_end_step = pos.x(), self.width(), -1
-        else:
-            coord, size, low_end_step = pos.y(), self.height(), 1
-        if coord < size * 0.25:
-            return low_end_step
-        if coord > size * 0.75:
-            return -low_end_step
+        """+1/-1 on a stepper, else 0."""
+        for step, rect in zip((-1, 1), self.stepper_rects(), strict=False):
+            if rect.adjusted(-4, -9, 4, 9).contains(pos):
+                return step
         return 0
+
+    def stepper_rects(self) -> tuple[QRect, ...]:
+        """Where a number tile's - and + are; a 1x1 has none, it only drags."""
+        size, gap = 30, 8
+        if self.span_x == 1:
+            y = self.height() // 2 - size + 6
+            left, right = _TILE_MARGIN, self.width() - _TILE_MARGIN - size
+            return (QRect(left, y, size, size), QRect(right, y, size, size)) if self.span_y >= 2 else ()
+        left = _TILE_MARGIN if is_rtl() else self.width() - _TILE_MARGIN - 2 * size - gap
+        return QRect(left, 9, size, size), QRect(left + size + gap, 9, size, size)
 
     def _start_unlock_hold(self):
         # Unlocking needs a deliberate hold — locking (the safe direction) stays instant.
@@ -1940,14 +1990,6 @@ class DashboardButton(QFrame):
 
     def leaveEvent(self, event):
         """Reset handle when mouse leaves."""
-        self._hovering = False
-        if self.config and self.config.get('type') == 'input_number':
-            if self.arrow_anim.state() == QPropertyAnimation.State.Running or self._arrow_opacity > 0.0:
-                self.arrow_anim.stop()
-                self.arrow_anim.setEndValue(0.0)
-                self.arrow_anim.start()
-            self.update()
-
         if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
             self.bounce_anim.stop()
             self.bounce_anim.setDuration(300)
@@ -1964,14 +2006,6 @@ class DashboardButton(QFrame):
 
     def enterEvent(self, event):
         """Check resize handle on re-entry (e.g. after drop)."""
-        self._hovering = True
-        if self.config and self.config.get('type') == 'input_number':
-            if self._arrow_opacity < 1.0:
-                self.arrow_anim.stop()
-                self.arrow_anim.setEndValue(1.0)
-                self.arrow_anim.start()
-            self.update()
-
         # We need to check if mouse is already in the corner
         pos = self.mapFromGlobal(QCursor.pos())
         rect = self.rect()
@@ -2084,42 +2118,19 @@ class DashboardButton(QFrame):
 # rich text; the icon comes from a fixed internal mapping.
 
 
-def _mdi_icon_html(icon: str, tag: str, style: str) -> str:
-    return f"<{tag} style='font-family: \"{get_mdi_font().family()}\"; {style}'>{icon}</{tag}>"
-
-
-def _weather_huge_text(icon: str, temp_str: str, attrs: dict):
-    """2x2+: icon and temperature, then humidity and wind (HA reports km/h; shown in m/s)."""
-    humidity = attrs.get('humidity', '--')
-    wind = attrs.get('wind_speed', '--')
+def _weather_readings(attrs: dict) -> list[tuple[str, str]]:
+    """Humidity and wind, where Home Assistant has them; km/h is shown in m/s."""
+    readings = []
+    if attrs.get('humidity') is not None:
+        readings.append((get_icon('water-percent'), f"{attrs['humidity']}%"))
+    unit = attrs.get('wind_speed_unit', 'km/h')
     try:
-        wind_display = f"{round(float(wind) / 3.6, 1)} m/s"
-    except (ValueError, TypeError):
-        wind_display = f"{wind} m/s"
-    icon_html = _mdi_icon_html(icon, 'span', 'font-size: 40px;') if sys.platform.startswith('linux') else icon
-    line = "<div style='font-size: 11px; color: #aaaaaa; font-weight: 600;'>{}</div>"
-    text = (
-        f"<div style='font-size: 22px; font-weight: 300; margin-bottom: 4px;'>{icon_html} {html.escape(str(temp_str))}</div>"
-        + line.format(t('dashboard_button.weather.humidity', value=html.escape(str(humidity))))
-        + line.format(t('dashboard_button.weather.wind', value=html.escape(str(wind_display))))
-    )
-    return text, Qt.TextFormat.RichText, QFont(SYSTEM_FONT, 12)
-
-
-def _weather_tall_text(icon: str, temp_str: str):
-    """1x2: icon above the temperature."""
-    if sys.platform.startswith('linux'):
-        icon_html = _mdi_icon_html(icon, 'div', 'font-size: 40px; margin-bottom: 5px;')
-        return f"{icon_html}{html.escape(str(temp_str))}", Qt.TextFormat.RichText, QFont(SYSTEM_FONT, 24)
-    return f"{icon}\n{temp_str}", Qt.TextFormat.PlainText, QFont(SYSTEM_FONT, 24)
-
-
-def _weather_wide_text(icon: str, temp_str: str):
-    """2x1: icon beside the temperature."""
-    if sys.platform.startswith('linux'):
-        icon_html = _mdi_icon_html(icon, 'span', 'font-size: 32px;')
-        return f"{icon_html} {html.escape(str(temp_str))}", Qt.TextFormat.RichText, QFont(SYSTEM_FONT, 28)
-    return f"{icon} {temp_str}", Qt.TextFormat.PlainText, QFont(SYSTEM_FONT, 28)
+        wind = float(attrs['wind_speed'])
+        text = f"{round(wind / 3.6, 1)} m/s" if unit == 'km/h' else f"{wind:g} {unit}"
+        readings.append((get_icon('weather-windy'), text))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return readings
 
 
 _CONTEXT_MENU_STYLE = """

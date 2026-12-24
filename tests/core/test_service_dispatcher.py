@@ -92,6 +92,7 @@ async def test_script_name_only_strips_leading_prefix(dispatcher, ha):
         ("turn_off", ("homeassistant", "turn_off")),
         ("climate.set_temperature", ("climate", "set_temperature")),
         ("a.b.c", ("a", "b.c")),
+        ("input_button.toggle", ("input_button", "press")),  # what the tile editor saves
     ],
 )
 async def test_explicit_service_overrides_type_routing(dispatcher, ha, service, expected):

@@ -1,5 +1,6 @@
 from PyQt6.QtGui import QColor
-from ui.styles import Typography, Dimensions
+from ui.styles import Dimensions
+from ui.widgets import tile_text
 
 
 class DashboardButtonStyleManager:
@@ -31,33 +32,27 @@ class DashboardButtonStyleManager:
         cls = DashboardButtonStyleManager
         if not button.config:
             return cls._muted_style(colors, is_gradient)  # empty slot
-        btn_type = button.config.get('type')
-        if btn_type == 'sun':
-            return cls._plain_style(colors, is_gradient)
-        if btn_type == 'forbidden':
+        if button.offline:
+            # Hollow, with a dashed outline from the painter: can't be taken for a tile that is merely off.
+            return _TILE.format(background="background: transparent;") + _labels(*[_secondary(colors)] * 3)
+        if button.config.get('type') == 'forbidden':
             # Forbidden slot: visually muted, no hover, no interaction
             return cls._muted_style(colors, is_gradient, label_extra=" opacity: 0.5;")
-        if btn_type == 'lock' and button._state == 'jammed':
-            return cls._jammed_style(is_gradient)
-        if cls._is_active(button):
-            return cls._active_style(button, colors, is_gradient)
-        return cls._off_style(colors, is_gradient)
+        tone = tile_tone(button)
+        if button.picture is not None or (tone == 'on' and button.config.get('type') == 'media_player'):
+            return cls._neutral_style(colors, is_gradient) + _labels(*_ON_COLOUR)  # over what the painter draws
+        if tone == 'neutral':
+            return cls._neutral_style(colors, is_gradient)
+        if tone == 'on':
+            return cls._on_style(button, colors, is_gradient)
+        background = cls._background(TONE_COLOURS[tone], is_gradient, 115)
+        return _TILE.format(background=background) + _labels(*_ON_COLOUR)
 
     @staticmethod
     def _background(color: str, is_gradient: bool, lighten_factor: int) -> str:
         if is_gradient:
             return DashboardButtonStyleManager._get_gradient(color, lighten_factor)
         return f"background-color: {color};"
-
-    @staticmethod
-    def _is_active(button) -> bool:
-        """On, open, running and the like: drawn in the button's colour."""
-        cfg = button.config or {}
-        return (
-            button._state in _ACTIVE_STATES
-            or cfg.get('type') == 'script'
-            or (cfg.get('type') == 'input_number' and bool(cfg.get('color')))
-        )
 
     @staticmethod
     def _muted_style(colors: dict, is_gradient: bool, label_extra: str = "") -> str:
@@ -71,39 +66,14 @@ class DashboardButtonStyleManager:
             """
 
     @staticmethod
-    def _plain_style(colors: dict, is_gradient: bool) -> str:
+    def _neutral_style(colors: dict, is_gradient: bool) -> str:
         background = DashboardButtonStyleManager._background
-        return f"""
-                DashboardButton {{
-                    {background(colors['base'], is_gradient, 115)}
-                    border-radius: 12px;
-                }}
-                DashboardButton:hover {{
-                    {background(colors['alternate_base'], is_gradient, 115)}
-                }}
-            """
-
-    @staticmethod
-    def _jammed_style(is_gradient: bool) -> str:
-        # Jammed lock: unmissable alert red, independent of the button's configured color
-        bg_style = DashboardButtonStyleManager._background('#EA4335', is_gradient, 115)
-        return f"""
-                DashboardButton {{
-                    {bg_style}
-                    border-radius: {Dimensions.RADIUS_XLARGE};
-                }}
-                QLabel#valueLabel {{
-                    color: rgba(255, 255, 255, 0.9);
-                    background: transparent;
-                    font-weight: {Typography.WEIGHT_REGULAR};
-                    font-size: {Typography.SIZE_BUTTON_ICON_LARGE};
-                }}
-                QLabel#nameLabel {{
-                    color: rgba(255, 255, 255, 0.95);
-                    background: transparent;
-                    {_NAME_LABEL_FONT}
-                }}
-            """
+        hover = background(colors['alternate_base'], is_gradient, 115)
+        return (
+            _TILE.format(background=background(colors['base'], is_gradient, 115))
+            + f"DashboardButton:hover {{ {hover} }}"
+            + _labels(colors['text'], colors['text'], _secondary(colors))
+        )
 
     @staticmethod
     def _active_color(button, colors: dict) -> str:
@@ -124,104 +94,64 @@ class DashboardButtonStyleManager:
         return button_color
 
     @staticmethod
-    def _active_style(button, colors: dict, is_gradient: bool) -> str:
+    def _on_style(button, colors: dict, is_gradient: bool) -> str:
         button_color = DashboardButtonStyleManager._active_color(button, colors)
-        if str(button_color).lower() == "#ffffff":  # light tile: dark text
-            icon_color, text_color = "rgba(0, 0, 0, 0.65)", "rgba(30, 30, 30, 1.0)"
-        else:
-            icon_color, text_color = "rgba(255, 255, 255, 0.65)", "rgba(255, 255, 255, 1.0)"
+        light_tile = False
+        if not str(button_color).startswith('rgba'):
+            button_color, light_tile = readable(button_color)
         # QColor can't parse CSS rgba() strings, so no gradient while dimmed.
         use_gradient = is_gradient and not str(button_color).startswith('rgba')
-        bg_style = DashboardButtonStyleManager._background(button_color, use_gradient, 115)
-        return f"""
-                DashboardButton {{
-                    {bg_style}
-                    border-radius: {Dimensions.RADIUS_XLARGE};
-                }}
-                QLabel#valueLabel {{ 
-                    color: {icon_color}; 
-                    background: transparent; 
-                    font-size: {Typography.SIZE_BUTTON_VALUE}; font-weight: {Typography.WEIGHT_MEDIUM};
-                }}
-                /* Beefier font for Icons (Switch/Light/Script) */
-                DashboardButton[type="switch"] QLabel#valueLabel,
-                DashboardButton[type="script"] QLabel#valueLabel,
-                DashboardButton[type="scene"] QLabel#valueLabel,
-                DashboardButton[type="fan"] QLabel#valueLabel,
-                DashboardButton[type="automation"] QLabel#valueLabel {{
-                     color: {icon_color};
-                     font-weight: {Typography.WEIGHT_REGULAR}; 
-                     font-size: {Typography.SIZE_BUTTON_ICON_LARGE}; /* Significantly larger icon */
-                }}
-                /* Climate/Widget shows text/value - keep it readable */
-                DashboardButton[type="climate"] QLabel#valueLabel,
-                DashboardButton[type="widget"] QLabel#valueLabel {{
-                     color: {text_color};
-                     font-weight: {Typography.WEIGHT_REGULAR}; 
-                     font-size: {Typography.SIZE_BUTTON_ICON_SMALL};
-                }}
-                /* Input Number text readability */
-                DashboardButton[type="input_number"] QLabel#valueLabel {{
-                     color: {text_color};
-                }}
-                /* Curtain uses icon */
-                DashboardButton[type="curtain"] QLabel#valueLabel {{
-                     color: {icon_color};
-                     font-weight: {Typography.WEIGHT_REGULAR}; 
-                     font-size: {Typography.SIZE_BUTTON_ICON_LARGE}; 
-                }}
-                /* Weather style handled dynamically in code but defaults here */
-                DashboardButton[type="weather"] QLabel#valueLabel {{
-                     color: {text_color};
-                     font-weight: {Typography.WEIGHT_REGULAR};
-                     /* flow: multiline */
-                }}
-                QLabel#nameLabel {{ 
-                    color: {text_color}; 
-                    background: transparent;
-                    opacity: 0.9;
-                    {_NAME_LABEL_FONT}
-                }}
-            """
+        background = DashboardButtonStyleManager._background(button_color, use_gradient, 115)
+        labels = ("#1e1e1e", "#1e1e1e", "#585858") if light_tile else _ON_COLOUR
+        return _TILE.format(background=background) + _labels(*labels)
 
-    @staticmethod
-    def _off_style(colors: dict, is_gradient: bool) -> str:
-        background = DashboardButtonStyleManager._background
-        return f"""
-                DashboardButton {{
-                    {background(colors['base'], is_gradient, 115)}
-                    border-radius: 12px;
-                }}
-                DashboardButton:hover {{
-                    {background(colors['alternate_base'], is_gradient, 115)}
-                }}
-                QLabel#valueLabel {{ 
-                    color: {colors['text']}; 
-                    background: transparent;
-                    font-size: {Typography.SIZE_BUTTON_VALUE}; font-weight: {Typography.WEIGHT_MEDIUM};
-                }}
-                DashboardButton[type="switch"] QLabel#valueLabel,
-                DashboardButton[type="script"] QLabel#valueLabel,
-                DashboardButton[type="scene"] QLabel#valueLabel,
-                DashboardButton[type="fan"] QLabel#valueLabel,
-                DashboardButton[type="automation"] QLabel#valueLabel {{
-                     font-weight: 400; 
-                     font-size: 26px; /* Significantly larger icon */
-                }}
-                DashboardButton[type="climate"] QLabel#valueLabel {{
-                     font-weight: 400; 
-                     font-size: 20px;
-                }}
-                DashboardButton[type="weather"] QLabel#valueLabel {{
-                     font-weight: 400;
-                }}
-                QLabel#nameLabel {{ 
-                    color: {colors.get('subtext', '#888888')}; 
-                    background: transparent;
-                    {_NAME_LABEL_FONT}
-                }}
-            """
 
+def tile_tone(button) -> str:
+    """What a tile's colour says: 'alert', 'heating', 'cooling', 'on' (its own colour) or 'neutral'."""
+    btn_type, state = button.config.get('type', 'switch'), button._state
+    if btn_type == '3d_printer':
+        state = tile_text.printer_state(state)
+    if state in _ALERT_STATES.get(btn_type, ()):
+        return 'alert'
+    if btn_type == 'climate':
+        return state if state in TONE_COLOURS else 'neutral'
+    if btn_type == 'automation' and button.config.get('action') == 'trigger':
+        return 'neutral'  # "on" only means that it is allowed to run
+    return 'on' if state in _ON_STATES.get(btn_type, ()) else 'neutral'
+
+
+def readable(color: str) -> tuple[str, bool]:
+    """(colour, dark text): a tile's colour, made just dark enough for white text; pale ones get dark text."""
+    if _white_contrast(color) < 2.2:
+        return color, True
+    shade = QColor(color)
+    while _white_contrast(shade) < 4.5:
+        shade = shade.darker(104)
+    return shade.name(), False
+
+
+def _white_contrast(color) -> float:
+    """Contrast of white text on a colour, as WCAG counts it (1 to 21)."""
+    channels = QColor(color).getRgbF()[:3]
+    red, green, blue = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+    return 1.05 / (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05)
+
+
+def _secondary(colors: dict) -> str:
+    """For the smaller text; at least 4.5:1 against a tile, on the dark and the light theme."""
+    return '#c4c4c4' if QColor(colors['text']).lightnessF() > 0.5 else '#585858'
+
+
+def _labels(icon: str, name: str, state: str) -> str:
+    # Colours only: each view sets the fonts, since they depend on the tile's size.
+    return "".join(
+        f"QLabel#{label} {{ color: {color}; background: transparent; }}"
+        for label, color in (("valueLabel", icon), ("nameLabel", name), ("stateLabel", state))
+    )
+
+
+_TILE = "DashboardButton {{ {background} border-radius: " + Dimensions.RADIUS_XLARGE + "; }}"
+_ON_COLOUR = ("#ffffff", "#ffffff", "rgba(255, 255, 255, 0.9)")  # icon, name, state on a coloured tile
 
 _DEFAULT_COLORS = {
     'base': '#2d2d2d',
@@ -229,13 +159,26 @@ _DEFAULT_COLORS = {
     'text': '#ffffff',
     'border': '#555555',
     'alternate_base': '#353535',
-    'subtext': '#888888',
 }
 
-_ACTIVE_STATES = frozenset({"on", "open", "locked", "mowing", "returning", "cleaning"})
-
-# Tile labels: small, semibold, uppercase.
-_NAME_LABEL_FONT = (
-    f'font-family: "{Typography.FONT_FAMILY_MAIN}"; font-size: {Typography.SIZE_BUTTON_LABEL}; '
-    f'font-weight: {Typography.WEIGHT_SEMIBOLD}; text-transform: uppercase;'
-)
+# White text on each of these is at least 5:1.
+TONE_COLOURS = {'alert': '#c4321f', 'heating': '#a84b00', 'cooling': '#0a6c8f'}
+_ALERT_STATES = {
+    'lock': {'jammed', 'unlocked', 'unlocking', 'open', 'opening'},
+    'alarm_control_panel': {'triggered'},
+    'vacuum': {'error'},
+    'lawn_mower': {'error'},
+    '3d_printer': {'error', 'failed', 'attention'},
+}
+# Doing something right now. Types that aren't listed are never coloured.
+_ON_STATES = {
+    'switch': {'on'},
+    'fan': {'on'},
+    'script': {'on'},
+    'automation': {'on'},
+    'pin_window': {'on'},
+    'vacuum': {'cleaning', 'returning'},
+    'lawn_mower': {'mowing', 'returning'},
+    '3d_printer': {'printing', 'heating', 'preparing'},
+    'media_player': {'playing', 'paused', 'buffering', 'on'},
+}

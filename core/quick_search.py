@@ -91,13 +91,13 @@ def _match_rank(query: str, name: str, entity_id: str) -> int | None:
     return 3
 
 
-def search_entities(entities: list[dict], query: str, limit: int = MAX_RESULTS) -> list[dict]:
-    """Actionable entities matching every word of the query, best matches first."""
+def search_entities(entities: list[dict], query: str, accepts=is_actionable, limit: int = MAX_RESULTS) -> list[dict]:
+    """Entities whose id is accepted and that match every word of the query, best matches first."""
     query = ' '.join(query.lower().split())
     ranked = []
     for entity in entities:
         entity_id = entity.get('entity_id', '')
-        if not is_actionable(entity_id):
+        if not accepts(entity_id):
             continue
         name = entity_label(entity).lower()
         rank = _match_rank(query, name, entity_id.lower()) if query else 0
@@ -130,6 +130,15 @@ _DOMAIN_ICONS = {
     'vacuum': 'robot-vacuum',
     'lawn_mower': 'robot-mower',
     'camera': 'cctv',
+    # Never triggered, but offered when adding a tile
+    'sensor': 'gauge',
+    'binary_sensor': 'radiobox-marked',
+    'number': 'ray-vertex',
+    'input_number': 'ray-vertex',
+    'weather': 'weather-partly-cloudy',
+    'sun': 'white-balance-sunny',
+    'alarm_control_panel': 'shield-home',
+    'image': 'image',
 }
 # States that pick the "active" icon of a pair (an unlocked lock counts as active).
 _ACTIVE_STATES = frozenset({'on', 'open', 'opening', 'unlocked', 'unlocking'})

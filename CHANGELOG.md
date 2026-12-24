@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+### Clearer tiles
+
+- Every tile now says what its device is doing in words, under its name: *On*, *Closed*, *Heating to 21.5°*, *Unlocked*, *Docked*. Names are written the way you typed them, no longer in capitals.
+- Colour now means something. A light, switch or fan that is on has the colour you chose; red needs attention, such as an unlocked door or a stuck vacuum; orange is heating and blue-green is cooling. Everything else is a calm grey. Blinds, scenes, locked doors, number tiles and thermostats that aren't heating are no longer filled with colour; the colour you chose for them still shows in their controls.
+- A thermostat tile shows the temperature in the room, and what the thermostat is doing about it.
+- Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
+- White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
+- 3D printer, media player, camera, sun, weather, number and gauge tiles have the same layout as the others: the icon on top, the name and what it is doing below. A camera picture or album art fills the tile, darker behind the text.
+- A 3D printer tile shows its name in every size, *Printing · 42%* with a line that fills up, and the nozzle and bed temperatures in full. It is red when the printer reports an error.
+- Number tiles that are larger than 1x1 have **-** and **+** buttons you can see. Before, two arrows appeared only when the mouse was over the tile.
+- A speaker that isn't playing is grey. Its song comes before the artist, so a long band name no longer hides the title.
+
+### Sign in with your browser
+
+- The first time, the dashboard shows one button: **Connect to Home Assistant**. Press it, sign in in your browser, and Prism is connected. There is no token to create or copy.
+- Prism looks for Home Assistant at `homeassistant.local`. If it isn't there, type the address you use in your browser.
+- Prism creates its own token, named *Prism Desktop* with the computer's name and the time. It is stored as before, and you can remove it in your Home Assistant profile under *Security*.
+- The walkthrough now starts once you are connected. You can still enter an address and a token under *Settings*, and nothing changes if you are already connected.
+
+### Easier to add a tile
+
+- Press **+** and search for the device. Prism picks the right type and name, and the tile uses the icon it has in Home Assistant. Change the name or colour if you like, and press **Save**.
+- Everything else, such as the type, display style and shortcut, is under **More options**. A 3D printer or *Pin Window* tile has its own button below the list.
+- Button entities (`button`) can now be tiles. Tiles for `input_button` helpers did nothing when pressed; now they press the button.
+
+### Fixes
+
+- A new tile no longer starts with the shortcut, display style and other settings of the tile you edited last.
+- A keyboard shortcut or quick search can no longer unlock a door. They still lock it; to unlock, hold the lock's tile on the dashboard. Before, one key press was enough.
+- An unlocked door now shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
+- Tiles whose device is offline have their own look, a dashed outline and the word *Offline*, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.
+- Scripts, automations and closed blinds, and rain, pouring rain and snow on Linux, show the right icon.
+- Settings and the tile editor scroll when they don't fit on the screen. On a small laptop screen, *Open on startup* was out of reach.
+- Leaving Settings with **Back** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
+- A shortcut recorded in Settings is saved right away, without pressing **Save**.
+- The tile editor says "Edit Button" when you edit a tile, and its switches can be read in the light theme.
+- A weather tile shows the right wind speed when Home Assistant doesn't report it in km/h.
+
 ## 1.9.2
 
 ### Start in the tray

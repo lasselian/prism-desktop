@@ -19,10 +19,6 @@ class Typography:
     SIZE_SMALL = "11px"
 
     # Dashboard Button Specific
-    SIZE_BUTTON_VALUE = "20px"
-    SIZE_BUTTON_LABEL = "11px"
-    SIZE_BUTTON_ICON_LARGE = "26px"
-    SIZE_BUTTON_ICON_SMALL = "20px"
 
     # Font Weights
     WEIGHT_REGULAR = "400"

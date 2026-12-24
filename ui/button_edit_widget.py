@@ -19,7 +19,9 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QPainter, QLinearGradient, QPen
+from ui.widgets.entity_picker import EntityPicker
 from ui.widgets.toggle_switch import ToggleSwitch
+from core.quick_search import entity_domain, entity_label
 from core.localization_manager import t
 from ui.styles import Typography, Dimensions
 
@@ -183,6 +185,7 @@ class ButtonEditWidget(QWidget):
         self.custom_colors = []
         self._custom_swatch_btns = []
         self._editing_custom_hex = None
+        self._short_form = False  # a tile being added: only the name and colour, until "More options"
 
         # Connect input manager if available
         if self.input_manager:
@@ -229,6 +232,11 @@ class ButtonEditWidget(QWidget):
             custom_btn_ring = "rgba(255, 255, 255, 0.3)"
             pill_bg = "rgba(255, 255, 255, 0.07)"
 
+        for toggle in self.findChildren(ToggleSwitch):
+            toggle.set_accent(colors['accent'])
+            toggle.set_text_color(colors['text'])
+
+        self.picker.apply_theme(QColor(colors['base']), QColor(colors['accent']))
         self.setStyleSheet(f"""
             QWidget {{ 
                 font-family: {Typography.FONT_FAMILY_UI}; 
@@ -337,9 +345,6 @@ class ButtonEditWidget(QWidget):
         """)
 
     def setup_ui(self):
-        # Update styling
-        self._update_stylesheet()
-
         # Listen for theme changes
         if self.theme_manager:
             self.theme_manager.theme_changed.connect(self._update_stylesheet)
@@ -353,29 +358,45 @@ class ButtonEditWidget(QWidget):
         header_layout.setContentsMargins(0, 0, 0, 10)
 
         self.cancel_btn = QPushButton(t("button_editor.cancel_btn"))
-        self.cancel_btn.setMinimumWidth(70)
         self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.clicked.connect(self.cancelled.emit)
+        self.cancel_btn.clicked.connect(self._go_back)
 
-        title_text = t("button_editor.title_edit") if self.config else t("button_editor.title_add")
-        title = QLabel(title_text)
-        title.setObjectName("headerTitle")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_label = QLabel()  # filled in by load_config
+        self.title_label.setObjectName("headerTitle")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.save_btn = QPushButton(t("button_editor.save_btn"))
         self.save_btn.setObjectName("primaryBtn")
-        self.save_btn.setMinimumWidth(70)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self.save)
+        keep_place = self.save_btn.sizePolicy()
+        keep_place.setRetainSizeWhenHidden(True)  # the title stays centred on the search page
+        self.save_btn.setSizePolicy(keep_place)
 
         header_layout.addWidget(self.cancel_btn)
-        header_layout.addWidget(title)
+        header_layout.addWidget(self.title_label)
         header_layout.addWidget(self.save_btn)
 
         layout.addLayout(header_layout)
 
-        # 2. Form
-        self.form = QFormLayout()
+        # 2. Search page: the first step when adding a tile
+        self.picker = EntityPicker(
+            lambda entity_id: entity_domain(entity_id) in _TYPE_BY_DOMAIN, t("button_editor.search_placeholder")
+        )
+        self.picker.picked.connect(self._on_entity_picked)
+        self.picker.closed.connect(self.cancelled)
+        layout.addWidget(self.picker)
+
+        # What no device stands for: "3D Printer, Pin Window…"
+        self.by_hand_btn = QPushButton(f'{t("button_editor.type.3d_printer")}, {t("button_editor.type.pin_window")}…')
+        self.by_hand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.by_hand_btn.clicked.connect(lambda: self._start_form({}, short=False))
+        layout.addWidget(self.by_hand_btn)
+
+        # 3. Form
+        self.form_page = QWidget()
+        self.form = QFormLayout(self.form_page)
+        self.form.setContentsMargins(0, 0, 0, 0)
         self.form.setVerticalSpacing(8)
         self.form.setHorizontalSpacing(16)
 
@@ -717,7 +738,13 @@ class ButtonEditWidget(QWidget):
         self.shortcut_keys_container = shortcut_keys_container
         self.form.addRow(t("button_editor.keys_label"), shortcut_keys_container)
 
-        layout.addLayout(self.form)
+        self.more_btn = QPushButton(t("button_editor.more_options"))
+        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_btn.clicked.connect(self._show_more_options)
+        self.form.addRow(self.more_btn)
+
+        layout.addWidget(self.form_page)
+        self._update_stylesheet()
         self.adjustSize()
 
     def _create_entity_combo(self):
@@ -749,6 +776,59 @@ class ButtonEditWidget(QWidget):
         """Update available entities list dynamically without resetting user edits."""
         self.entities = entities or []
         self.populate_entities()
+        self.picker.set_entities(self.entities)
+
+    # ── Adding a tile: search first, then a short form ──
+
+    def _show_page(self, search: bool):
+        for widget in (self.form_page, self.save_btn):
+            widget.setVisible(not search)
+        self.by_hand_btn.setVisible(search)
+        # Back to the search, if that is where this form came from
+        from_search = not search and not self.config and bool(self.entities)
+        self.cancel_btn.setText(t("settings.back_btn" if from_search else "button_editor.cancel_btn"))
+        if search:
+            self.picker.set_entities(self.entities)
+            self.picker.open()
+        else:
+            self.picker.hide()
+        self.size_changed.emit()
+
+    def _go_back(self):
+        if self.form_page.isHidden() or self.config or not self.entities:
+            self.cancelled.emit()
+        else:
+            self._abort_recording()
+            self._show_page(search=True)
+
+    def _on_entity_picked(self, entity: dict):
+        entity_id = entity['entity_id']
+        # No icon: a tile without one follows the icon Home Assistant has for the entity.
+        found = {'type': _TYPE_BY_DOMAIN[entity_domain(entity_id)], 'entity_id': entity_id}
+        self._start_form({**found, 'label': entity_label(entity)}, short=True)
+
+    def _start_form(self, values: dict, short: bool):
+        self._short_form = short
+        self._fill_form(values)
+        self._show_page(search=False)
+        self.label_input.setFocus()
+        self.label_input.selectAll()
+
+    def _show_more_options(self):
+        self._short_form = False
+        self._show_all_rows()
+        self.on_type_changed(self.type_combo.currentIndex())  # hides what this type doesn't have
+
+    def _show_all_rows(self):
+        for row in range(self.form.rowCount()):
+            self.form.setRowVisible(row, True)
+
+    def _apply_short_form(self):
+        self.form.setRowVisible(self.more_btn, self._short_form)
+        if self._short_form:
+            keep = [self.form.getWidgetPosition(w)[0] for w in (self.label_input, self.color_widget, self.more_btn)]
+            for row in set(range(self.form.rowCount())) - set(keep):
+                self.form.setRowVisible(row, False)
 
     def populate_entities(self):
         """Fill entity dropdown based on the selected button type with high-performance bulk insertion."""
@@ -955,8 +1035,8 @@ class ButtonEditWidget(QWidget):
             self.form.labelForField(self.shortcut_keys_container).setVisible(not _hide_label_shortcut)
 
         # Icon Visibility
-        # Remove option to choose icon for sensors, 3D printers, sun, and pin_window (icon is state-driven)
-        show_icon = current_type not in ['widget', '3d_printer', 'sun', 'pin_window']
+        # No icon to choose for 3D printers, sun and pin_window: it follows the state
+        show_icon = current_type not in ['3d_printer', 'sun', 'pin_window']
         self.icon_input.setVisible(show_icon)
         if hasattr(self, 'icon_label'):
             self.icon_label.setVisible(show_icon)
@@ -989,6 +1069,7 @@ class ButtonEditWidget(QWidget):
 
         # Refresh entity list for the new type
         self.populate_entities()
+        self._apply_short_form()
 
         # Notify that the layout requirements may have changed
         self.size_changed.emit()
@@ -1213,62 +1294,57 @@ class ButtonEditWidget(QWidget):
         self.custom_colors = [c for c in self.custom_colors if c.upper() != color_hex.upper()]
 
     def load_config(self):
-        if not self.config:
-            self.select_color("#4285F4")
-            self.entity_combo.setCurrentIndex(-1)
-            self.entity_combo.setCurrentText("")
-            self.label_input.clear()
-            self.icon_input.clear()
+        title = t("button_editor.title_edit" if self.config else "button_editor.title_add")
+        if self.title_label.fontMetrics().horizontalAdvance(title) > 150:
+            title = title.replace(' ', '\n', 1)  # or it would squeeze the buttons next to it
+        self.title_label.setText(title)
+        self._short_form = False
+        self._fill_form(self.config)
+        self._show_page(search=not self.config and bool(self.entities))
 
-            # Default to Light / Switch (switch)
-            switch_idx = next((i for i, t in enumerate(self.TYPE_DEFINITIONS) if t[1] == 'switch'), 0)
-            self.type_combo.setCurrentIndex(switch_idx)
-
-            self.service_combo.setCurrentIndex(0)
-            return
-
-        self.label_input.setText(self.config.get('label', ''))
-        self.icon_input.setText(self.config.get('icon', ''))
+    def _fill_form(self, config: dict):
+        """Show a tile's settings, with the default for everything it doesn't have."""
+        self._show_all_rows()  # the short form of the last tile may have hidden some
+        self.label_input.setText(config.get('label', ''))
+        self.icon_input.setText(config.get('icon', ''))
 
         # Find index by internal type name
-        config_type = self.config.get('type', 'switch')
+        config_type = config.get('type', 'switch')
         type_idx = next((i for i, t in enumerate(self.TYPE_DEFINITIONS) if t[1] == config_type), 0)
         self.type_combo.setCurrentIndex(type_idx)
 
-        eid = self.config.get('entity_id', '')
-        if eid:
-            self._restore_combo_selection(self.entity_combo, eid)
+        self._restore_combo_selection(self.entity_combo, config.get('entity_id', ''))
 
-        service = self.config.get('service', 'toggle')
+        service = config.get('service', 'toggle')
         svc_name = service.split('.')[-1]
         svc_idx = self.service_combo.findText(svc_name)
         if svc_idx >= 0:
             self.service_combo.setCurrentIndex(svc_idx)
 
-        self.show_album_art_check.setChecked(self.config.get('show_album_art', True))
-        self.animated_bg_toggle.setChecked(self.config.get('animated_bg', True))
+        self.show_album_art_check.setChecked(config.get('show_album_art', True))
+        self.animated_bg_toggle.setChecked(config.get('animated_bg', True))
         # Precision
-        self.precision_spin.setValue(self.config.get('precision', 1))
+        self.precision_spin.setValue(config.get('precision', 1))
 
         # Display style (sensor)
-        style = self.config.get('display_style', 'normal')
+        style = config.get('display_style', 'normal')
         idx = {'normal': 0, 'gauge': 1, 'bar': 2, 'perimeter': 3}.get(style, 0)
         self.display_style_combo.setCurrentIndex(idx)
-        self.sensor_min_spin.setValue(float(self.config.get('sensor_min', 0.0)))
-        self.sensor_max_spin.setValue(float(self.config.get('sensor_max', 100.0)))
-        self.entry_animation_toggle.setChecked(self.config.get('entry_animation', True))
+        self.sensor_min_spin.setValue(float(config.get('sensor_min', 0.0)))
+        self.sensor_max_spin.setValue(float(config.get('sensor_max', 100.0)))
+        self.entry_animation_toggle.setChecked(config.get('entry_animation', True))
 
         # Automation settings
-        automation_action = self.config.get('action', 'toggle')
+        automation_action = config.get('action', 'toggle')
         self.automation_action_combo.setCurrentIndex(1 if automation_action == 'trigger' else 0)
 
         # Script arguments
         self._clear_script_arg_rows()
-        for key, value in self.config.get('script_variables', {}).items():
+        for key, value in config.get('script_variables', {}).items():
             self._add_script_arg_row(key, str(value))
 
         # Lock settings
-        lock_action = self.config.get('action', 'toggle')
+        lock_action = config.get('action', 'toggle')
         if lock_action == 'lock':
             self.lock_action_combo.setCurrentIndex(1)
         elif lock_action == 'unlock':
@@ -1277,28 +1353,27 @@ class ButtonEditWidget(QWidget):
             self.lock_action_combo.setCurrentIndex(0)  # Toggle
 
         # 3D Printer Settings
-        self._restore_combo_selection(self.printer_state_combo, self.config.get('printer_state_entity', ''))
-        self._restore_combo_selection(self.printer_progress_combo, self.config.get('printer_progress_entity', ''))
-        self._restore_combo_selection(self.printer_camera_combo, self.config.get('printer_camera_entity', ''))
-        self._restore_combo_selection(self.printer_nozzle_combo, self.config.get('printer_nozzle_entity', ''))
-        self._restore_combo_selection(
-            self.printer_nozzle_target_combo, self.config.get('printer_nozzle_target_entity', '')
-        )
-        self._restore_combo_selection(self.printer_bed_combo, self.config.get('printer_bed_entity', ''))
-        self._restore_combo_selection(self.printer_bed_target_combo, self.config.get('printer_bed_target_entity', ''))
-        self._restore_combo_selection(self.printer_pause_combo, self.config.get('printer_pause_entity', ''))
-        self._restore_combo_selection(self.printer_stop_combo, self.config.get('printer_stop_entity', ''))
+        self._restore_combo_selection(self.printer_state_combo, config.get('printer_state_entity', ''))
+        self._restore_combo_selection(self.printer_progress_combo, config.get('printer_progress_entity', ''))
+        self._restore_combo_selection(self.printer_camera_combo, config.get('printer_camera_entity', ''))
+        self._restore_combo_selection(self.printer_nozzle_combo, config.get('printer_nozzle_entity', ''))
+        self._restore_combo_selection(self.printer_nozzle_target_combo, config.get('printer_nozzle_target_entity', ''))
+        self._restore_combo_selection(self.printer_bed_combo, config.get('printer_bed_entity', ''))
+        self._restore_combo_selection(self.printer_bed_target_combo, config.get('printer_bed_target_entity', ''))
+        self._restore_combo_selection(self.printer_pause_combo, config.get('printer_pause_entity', ''))
+        self._restore_combo_selection(self.printer_stop_combo, config.get('printer_stop_entity', ''))
 
-        self.select_color(self.config.get('color', '#4285F4'))
+        self.select_color(config.get('color', '#4285F4'))
 
         # Trigger type-specific UI updates
         self.on_type_changed(self.type_combo.currentIndex())
 
         # Shortcut
-        shortcut = self.config.get('custom_shortcut', {})
+        shortcut = config.get('custom_shortcut', {})
         self.custom_shortcut_check.setChecked(shortcut.get('enabled', False))
         self.shortcut_display.setText(shortcut.get('value', ''))
-        self.on_custom_shortcut_toggled(shortcut.get('enabled', False))
+        self.record_btn.setEnabled(shortcut.get('enabled', False))
+        self.shortcut_display.setEnabled(shortcut.get('enabled', False))
 
     def get_content_height(self):
         # Force layout update to get accurate size after content changes
@@ -1450,11 +1525,11 @@ class ButtonEditWidget(QWidget):
             self.shortcut_display.setText(sc.get('value', ''))
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not self.form_page.isHidden():
             self.save()
             event.accept()
         elif event.key() == Qt.Key.Key_Escape:
-            self.cancelled.emit()
+            self._go_back()
             event.accept()
         else:
             super().keyPressEvent(event)
@@ -1464,7 +1539,7 @@ class ButtonEditWidget(QWidget):
 _ENTITY_DOMAINS = {
     'alarm_control_panel': {'alarm_control_panel'},
     'automation': {'automation'},
-    'switch': {'light', 'switch', 'input_boolean', 'input_button'},
+    'switch': {'light', 'switch', 'input_boolean', 'button', 'input_button'},
     'widget': {'sensor', 'binary_sensor', 'number'},
     'input_number': {'input_number'},
     'climate': {'climate'},
@@ -1480,6 +1555,8 @@ _ENTITY_DOMAINS = {
     'vacuum': {'vacuum'},
     'sun': {'sun'},
 }
+
+_TYPE_BY_DOMAIN = {domain: btn_type for btn_type, domains in _ENTITY_DOMAINS.items() for domain in domains}
 
 # The 3D printer's entity fields: printer_<field>_combo widgets, printer_<field>_entity config keys
 _PRINTER_FIELDS = ('state', 'progress', 'camera', 'nozzle', 'nozzle_target', 'bed', 'bed_target', 'pause', 'stop')

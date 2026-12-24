@@ -174,6 +174,7 @@ class GridManager:
             # are formatted when the state arrives, so format them again.
             button.apply_ha_state(known_state)
 
+        button.set_connection_lost(dash._connection_lost)
         button.set_spans(cfg.get('span_x', 1), cfg.get('span_y', 1))
         button._page_count = getattr(dash, '_page_count', 1)
         button._current_page = getattr(dash, '_current_page', 0)
