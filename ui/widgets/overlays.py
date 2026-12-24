@@ -431,13 +431,15 @@ class CardOverlay(BaseOverlay):
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, icon)
 
     def _draw_header(
-        self, painter, icon: str, name: str, states, color: str | None = None, end: int = 0, icon_font=None
+        self, painter, icon: str, name: str, states, color: str | None = None, end: int = 0, icon_font=None, start=0
     ):
-        """An icon in the tile's colour, its name and the state in words. `end` is the room that something beside them takes.
+        """An icon in the tile's colour, its name and the state in words.
+
+        `start` and `end` are the room that something before and after them takes.
 
         states are from long to short: the longest that fits is shown.
         """
-        badge = self._place(MARGIN, 14, 36, 36)
+        badge = self._place(start + MARGIN, 14, 36, 36)
         fill, ink = self._button_colors(color)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
@@ -447,7 +449,7 @@ class CardOverlay(BaseOverlay):
         self._btn_close = self._place(self.width() - MARGIN - 28, 18, 28, 28)
         self._draw_round(painter, self._btn_close, get_icon('close'), 16)
 
-        x = MARGIN + 36 + 10
+        x = start + MARGIN + 36 + 10
         width = self.width() - x - MARGIN - 28 - 10 - end
         self._draw_text(painter, self._place(x, 13, width, 20), name, 14, self._fg_color(), QFont.Weight.DemiBold)
         state = tile_text.fit(tuple(filter(None, states)), QFontMetrics(tile_text.text_font(13)), width)[0]
@@ -970,51 +972,67 @@ class PrinterOverlay(CardOverlay):
         states = (word,)
         if active:
             states = (' · '.join(filter(None, (word, percent, self._time_remaining))), f"{word} · {percent}", percent)
-        self._draw_header(painter, Icons.PRINTER_3D, self._text, states, self._colour_of('3d_printer', state))
 
-        top, bottom, x = HEADER_BOTTOM, self.height() - MARGIN, MARGIN
+        beside = 0  # the camera has the whole height, and everything else is next to it
         if self._camera_pixmap is not None and not self._camera_pixmap.isNull() and self.width() >= 300:
-            width = min((bottom - top) * 16 / 9, self.width() * 0.44)
-            self._draw_picture(painter, self._place(x, top, width, bottom - top), self._camera_pixmap, 10)
-            x += width + 12
-        self._draw_details(painter, x, top, bottom, active)
+            height = self.height() - 20
+            width = int(min(height * 16 / 9, self.width() - 240))
+            self._draw_picture(painter, self._place(10, 10, width, height), self._camera_pixmap, 8)
+            beside = 10 + width
+        color = self._colour_of('3d_printer', state)
+        self._draw_header(painter, Icons.PRINTER_3D, self._text, states, color, start=beside)
+        self._draw_details(painter, beside + MARGIN, HEADER_BOTTOM, self.height() - MARGIN, active)
         painter.end()
 
     def _draw_details(self, painter, x: float, top: float, bottom: float, active: bool):
-        """The progress line, the temperatures and the buttons, as one group in the middle of the height."""
+        """The progress line, the temperatures and the buttons, as one group in the middle of the height.
+
+        Without a print there are only the temperatures, which are larger then.
+        """
         width = self.width() - x - MARGIN
         temperatures = [
-            (icon, self._temperature_text(actual, target))
-            for icon, actual, target in (
-                (Icons.PRINTER_3D_NOZZLE, self._hotend_actual, self._hotend_target),
-                (get_icon('heating-coil'), self._bed_actual, self._bed_target),
+            (icon, part, actual, target)
+            for icon, part, actual, target in (
+                (Icons.PRINTER_3D_NOZZLE, 'nozzle', self._hotend_actual, self._hotend_target),
+                (get_icon('heating-coil'), 'bed', self._bed_actual, self._bed_target),
             )
             if actual is not None
         ]
+        values = [self._temperature_text(actual, target) for *_, actual, target in temperatures]
+        if not active:
+            y, cell_w = (top + bottom) / 2 - 27, width / max(1, len(temperatures))
+            metrics = QFontMetrics(tile_text.text_font(24))
+            if any(metrics.horizontalAdvance(text) > cell_w - 4 for text in values):  # no room for the targets
+                values = [self._temperature_text(actual, None) for *_, actual, _ in temperatures]
+            for i, ((icon, part, *_), text) in enumerate(zip(temperatures, values, strict=True)):
+                cell, name = x + i * cell_w, t(f'button_editor.printer.{part}_label').rstrip(' :：')
+                self._draw_icon(painter, self._place(cell, y, 18, 20), icon, 16, self._muted())
+                self._draw_text(painter, self._place(cell + 22, y, cell_w - 26, 20), name, 12, self._muted())
+                self._draw_text(painter, self._place(cell, y + 21, cell_w - 4, 33), text, 24, self._fg_color())
+            return
         buttons = []
-        if active and self._can_pause:
+        if self._can_pause:
             paused = self._is_paused()
             label = t("overlay.printer.resume_btn") if paused else t("overlay.printer.pause_btn")
             buttons.append(('_btn_pause', (get_icon('play' if paused else 'pause'), label, None, False)))
-        if active and self._can_stop:
+        if self._can_stop:
             sure = self._confirm_stop_mode
             label = t("overlay.printer.confirm_stop") if sure else t("overlay.printer.stop_btn")
             color = TONE_COLOURS['alert'] if sure else None
             buttons.append(('_btn_stop', (get_icon('stop'), label, color, False)))
 
-        parts = [5 if active else 0, 20 if temperatures else 0, 40 if buttons else 0]
+        parts = [5, 20 if temperatures else 0, 40 if buttons else 0]
         spare = bottom - top - sum(parts)
         gap = min(14.0, spare / max(1, sum(part > 0 for part in parts)))
         y = top + (spare - gap * (sum(part > 0 for part in parts) - 1)) / 2
-        if active:
-            done = self._place(x, y, max(5.0, width * min(self._progress, 100) / 100), 5)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._fg_color(50))
-            painter.drawRoundedRect(QRectF(self._place(x, y, width, 5)), 2.5, 2.5)
-            painter.setBrush(self._color)
-            painter.drawRoundedRect(QRectF(done), 2.5, 2.5)
-            y += parts[0] + gap
-        for i, (icon, text) in enumerate(temperatures):
+        done = self._place(x, y, max(5.0, width * min(self._progress, 100) / 100), 5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._fg_color(50))
+        painter.drawRoundedRect(QRectF(self._place(x, y, width, 5)), 2.5, 2.5)
+        painter.setBrush(self._color)
+        painter.drawRoundedRect(QRectF(done), 2.5, 2.5)
+        y += parts[0] + gap
+        for i, ((icon, *_), text) in enumerate(zip(temperatures, values, strict=True)):
             cell = x + i * width / len(temperatures)
             self._draw_icon(painter, self._place(cell, y, 18, 20), icon, 16, self._muted())
             text_w = width / len(temperatures) - 20

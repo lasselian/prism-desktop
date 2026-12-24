@@ -29,6 +29,7 @@
 - A thermostat with a lowest and a highest temperature shows both, and **-** and **+** move them together. Before, the card showed 20° and sent a single temperature.
 - The weather card opens at once instead of after the forecast has been fetched. It shows up to seven days with the chance of rain, and the names of the days are in your language.
 - **Pause** and **Stop** on the 3D printer card are there only while there is a print to pause or stop.
+- The camera on the 3D printer card has the whole height of the card. When nothing is printing, the nozzle and bed temperatures are in large type.
 
 ### One look for the whole app
 

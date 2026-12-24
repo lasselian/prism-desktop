@@ -294,6 +294,34 @@ def test_printer_buttons_are_there_only_when_they_do_something(qtbot, state, can
     assert (not o._btn_pause.isNull(), not o._btn_stop.isNull()) == shown
 
 
+def test_printer_camera_has_the_whole_height_beside_the_rest(qtbot):
+    o = add(qtbot, PrinterOverlay())
+    camera = QPixmap(160, 90)
+    camera.fill(QColor('#ff00ff'))
+    o.set_camera_pixmap(camera)
+    o.start_morph(START, QRect(0, 0, 580, 168), "P", current_state={'state': 'printing', 'attributes': {}})
+    settle(qtbot, o)
+    image = o.grab().toImage()
+    seen = [image.pixelColor(x, y).name() == '#ff00ff' for x, y in ((30, 20), (30, 150), (260, 84), (290, 84))]
+    assert seen == [True, True, True, False]
+    assert o._btn_pause.left() > 273
+
+
+@pytest.mark.parametrize("width,values", [(580, ['215°/220°', '60°C']), (200, ['215°C', '60°C'])])
+def test_printer_without_a_print_shows_large_temperatures(qtbot, monkeypatch, width, values):
+    """Both in one size: where a target has no room, both leave it out."""
+    o = add(qtbot, PrinterOverlay())
+    drawn = []
+    monkeypatch.setattr(o, '_draw_text', lambda painter, rect, text, pixels, *_: drawn.append((text, pixels)))
+    heat = {'hotend_actual': 215, 'hotend_target': 220, 'bed_actual': 60, 'temperature_unit': '°C'}
+    o.start_morph(START, QRect(0, 0, width, 168), "P", current_state={'state': 'idle', 'attributes': heat})
+    settle(qtbot, o)
+    drawn.clear()
+    o.grab()
+    assert [text for text, pixels in drawn if pixels == 24] == values
+    assert {'Nozzle', 'Bed'} <= {text for text, _ in drawn}
+
+
 def test_printer_pause_resume_and_stop_confirmation(qtbot):
     o = add(qtbot, PrinterOverlay())
     o.start_morph(START, TARGET, "Printer", current_state={'state': 'printing', 'attributes': {'progress': 10}})
