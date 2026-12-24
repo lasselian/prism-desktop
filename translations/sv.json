@@ -274,6 +274,8 @@
   "tile_state.idle": "Inaktiv",
   "tile_state.error": "Fel",
   "tile_state.playing": "Spelar",
+  "tile_state.printing": "Skriver ut",
+  "tile_state.finished": "Klar",
   "tile_state.running": "Körs",
   "tile_state.unknown": "Okänt",
   "tile_state.offline": "Offline",
@@ -281,8 +283,6 @@
   "tile_state.cooling_to": "Kyler till {temp}",
   "tile_state.set_to": "Inställd på {temp}",
   "dashboard_button.add": "Lägg till",
-  "dashboard_button.weather.humidity": "Luftfuktighet: {value}%",
-  "dashboard_button.weather.wind": "Vind: {value}",
   "dashboard_button.media.now_playing": "Spelas nu: {info}",
   "notification_banner.yes": "Ja",
   "notification_banner.no": "Nej",
@@ -295,7 +295,7 @@
   "notification_banner.copy_command": "Kopiera kommando",
   "notification_banner.copied": "Kopierat",
   "notification_banner.dismiss": "Stäng",
-  "sun.until_sunset": "SOLNEDGÅNG",
-  "sun.until_sunrise": "SOLUPPGÅNG",
+  "sun.until_sunset": "Solnedgång",
+  "sun.until_sunrise": "Soluppgång",
   "settings.support.bug_btn": "Rapportera ett fel"
 }

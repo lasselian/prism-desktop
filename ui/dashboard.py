@@ -1759,7 +1759,7 @@ class Dashboard(WindowMoveMixin, QWidget):
                 if live and state:
                     button.flash_refresh_indicator()
             elif role == 'redraw':
-                # The painter reads the latest value from _entity_states.
+                # The tile reads the latest value from _entity_states.
                 button.update_content()
         self.overlay_manager.update_entity_state(entity_id, state)
 
@@ -2988,7 +2988,7 @@ def _entity_role(cfg: dict, entity_id: str) -> str | None:
     """'state' if the entity drives this tile, 'redraw' if the tile only shows it, else None.
 
     A 3D printer tile is driven by its state entity and also shows its
-    camera, nozzle and bed entities.
+    camera, progress and temperatures.
     """
     if cfg.get('entity_id') == entity_id:
         return 'state'
@@ -2996,5 +2996,5 @@ def _entity_role(cfg: dict, entity_id: str) -> str | None:
         return None
     if entity_id == cfg.get('printer_state_entity'):
         return 'state'
-    shown = (cfg.get('printer_camera_entity'), cfg.get('printer_nozzle_entity'), cfg.get('printer_bed_entity'))
-    return 'redraw' if entity_id in shown else None
+    shown = ('camera', 'progress', 'nozzle', 'nozzle_target', 'bed', 'bed_target')
+    return 'redraw' if entity_id in [cfg.get(f'printer_{name}_entity') for name in shown] else None

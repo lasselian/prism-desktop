@@ -30,6 +30,9 @@ _WORDS = frozenset(
         'idle',
         'error',
         'playing',
+        'printing',
+        'finished',
+        'offline',
         'unknown',
     }
 )
@@ -55,6 +58,27 @@ def state_word(state) -> str:
     if state in _ALARM_WORDS:
         return t(f'overlay.alarm.state_{_ALARM_WORDS[state]}')
     return state[:1].upper() + state[1:].replace('_', ' ')
+
+
+# Every 3D printer integration has its own names for the same thing.
+_PRINTER_STATES = {
+    'running': 'printing',
+    'prepare': 'preparing',
+    'pause': 'paused',
+    'pausing': 'paused',
+    'operational': 'idle',
+    'ready': 'idle',
+    'standby': 'idle',
+    'complete': 'finished',
+    'completed': 'finished',
+    'finish': 'finished',
+    'unavailable': 'offline',  # what a printer says when it is switched off
+}
+
+
+def printer_state(state) -> str:
+    state = str(state or 'unknown').lower()
+    return 'error' if 'error' in state else _PRINTER_STATES.get(state, state)
 
 
 def climate_activity(state_obj: dict) -> str:

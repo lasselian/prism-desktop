@@ -957,8 +957,6 @@ class ButtonEditWidget(QWidget):
             show_color = style_idx != 0
             self.color_widget.setVisible(show_color)
             self.color_label.setVisible(show_color)
-            self.icon_input.setVisible(not show_color)
-            self.icon_label.setVisible(not show_color)
 
         self.size_changed.emit()
 
@@ -1037,9 +1035,8 @@ class ButtonEditWidget(QWidget):
             self.form.labelForField(self.shortcut_keys_container).setVisible(not _hide_label_shortcut)
 
         # Icon Visibility
-        # No icon to choose for 3D printers, sun and pin_window (it follows the state), nor for a drawn sensor
-        drawn_sensor = is_sensor and self.display_style_combo.currentIndex() != 0
-        show_icon = current_type not in ['3d_printer', 'sun', 'pin_window'] and not drawn_sensor
+        # No icon to choose for 3D printers, sun and pin_window: it follows the state
+        show_icon = current_type not in ['3d_printer', 'sun', 'pin_window']
         self.icon_input.setVisible(show_icon)
         if hasattr(self, 'icon_label'):
             self.icon_label.setVisible(show_icon)

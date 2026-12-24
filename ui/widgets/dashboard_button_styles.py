@@ -1,5 +1,6 @@
 from PyQt6.QtGui import QColor
 from ui.styles import Dimensions
+from ui.widgets import tile_text
 
 
 class DashboardButtonStyleManager:
@@ -37,14 +38,14 @@ class DashboardButtonStyleManager:
         if button.config.get('type') == 'forbidden':
             # Forbidden slot: visually muted, no hover, no interaction
             return cls._muted_style(colors, is_gradient, label_extra=" opacity: 0.5;")
-        if button.config.get('type') == 'media_player':
-            return cls._neutral_style(colors, is_gradient) + _labels(*_ON_COLOUR)  # over the painted light field
         tone = tile_tone(button)
+        if button.picture is not None or (tone == 'on' and button.config.get('type') == 'media_player'):
+            return cls._neutral_style(colors, is_gradient) + _labels(*_ON_COLOUR)  # over what the painter draws
         if tone == 'neutral':
             return cls._neutral_style(colors, is_gradient)
         if tone == 'on':
             return cls._on_style(button, colors, is_gradient)
-        background = cls._background(_TONE_COLOURS[tone], is_gradient, 115)
+        background = cls._background(TONE_COLOURS[tone], is_gradient, 115)
         return _TILE.format(background=background) + _labels(*_ON_COLOUR)
 
     @staticmethod
@@ -97,7 +98,7 @@ class DashboardButtonStyleManager:
         button_color = DashboardButtonStyleManager._active_color(button, colors)
         light_tile = False
         if not str(button_color).startswith('rgba'):
-            button_color, light_tile = _readable(button_color)
+            button_color, light_tile = readable(button_color)
         # QColor can't parse CSS rgba() strings, so no gradient while dimmed.
         use_gradient = is_gradient and not str(button_color).startswith('rgba')
         background = DashboardButtonStyleManager._background(button_color, use_gradient, 115)
@@ -108,16 +109,18 @@ class DashboardButtonStyleManager:
 def tile_tone(button) -> str:
     """What a tile's colour says: 'alert', 'heating', 'cooling', 'on' (its own colour) or 'neutral'."""
     btn_type, state = button.config.get('type', 'switch'), button._state
+    if btn_type == '3d_printer':
+        state = tile_text.printer_state(state)
     if state in _ALERT_STATES.get(btn_type, ()):
         return 'alert'
     if btn_type == 'climate':
-        return state if state in _TONE_COLOURS else 'neutral'
+        return state if state in TONE_COLOURS else 'neutral'
     if btn_type == 'automation' and button.config.get('action') == 'trigger':
         return 'neutral'  # "on" only means that it is allowed to run
     return 'on' if state in _ON_STATES.get(btn_type, ()) else 'neutral'
 
 
-def _readable(color: str) -> tuple[str, bool]:
+def readable(color: str) -> tuple[str, bool]:
     """(colour, dark text): a tile's colour, made just dark enough for white text; pale ones get dark text."""
     if _white_contrast(color) < 2.2:
         return color, True
@@ -159,12 +162,13 @@ _DEFAULT_COLORS = {
 }
 
 # White text on each of these is at least 5:1.
-_TONE_COLOURS = {'alert': '#c4321f', 'heating': '#a84b00', 'cooling': '#0a6c8f'}
+TONE_COLOURS = {'alert': '#c4321f', 'heating': '#a84b00', 'cooling': '#0a6c8f'}
 _ALERT_STATES = {
     'lock': {'jammed', 'unlocked', 'unlocking', 'open', 'opening'},
     'alarm_control_panel': {'triggered'},
     'vacuum': {'error'},
     'lawn_mower': {'error'},
+    '3d_printer': {'error', 'failed', 'attention'},
 }
 # Doing something right now. Types that aren't listed are never coloured.
 _ON_STATES = {
@@ -175,4 +179,6 @@ _ON_STATES = {
     'pin_window': {'on'},
     'vacuum': {'cleaning', 'returning'},
     'lawn_mower': {'mowing', 'returning'},
+    '3d_printer': {'printing', 'heating', 'preparing'},
+    'media_player': {'playing', 'paused', 'buffering', 'on'},
 }

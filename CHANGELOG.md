@@ -9,6 +9,10 @@
 - A thermostat tile shows the temperature in the room, and what the thermostat is doing about it.
 - Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
 - White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
+- 3D printer, media player, camera, sun, weather, number and gauge tiles have the same layout as the others: the icon on top, the name and what it is doing below. A camera picture or album art fills the tile, darker behind the text.
+- A 3D printer tile shows its name in every size, *Printing · 42%* with a line that fills up, and the nozzle and bed temperatures in full. It is red when the printer reports an error.
+- Number tiles that are larger than 1x1 have **-** and **+** buttons you can see. Before, two arrows appeared only when the mouse was over the tile.
+- A speaker that isn't playing is grey. Its song comes before the artist, so a long band name no longer hides the title.
 
 ### Sign in with your browser
 
@@ -34,6 +38,7 @@
 - Leaving Settings with **Back** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
 - A shortcut recorded in Settings is saved right away, without pressing **Save**.
 - The tile editor says "Edit Button" when you edit a tile, and its switches can be read in the light theme.
+- A weather tile shows the right wind speed when Home Assistant doesn't report it in km/h.
 
 ## 1.9.2
 

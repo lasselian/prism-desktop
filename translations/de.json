@@ -274,6 +274,8 @@
   "tile_state.idle": "Inaktiv",
   "tile_state.error": "Fehler",
   "tile_state.playing": "Wiedergabe",
+  "tile_state.printing": "Druckt",
+  "tile_state.finished": "Fertig",
   "tile_state.running": "Läuft",
   "tile_state.unknown": "Unbekannt",
   "tile_state.offline": "Offline",
@@ -281,8 +283,6 @@
   "tile_state.cooling_to": "Kühlt auf {temp}",
   "tile_state.set_to": "Ziel {temp}",
   "dashboard_button.add": "Hinzufügen",
-  "dashboard_button.weather.humidity": "Luftfeuchtigkeit: {value}%",
-  "dashboard_button.weather.wind": "Wind: {value}",
   "dashboard_button.media.now_playing": "Wird abgespielt: {info}",
   "notification_banner.yes": "Ja",
   "notification_banner.no": "Nein",
@@ -295,7 +295,7 @@
   "notification_banner.copy_command": "Befehl kopieren",
   "notification_banner.copied": "Kopiert",
   "notification_banner.dismiss": "Schließen",
-  "sun.until_sunset": "SONNENUNTERGANG",
-  "sun.until_sunrise": "SONNENAUFGANG",
+  "sun.until_sunset": "Untergang",
+  "sun.until_sunrise": "Aufgang",
   "settings.support.bug_btn": "Fehler melden"
 }

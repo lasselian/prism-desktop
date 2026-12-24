@@ -274,6 +274,8 @@
   "tile_state.idle": "Valmiustila",
   "tile_state.error": "Virhe",
   "tile_state.playing": "Toistaa",
+  "tile_state.printing": "Tulostaa",
+  "tile_state.finished": "Valmis",
   "tile_state.running": "Käynnissä",
   "tile_state.unknown": "Tuntematon",
   "tile_state.offline": "Ei yhteyttä",
@@ -281,8 +283,6 @@
   "tile_state.cooling_to": "Jäähdyttää: {temp}",
   "tile_state.set_to": "Tavoite {temp}",
   "dashboard_button.add": "Lisää",
-  "dashboard_button.weather.humidity": "Kosteus: {value}%",
-  "dashboard_button.weather.wind": "Tuuli: {value}",
   "dashboard_button.media.now_playing": "Toistetaan nyt: {info}",
   "notification_banner.yes": "Kyllä",
   "notification_banner.no": "Ei",
@@ -295,7 +295,7 @@
   "notification_banner.copy_command": "Kopioi komento",
   "notification_banner.copied": "Kopioitu",
   "notification_banner.dismiss": "Sulje",
-  "sun.until_sunset": "AURINGONLASKUUN",
-  "sun.until_sunrise": "AURINGONNOUSUUN",
+  "sun.until_sunset": "Laskuun",
+  "sun.until_sunrise": "Nousuun",
   "settings.support.bug_btn": "Ilmoita virheestä"
 }

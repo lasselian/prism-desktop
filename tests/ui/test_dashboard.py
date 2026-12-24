@@ -148,6 +148,7 @@ def test_printer_secondary_entities_trigger_redraw_not_state(make_dashboard):
                 'printer_camera_entity': 'camera.p',
                 'printer_nozzle_entity': 'sensor.nozzle',
                 'printer_bed_entity': 'sensor.bed',
+                'printer_progress_entity': 'sensor.progress',
             }
         ]
     )
@@ -156,6 +157,9 @@ def test_printer_secondary_entities_trigger_redraw_not_state(make_dashboard):
     assert btn._state == 'printing'
     d.update_entity_state('sensor.nozzle', {'state': '200', 'attributes': {}})
     assert btn._state == 'printing'
+    d.update_entity_state('sensor.progress', {'state': '42', 'attributes': {}})
+    assert btn._state == 'printing' and btn.level == 0.42
+    assert '42%' in btn.state_label.text()
 
 
 def test_camera_image_updates_camera_and_printer_buttons(make_dashboard):

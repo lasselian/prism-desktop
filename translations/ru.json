@@ -333,6 +333,8 @@
   "tile_state.idle": "Ожидание",
   "tile_state.error": "Ошибка",
   "tile_state.playing": "Играет",
+  "tile_state.printing": "Печать",
+  "tile_state.finished": "Готово",
   "tile_state.running": "Выполняется",
   "tile_state.unknown": "Неизвестно",
   "tile_state.offline": "Не в сети",
@@ -340,8 +342,6 @@
   "tile_state.cooling_to": "Охлаждение до {temp}",
   "tile_state.set_to": "Цель {temp}",
   "dashboard_button.add": "Добавить",
-  "dashboard_button.weather.humidity": "Влажность: {value}%",
-  "dashboard_button.weather.wind": "Ветер: {value}",
   "dashboard_button.media.now_playing": "Сейчас играет: {info}",
   "notification_banner.yes": "Да",
   "notification_banner.no": "Нет",
@@ -354,7 +354,7 @@
   "notification_banner.copy_command": "Копировать команду",
   "notification_banner.copied": "Скопировано",
   "notification_banner.dismiss": "Закрыть",
-  "sun.until_sunset": "ДО ЗАКАТА",
-  "sun.until_sunrise": "ДО ВОСХОДА",
+  "sun.until_sunset": "До заката",
+  "sun.until_sunrise": "До восхода",
   "settings.support.bug_btn": "Сообщить об ошибке"
 }

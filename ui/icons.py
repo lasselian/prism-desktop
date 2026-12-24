@@ -316,6 +316,7 @@ def _lock_icon(state: str) -> str:
 
 # Entity type -> icon, or a function of the state for types whose icon changes.
 _TYPE_ICONS = {
+    '3d_printer': Icons.PRINTER_3D,
     "switch": lambda state: Icons.LIGHTBULB if state == "on" else Icons.LIGHTBULB_OFF,
     "script": Icons.SCRIPT,
     "automation": Icons.AUTOMATION,

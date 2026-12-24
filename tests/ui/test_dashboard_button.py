@@ -1,6 +1,7 @@
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF
 
+from core.localization_manager import init_localization
 from ui.icons import Icons
 from ui.widgets import dashboard_button as db
 from ui.widgets.dashboard_button import (
@@ -319,14 +320,23 @@ def test_input_number_step_clamps_to_range(make):
     assert b._value['state'] == '9.0'
 
 
-def test_input_number_arrow_click_zones(make, qtbot):
-    b = make_number(make)
-    got = []
-    b.clicked.connect(got.append)
-    qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(5, 40))
-    qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPoint(5, 40))
-    qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(b.width() - 5, 40))
-    qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPoint(b.width() - 5, 40))
+@pytest.mark.parametrize("language", ['en', 'he'])
+@pytest.mark.parametrize("span", [(2, 1), (1, 2), (3, 2)])
+def test_number_tile_buttons(make, qtbot, language, span):
+    init_localization(language)
+    try:
+        b = make({'type': 'input_number', 'entity_id': 'input_number.x', 'span_x': span[0], 'span_y': span[1]})
+        b.apply_ha_state({'state': '5', 'attributes': {'min': 0, 'max': 10, 'step': 1}})
+        b.grab()  # lays out the labels
+        got = []
+        b.clicked.connect(got.append)
+        for rect in b.stepper_rects():
+            assert b.rect().contains(rect)
+            assert not rect.intersects(b.name_label.geometry())
+            qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=rect.center())
+            qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=rect.center())
+    finally:
+        init_localization('en')
     assert [g['value'] for g in got] == [4.0, 5.0]
 
 

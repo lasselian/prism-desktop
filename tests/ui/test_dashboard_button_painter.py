@@ -1,9 +1,14 @@
-import pytest
-from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
+from datetime import datetime, timedelta, timezone
 
+import pytest
+from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap
+
+from core.localization_manager import init_localization
+from ui.icons import Icons, load_mdi_font
 from ui.theme_manager import ThemeManager
 from ui.widgets import dashboard_button as db
+from ui.widgets import dashboard_button_painter as painter_mod
 from ui.widgets import dashboard_button_styles as styles_mod
 from ui.widgets.dashboard_button_painter import DashboardButtonPainter as P
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager as SM
@@ -84,11 +89,6 @@ def test_widget_display_styles_render(make, style, span):
     b.set_value("42")
     b.play_entry_animation()
     assert not b.grab().isNull()
-
-
-def test_gauge_2x_reserves_left_margin(make):
-    b = make(cfg('widget', display_style='gauge', span_x=2))
-    assert b.layout().contentsMargins().left() > 8
 
 
 def test_apply_ha_state_none_and_empty_are_noops(make):
@@ -265,30 +265,6 @@ def painted_pixels(img):
 RECT = QRectF(10, 10, 100, 70)
 
 
-def test_bottom_bar_ignores_non_positive_values(canvas):
-    img, p = canvas
-    P.draw_bottom_bar(p, RECT, 0, 100, QColor("red"))
-    P.draw_bottom_bar(p, RECT, 5, 0, QColor("red"))
-    P.draw_bottom_bar(p, RECT, -5, 100, QColor("red"))
-    p.end()
-    assert painted_pixels(img) == 0
-
-
-def test_bottom_bar_fills_fraction_of_width_and_clamps(canvas):
-    img, p = canvas
-    P.draw_bottom_bar(p, RECT, 50, 100, QColor("red"), bar_height=4)
-    p.end()
-    assert QColor.fromRgba(img.pixel(30, 77)).alpha() == 255
-    assert QColor.fromRgba(img.pixel(100, 77)).alpha() == 0
-    img2 = QImage(120, 90, QImage.Format.Format_ARGB32)
-    img2.fill(Qt.GlobalColor.transparent)
-    p2 = QPainter(img2)
-    P.draw_bottom_bar(p2, RECT, 500, 100, QColor("red"))
-    p2.end()
-    assert QColor.fromRgba(img2.pixel(108, 77)).alpha() == 255
-    assert QColor.fromRgba(img2.pixel(112, 77)).alpha() == 0
-
-
 @pytest.mark.parametrize("fraction", [None, 0.0, 0.4, 1.0, 5.0, -1.0])
 def test_bar_pill_draws_track_for_any_fraction(canvas, fraction):
     img, p = canvas
@@ -458,42 +434,6 @@ def test_forbidden_style_has_no_hover_rule(make):
     assert ':hover' not in b.styleSheet()
 
 
-def _spy_pill_label(monkeypatch):
-    from ui.widgets.dashboard_button_painter import DashboardButtonPainter
-
-    seen = []
-    real = DashboardButtonPainter._draw_pill_label
-
-    def spy(painter, rect, label, background_pixmap=None, x_off=0, y_off=0, *args, **kwargs):
-        seen.append((background_pixmap, x_off, y_off))
-        return real(painter, rect, label, background_pixmap, x_off, y_off, *args, **kwargs)
-
-    monkeypatch.setattr(DashboardButtonPainter, "_draw_pill_label", staticmethod(spy))
-    return seen
-
-
-def test_huge_media_label_samples_the_centred_art_crop(make, monkeypatch):
-    b = make(cfg('media_player', span_x=3, span_y=2))
-    b.resize(300, 180)
-    art = QPixmap(100, 100)
-    art.fill(Qt.GlobalColor.red)
-    b.set_album_art(art)
-    seen = _spy_pill_label(monkeypatch)
-    assert not b.grab().isNull()
-    pixmap, x_off, y_off = seen[0]
-    # Square art on a wide tile is scaled to the tile's width and cropped
-    # vertically, so the label must sample with a vertical offset.
-    assert pixmap is not None and x_off == 0 and y_off > 0
-
-
-def test_huge_media_label_without_art_has_no_background(make, monkeypatch):
-    b = make(cfg('media_player', span_x=2, span_y=2))
-    b.resize(200, 200)
-    seen = _spy_pill_label(monkeypatch)
-    assert not b.grab().isNull()
-    assert seen[0] == (None, 0, 0)
-
-
 def test_track_background_seed_is_stable_across_runs(make, monkeypatch):
     import zlib
 
@@ -537,6 +477,11 @@ def test_resize_handle_fade_restarts_only_for_a_new_target(make):
         ('alarm_control_panel', 'armed_home', {}, 'neutral'),
         ('alarm_control_panel', 'triggered', {}, 'alert'),
         ('input_number', '5', {'color': '#ff0000'}, 'neutral'),
+        ('3d_printer', 'RUNNING', {}, 'on'),
+        ('3d_printer', 'Error', {}, 'alert'),
+        ('3d_printer', 'idle', {}, 'neutral'),
+        ('media_player', 'playing', {}, 'on'),
+        ('media_player', 'standby', {}, 'neutral'),
     ],
 )
 def test_a_tile_is_coloured_only_when_that_means_something(make, btype, state, extra, tone):
@@ -547,12 +492,12 @@ def test_a_tile_is_coloured_only_when_that_means_something(make, btype, state, e
 
 @pytest.mark.parametrize("color", ['#4285F4', '#34A853', '#FF6D01', '#0078d4', '#000000'])
 def test_white_text_is_readable_on_a_tile_that_is_on(color):
-    shade, dark_text = styles_mod._readable(color)
+    shade, dark_text = styles_mod.readable(color)
     assert not dark_text and styles_mod._white_contrast(shade) >= 4.5
 
 
 def test_a_pale_tile_gets_dark_text():
-    assert styles_mod._readable('#FFEE88') == ('#FFEE88', True)
+    assert styles_mod.readable('#FFEE88') == ('#FFEE88', True)
 
 
 def test_small_gauge_shows_its_name(make):
@@ -567,3 +512,160 @@ def test_a_button_entity_does_not_show_when_it_was_last_pressed(make):
     b = make(cfg('switch', entity_id='input_button.doorbell'))
     b.apply_ha_state({'state': '2026-01-01T10:00:00+00:00', 'attributes': {}})
     assert b.name_label.text() == 'Thing' and b.state_label.isHidden()
+
+
+def shown(b):
+    return [label.text() for label in (b.name_label, b.state_label) if not label.isHidden()]
+
+
+def white_pixmap(w=200, h=200):
+    pixmap = QPixmap(w, h)
+    pixmap.fill(Qt.GlobalColor.white)
+    return pixmap
+
+
+def test_a_playing_tile_follows_the_song(make):
+    b = make(cfg('media_player'))
+    for title in ('One', 'Two'):
+        b.set_media_state({'state': 'playing', 'attributes': {'media_title': title}})
+        assert shown(b) == ['Thing', title]
+    b.set_media_state({'state': 'idle', 'attributes': {}})
+    assert shown(b) == ['Thing', 'Idle']
+
+
+def contrast_at(b, image, x, y):
+    ratio = image.devicePixelRatio()
+    return styles_mod._white_contrast(image.pixelColor(int(x * ratio), int(y * ratio)).name())
+
+
+@pytest.mark.parametrize("state", ['idle', 'error'])
+@pytest.mark.parametrize(
+    "btype,span", [('camera', (1, 1)), ('camera', (2, 2)), ('3d_printer', (2, 2)), ('3d_printer', (4, 2))]
+)
+def test_white_text_is_readable_on_a_white_picture(make, btype, span, state):
+    b = make(cfg(btype, span_x=span[0], span_y=span[1]))
+    b.apply_ha_state({'state': state, 'attributes': {}})
+    b.set_camera_image(white_pixmap())
+    assert b.picture is not None
+    b.readings = [('', '')]  # the shade behind them, without the text
+    b.name_label.setText(' ')
+    b.state_label.setText(' ')
+    behind = b.grab().toImage()
+    for label in (b.name_label, b.state_label):
+        if not label.isHidden():
+            assert contrast_at(b, behind, b.width() / 2, label.geometry().center().y()) >= 4.5
+    for y in (14, 20, 27):  # the readings' text
+        assert contrast_at(b, behind, b.width() / 2, y) >= 4.5
+
+
+@pytest.mark.parametrize("span", [(2, 1), (1, 2), (2, 2)])
+def test_song_and_controls_are_readable_on_a_white_cover(make, monkeypatch, span):
+    circles = []
+    real = painter_mod._draw_control
+    monkeypatch.setattr(
+        painter_mod, '_draw_control', lambda p, b, icon, circle: (circles.append(circle), real(p, b, '', circle))
+    )
+    b = make(cfg('media_player', span_x=span[0], span_y=span[1]))
+    b.set_media_state({'state': 'playing', 'attributes': {'media_title': 'Song'}})
+    b.set_album_art(white_pixmap())
+    b.name_label.setText(' ')
+    b.state_label.setText(' ')
+    behind = b.grab().toImage()
+    for label in (b.name_label, b.state_label):
+        assert contrast_at(b, behind, b.width() / 2, label.geometry().center().y()) >= 4.5
+    for circle in circles[-3:]:
+        assert QRectF(b.rect()).contains(circle) and circle.bottom() <= b.name_label.y() + 1
+        assert contrast_at(b, behind, circle.center().x(), circle.center().y()) >= 3  # an icon, not text
+
+
+def test_a_gauge_beside_the_text_leaves_room_for_it(make):
+    b = make(cfg('widget', display_style='gauge', span_x=2, label='A sensor with a rather long name'))
+    b.set_value('47')
+    b.grab()
+    text = QFontMetrics(b.name_label.font()).horizontalAdvance(max(b.name_label.text().split('\n'), key=len))
+    assert b.name_label.x() + text <= painter_mod._arc_square(b).left()
+
+
+@pytest.mark.parametrize("span", [(2, 1), (1, 2), (2, 2), (4, 3)])
+def test_media_controls_are_drawn_where_a_click_works(make, monkeypatch, span):
+    drawn = {}
+    monkeypatch.setattr(painter_mod, '_draw_control', lambda p, b, icon, circle: drawn.update({icon: circle}))
+    b = make(cfg('media_player', span_x=span[0], span_y=span[1], animated_bg=False))
+    b.set_media_state({'state': 'playing', 'attributes': {}})
+    b.grab()
+    actions = {Icons.PREVIOUS: 'media_previous_track', Icons.PAUSE: 'media_play_pause', Icons.NEXT: 'media_next_track'}
+    assert drawn.keys() == actions.keys()
+    for icon, circle in drawn.items():
+        for x in (circle.left() + 2, circle.right() - 2):
+            assert b._media_action_at(QPointF(x, circle.center().y()).toPoint()) == actions[icon]
+
+
+@pytest.mark.parametrize("unit,wind", [(None, '3.9 m/s'), ('km/h', '3.9 m/s'), ('mph', '14 mph'), ('m/s', '14 m/s')])
+def test_weather_shows_humidity_and_wind(make, unit, wind):
+    b = make(cfg('weather', span_x=2))
+    attrs = {'temperature': 17, 'humidity': 63, 'wind_speed': 14, 'wind_speed_unit': unit}
+    b.apply_ha_state({'state': 'sunny', 'attributes': {k: v for k, v in attrs.items() if v is not None}})
+    assert [text for _, text in b.readings] == ['63%', wind]
+    before = b.grab().toImage()
+    b.apply_ha_state({'state': 'sunny', 'attributes': {**attrs, 'humidity': 64, 'wind_speed_unit': unit or 'km/h'}})
+    assert b.readings[0][1] == '64%' and b.grab().toImage() != before
+
+
+def test_the_sun_tile_counts_down_between_updates(make):
+    b = make(cfg('sun'))
+    soon, later = (datetime.now(timezone.utc) + timedelta(hours=h, minutes=5) for h in (2, 5))
+    b.apply_ha_state({'state': 'above_horizon', 'attributes': {'next_setting': later.isoformat()}})
+    assert shown(b) == ['5h', 'Until sunset']
+    b.sun_next_setting = soon.isoformat()
+    for _ in range(90):
+        b._tick_animated_bg()
+    assert shown(b) == ['2h', 'Until sunset']
+
+
+def test_a_bounce_keeps_the_tiles_margins(make):
+    b = make(cfg('switch'))
+    before = b.layout().contentsMargins()
+    b.bounce_offset = 3.0
+    b.bounce_offset = 0.0
+    assert b.layout().contentsMargins() == before
+
+
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize(
+    "btype,extra",
+    [
+        ('switch', {}),
+        ('input_number', {}),
+        ('widget', {'display_style': 'gauge'}),
+        ('widget', {'display_style': 'bar'}),
+        ('3d_printer', {}),
+        ('weather', {}),
+        ('media_player', {}),
+    ],
+)
+@pytest.mark.parametrize("span", [(1, 1), (2, 1), (3, 1)])
+def test_a_long_name_never_runs_into_the_icon(make, btype, extra, span, offline):
+    load_mdi_font()
+    b = make(cfg(btype, label='A long name for this thing in the workshop', span_x=span[0], span_y=span[1], **extra))
+    b.apply_ha_state({'state': '5', 'attributes': {'humidity': 5, 'wind_speed': 5}})
+    b.set_connection_lost(offline)
+    b.grab()
+    assert b.name_label.height() >= b.name_label.sizeHint().height() - 4  # the blank edge of two lines of 12
+    if not b.value_label.isHidden() and b.value_label.text():
+        assert b.value_label.geometry().bottom() <= b.name_label.geometry().top()
+
+
+@pytest.mark.parametrize("language", ['en', 'ar', 'he', 'ja'])
+def test_progress_line_stays_clear_of_the_temperatures(make, monkeypatch, language):
+    load_mdi_font()
+    init_localization(language)
+    try:
+        monkeypatch.setattr(db, 'printer_values', lambda b: painter_mod.PrinterValues(42.0, '215°C', '60°C'))
+        b = make(cfg('3d_printer', span_x=2))
+        b.apply_ha_state({'state': 'printing', 'attributes': {}})
+        b.grab()
+        assert b.level == 0.42 and len(b.readings) == 2
+        assert b.name_label.y() - 7 >= 27  # the line's top, under text that is centred on 20
+        assert b.state_label.height() >= b.state_label.sizeHint().height()  # nothing of the word is cut off
+    finally:
+        init_localization('en')

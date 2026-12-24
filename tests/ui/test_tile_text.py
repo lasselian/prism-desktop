@@ -89,3 +89,20 @@ def test_wrap_breaks_between_words_and_says_when_it_had_to_cut(qapp):
     lines, complete = tile_text.wrap('Bedroom ceiling lamp left', font(), 60, 2)
     assert len(lines) == 2 and lines[-1].endswith('…') and not complete
     assert tile_text.wrap('', font(), 60, 2)[1]
+
+
+@pytest.mark.parametrize(
+    "state,normal",
+    [
+        ('RUNNING', 'printing'),
+        ('Operational', 'idle'),
+        ('pausing', 'paused'),
+        ('FINISH', 'finished'),
+        ('Offline after error', 'error'),
+        ('unavailable', 'offline'),
+        ('cancelling', 'cancelling'),
+        (None, 'unknown'),
+    ],
+)
+def test_printer_state(state, normal):
+    assert tile_text.printer_state(state) == normal

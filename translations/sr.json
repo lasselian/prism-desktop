@@ -274,6 +274,8 @@
   "tile_state.idle": "Neaktivno",
   "tile_state.error": "Greška",
   "tile_state.playing": "Reprodukuje",
+  "tile_state.printing": "Štampa",
+  "tile_state.finished": "Završeno",
   "tile_state.running": "U toku",
   "tile_state.unknown": "Nepoznato",
   "tile_state.offline": "Van mreže",
@@ -281,8 +283,6 @@
   "tile_state.cooling_to": "Hladi do {temp}",
   "tile_state.set_to": "Podešeno na {temp}",
   "dashboard_button.add": "Dodaj",
-  "dashboard_button.weather.humidity": "Vlažnost: {value}%",
-  "dashboard_button.weather.wind": "Vetar: {value}",
   "dashboard_button.media.now_playing": "Trenutno na programu: {info}",
   "notification_banner.yes": "Da",
   "notification_banner.no": "Ne",
@@ -295,7 +295,7 @@
   "notification_banner.copy_command": "Kopiraj komandu",
   "notification_banner.copied": "Kopirano",
   "notification_banner.dismiss": "Zatvori",
-  "sun.until_sunset": "DO ZALASKA SUNCA",
-  "sun.until_sunrise": "DO IZLASKA SUNCA",
+  "sun.until_sunset": "Zalazak sunca",
+  "sun.until_sunrise": "Izlazak sunca",
   "settings.support.bug_btn": "Prijavi grešku"
 }
