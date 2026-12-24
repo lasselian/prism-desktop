@@ -25,16 +25,21 @@ from PyQt6.QtCore import (
     QSize,
 )
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QDrag, QPixmap, QPainter, QCursor, QPainterPath
-from ui.icons import get_icon, get_mdi_font, Icons, get_icon_for_type
+from ui.icons import get_icon, get_mdi_font, Icons, get_icon_for_type, weather_icon
 from core.utils import SYSTEM_FONT
 from core.localization_manager import is_rtl, t
 from core.temperature_utils import format_temperature, is_temperature_entity
-from ui.widgets.dashboard_button_painter import WIDE_ARC, DashboardButtonPainter, printer_values, sun_time_remaining
+from ui.widgets.dashboard_button_painter import (
+    WIDE_ARC,
+    DashboardButtonPainter,
+    printer_values,
+    sun_clock,
+    sun_time_remaining,
+)
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager, tile_tone
 from ui.widgets import tile_text
 import math
 import re
-import sys
 import time
 
 # Custom MIME type for drag and drop
@@ -121,13 +126,6 @@ def _icon_font(pixels: int) -> QFont:
     return font
 
 
-def _text_font(pixels: int, weight) -> QFont:
-    font = QFont(SYSTEM_FONT)
-    font.setPixelSize(pixels)
-    font.setWeight(weight)
-    return font
-
-
 class _NameLabel(QLabel):
     """A label whose lines sit closer together than QLabel can set them: two must fit a small tile."""
 
@@ -196,6 +194,13 @@ def _parse_sensor_value(raw, precision=1):
     formatted_num = f"{num:.{min(precision, sent)}f}"
     gap = ' ' if unit[:1].isalpha() else ''  # "1342 W", but "47%" and "21°C"
     return num, unit, f"{formatted_num}{gap}{unit}"
+
+
+def _number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _compute_fraction(num, vmin, vmax):
@@ -323,6 +328,7 @@ class DashboardButton(QFrame):
         self._show_dimming = False
         self.refresh_indicators_enabled = False
         self._brightness = 255
+        self._attributes = {}  # what Home Assistant last sent with the state
         self.temperature_unit_preference = "celsius"
 
         # Internal state
@@ -832,7 +838,9 @@ class DashboardButton(QFrame):
             return str(printer_values(self))
         if btn_type == 'sun':
             return self.sun_state, self._sun_countdown()
-        return None
+        if btn_type == 'weather':
+            return str(self._forecast_days())
+        return tile_text.percent(btn_type, self._attributes), self._attributes.get('battery_level')
 
     @property
     def picture(self) -> QPixmap | None:
@@ -867,26 +875,39 @@ class DashboardButton(QFrame):
         # Drawn by the painter around the labels
         self.level = None  # 0 to 1: the line above the name
         self.readings = ()  # (icon, text) pairs in the corner across from the icon
-        self.arc_icon = ''  # the icon, when it is inside a gauge
+        self.arc = None  # (how far it is filled, dots on it), for a thermostat
+        self.arc_icon = ''  # the icon, when it is inside an arc
+        self.arc_text = ()  # the value, when it is inside an arc, from long to short
+        self.headline = ('', 0)  # (text, pixels): the value in large type, above the name
+        self.forecast = []  # the coming days, between the icon and the name
         self._set_margins(8, 8, 8, 8)
         self.layout().setSpacing(4)
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_label.hide()
 
-    def _show_tile(self, type_name: str, icon: str, state, name: str | None = None, max_lines: int = 0):
+    def _show_tile(self, type_name: str, icon: str, state, name: str | None = None, max_lines: int = 0, headline=()):
         """The layout most tiles share: icon on top, then the name and the state in words.
 
         state is one text, or several from long to short: the longest that fits is shown.
+        headline is the value a tile of two rows or more has in large type, also from long to short.
         """
         name = self.config.get('label', '') if name is None else name
         states = (state,) if isinstance(state, str) else tuple(state)
         states = tuple(filter(None, states))
         large = self.span_x >= 2
-        width = 90 * self.span_x + 8 * (self.span_x - 1) - 2 * _TILE_MARGIN
+        width = self.width_for_text
         if self._wide_arc():
             width -= WIDE_ARC + 12
-        if not name:
+        tall = self.span_y >= 2
+        if tall and headline:
+            beside_icon = 28 + 8 + 62  # with a forecast below it, between the icon and the readings
+            self.headline = (
+                tile_text.fit_large(headline, width - beside_icon, 24)
+                if self.forecast
+                else tile_text.fit_large(headline, width)
+            )
+        if not name and not self.headline[0]:
             name, states = ''.join(states[:1]), ()
 
         # The grid itself is never mirrored, so a tile follows the language on its own.
@@ -896,14 +917,19 @@ class DashboardButton(QFrame):
         self.layout().setSpacing(0)
         self.value_label.setAlignment(leading)
         self.value_label.setTextFormat(Qt.TextFormat.PlainText)
-        tall = self.span_y >= 2
         lines = 4 if tall else 1 if self.level is not None or self.readings else 2
         lines = min(lines, max_lines or lines)
         name_px = 14 if large else 12
-        if large and lines == 2 and len(tile_text.wrap(name, _text_font(14, QFont.Weight.DemiBold), width, 2)[0]) == 2:
+        if (
+            large
+            and lines == 2
+            and len(tile_text.wrap(name, tile_text.text_font(14, QFont.Weight.DemiBold), width, 2)[0]) == 2
+        ):
             name_px = 12  # a wide, low tile has no room for two lines of 14
         low = not tall and (name_px == 12 or self.level is not None or self._wide_arc())
         icon_px = 28 if tall or (large and not low) else 20
+        if tall and not (self.headline[0] or self.forecast):
+            icon_px = 44  # nothing else fills the space
         self.value_label.setFont(_icon_font(icon_px))
         self.value_label.setIndent(-icon_px // 8)  # the glyph's own blank edge, so it lines up with the text
         self.value_label.setText(icon)
@@ -912,7 +938,7 @@ class DashboardButton(QFrame):
         self._set_name(name, name_px, width, lines)
 
         for pixels in (13, 12, 11) if large else (12, 11):
-            font = _text_font(pixels, QFont.Weight.Normal)
+            font = tile_text.text_font(pixels, QFont.Weight.Normal)
             text, complete = tile_text.fit(states, QFontMetrics(font), width)
             if complete:
                 break
@@ -928,6 +954,15 @@ class DashboardButton(QFrame):
         self.name_label.show()
         self.state_label.setVisible(bool(states))
 
+    @property
+    def width_for_text(self) -> int:
+        return 90 * self.span_x + 8 * (self.span_x - 1) - 2 * _TILE_MARGIN
+
+    @property
+    def large(self) -> bool:
+        """Two rows and two columns or more: room for more than the name and the state."""
+        return self.span_x >= 2 and self.span_y >= 2
+
     def _wide_arc(self) -> bool:
         """A gauge or sun tile with room for its arc beside the text; on other sizes the arc is in the icon's place."""
         arc = self.config.get('type') == 'sun' or self.config.get('display_style') == 'gauge'
@@ -935,7 +970,7 @@ class DashboardButton(QFrame):
 
     def _set_name(self, name: str, pixels: int, width: int, max_lines: int = 2):
         for smaller in range(3):  # one long word ("Wohnzimmer") shrinks a little before it is cut
-            font = _text_font(pixels - smaller, QFont.Weight.DemiBold)
+            font = tile_text.text_font(pixels - smaller, QFont.Weight.DemiBold)
             lines, complete = tile_text.wrap(name, font, width, max_lines)
             if complete:
                 break
@@ -1036,21 +1071,34 @@ class DashboardButton(QFrame):
         self.setCursor(Qt.CursorShape.ForbiddenCursor)
         self.update()
 
+    def _forecast_days(self) -> list:
+        """From the dashboard, which keeps them when the tiles are built again."""
+        forecasts = getattr(self.window(), '_forecasts', {}).get(self.config.get('entity_id'))
+        attrs = self._value.get('attributes', {}) if isinstance(self._value, dict) else {}
+        return tile_text.forecast_days(forecasts, attrs.get('temperature_unit'), self.temperature_unit_preference)
+
     def _update_weather_view(self):
-        """Update weather widget content."""
+        """The condition and the temperature; on a large tile also the coming days."""
         state_obj = self._value if isinstance(self._value, dict) else {}
         attrs = state_obj.get('attributes', {})
-        emoji = self._get_weather_emoji(state_obj.get('state', 'unknown'))
-        temp_str = format_temperature(
-            attrs.get('temperature', '--'),
-            attrs.get('temperature_unit'),
-            self.temperature_unit_preference,
-            precision=1,
-        )
 
+        def temperature(precision):
+            unit, preference = attrs.get('temperature_unit'), self.temperature_unit_preference
+            return format_temperature(attrs.get('temperature', '--'), unit, preference, precision=precision)
+
+        state, headline = temperature(1), (temperature(1), temperature(0))
         if self.span_x >= 2:
-            self.readings = _weather_readings(attrs)
-        self._show_tile('weather', emoji, temp_str)
+            self.readings = tile_text.weather_readings(attrs)
+        if self.large:
+            days = self._forecast_days()
+            self.forecast = [day for day in days if not day.is_today][: (self.width_for_text + 6) // 55]
+            if self.forecast:
+                headline = tuple(text.rstrip('CF') for text in headline)
+                today = next((day for day in days if day.is_today and day.high), None)
+                state = ' / '.join(filter(None, (today.high, today.low))) if today else ''
+        if self.span_y >= 2 and not self.forecast:
+            state = ''  # in large type
+        self._show_tile('weather', weather_icon(state_obj.get('state', 'unknown')), state, headline=headline)
 
     def _update_widget_view(self):
         """Update generic sensor widget."""
@@ -1062,15 +1110,18 @@ class DashboardButton(QFrame):
         self._sensor_text = formatted
         self._animate_sensor_fraction(style)
 
-        text = '--' if self._value is None else tile_text.state_word(self._value)
+        text, headline = '--' if self._value is None else tile_text.state_word(self._value), ()
         if num is not None:  # a long number loses its decimals, then its unit, before it would be cut
             text = (self._sensor_text, _parse_sensor_value(self._value, 0)[2], f"{num:.0f}")
+            if self.span_y >= 2 and (style != 'gauge' or self.large):
+                text, headline = '', text
         icon = self._icon_or(Icons.GAUGE)
         if style == 'bar':
             self.level = self._sensor_fraction or 0.0
         elif style == 'gauge' and not self._wide_arc():
             icon, self.arc_icon = '', icon
-        self._show_tile('widget', icon, text)
+            self.arc_text, headline = headline, ()
+        self._show_tile('widget', icon, text, headline=headline)
 
     def _animate_sensor_fraction(self, style: str):
         if self._sensor_fraction is None:
@@ -1108,17 +1159,33 @@ class DashboardButton(QFrame):
             display_val = val if val == '--' else tile_text.state_word(val)
 
         lines = 1 if self.span_x >= 2 and self.span_y == 1 else 2  # the - and + are above it
-        self._show_tile('input_number', self._icon_or(Icons.GAUGE), display_val, max_lines=lines)
+        headline = ()
+        if self.large and display_val != '--':
+            display_val, headline = '', (display_val,)
+            self.level = _compute_fraction(_number(val), _number(attrs.get('min')), _number(attrs.get('max')))
+        self._show_tile('input_number', self._icon_or(Icons.GAUGE), display_val, max_lines=lines, headline=headline)
 
     def _update_climate_view(self):
         state_obj = self._value if isinstance(self._value, dict) else {}
         name, states = tile_text.climate_text(self.config.get('label', ''), state_obj, self.temperature_unit_preference)
         default = {'heating': Icons.FIRE, 'cooling': Icons.SNOWFLAKE}.get(self._state, Icons.THERMOMETER)
-        self._show_tile('climate', self._icon_or(default), states, name=name)
+        icon = self._icon_or(default)
+        attrs = state_obj.get('attributes') or {}
+        low, high = _number(attrs.get('min_temp', 7)), _number(attrs.get('max_temp', 35))
+        room = _compute_fraction(_number(attrs.get('current_temperature')), low, high)
+        if self.large and room is not None:
+            # A thermostat dial: filled up to the room's temperature, with a dot at the target.
+            targets = () if self._state == 'off' else ('temperature', 'target_temp_low', 'target_temp_high')
+            marks = (_compute_fraction(_number(attrs.get(key)), low, high) for key in targets)
+            self.arc = (room, tuple(mark for mark in marks if mark is not None))
+            label = self.config.get('label', '')
+            self.arc_text = (name.removeprefix(label).strip(),)
+            name, icon, self.arc_icon = label, '', icon
+        self._show_tile('climate', icon, states, name=name)
 
     def _update_curtain_view(self):
         icon = self._icon_or(get_icon_for_type('curtain', self._state))
-        self._show_tile('curtain', icon, self._state_word('curtain'))
+        self._show_with_percent('curtain', icon)
 
     def _update_script_view(self):
         running = self._state == 'on'
@@ -1152,8 +1219,12 @@ class DashboardButton(QFrame):
         if self.span_x >= 2 and state not in ('off', 'offline'):
             both = ((Icons.PRINTER_3D_NOZZLE, values.nozzle), (get_icon('heating-coil'), values.bed))
             self.readings = [(icon, text) for icon, text in both if text != '--']
+        headline = ()
+        if self.span_y >= 2 and self.level is not None and not self.picture:
+            states, headline = (word,), (f"{values.progress:.0f}%",)
         name = self.config.get('label') or t('button_editor.type.3d_printer')
-        self._show_tile('3d_printer', '' if self.picture else Icons.PRINTER_3D, states, name=name)
+        icon = '' if self.picture else Icons.PRINTER_3D
+        self._show_tile('3d_printer', icon, states, name=name, headline=headline)
 
     def _sun_countdown(self) -> str:
         above = self.sun_state == 'above_horizon'
@@ -1163,8 +1234,11 @@ class DashboardButton(QFrame):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         above = self.sun_state == 'above_horizon'
         icon = ''
-        if self._wide_arc():
+        if self._wide_arc() or self.large:
             icon = get_icon('weather-sunset-down' if above else 'weather-sunset-up')
+        if self.large:
+            icon, self.arc_icon = '', icon
+            self.arc_text = (sun_clock(self.sun_next_setting if above else self.sun_next_rising),)
         what = t('sun.until_sunset') if above else t('sun.until_sunrise')
         self._show_tile('sun', icon, what, name=self._sun_countdown())
 
@@ -1178,7 +1252,23 @@ class DashboardButton(QFrame):
     def _update_default_view(self, btn_type):
         """Switch, light, fan, lock, alarm, automation, vacuum and mower: icon, name, state."""
         icon = self._icon_or(get_icon_for_type(btn_type, self._state))
+        if btn_type in ('switch', 'fan'):
+            self._show_with_percent(btn_type, icon)
+            return
+        if self.span_x >= 2:
+            self.readings = tile_text.battery_reading(self._attributes)
         self._show_tile(btn_type, icon, self._state_word(btn_type))
+
+    def _show_with_percent(self, btn_type: str, icon: str):
+        """A light, cover or fan. Tiles larger than 1x1 have room for its brightness, position or speed."""
+        word, headline = self._state_word(btn_type), ()
+        known = self._state not in ('off', 'closed', 'unknown')
+        percent = tile_text.percent(btn_type, self._attributes) if known else None
+        if percent and self.span_y >= 2:
+            headline, self.level = (f"{percent}%",), percent / 100
+        elif percent and self.span_x >= 2:
+            word = (f"{word} · {percent}%", word)
+        self._show_tile(btn_type, icon, word, headline=headline)
 
     def _state_word(self, btn_type: str) -> str:
         if self.config.get('entity_id', '').startswith(('button.', 'input_button.')):
@@ -1270,6 +1360,7 @@ class DashboardButton(QFrame):
         self._entity_unavailable = False
         self._value = None
         self._brightness = 255
+        self._attributes = {}
         self._ha_icon = None
         self._media_state = {}
         self._album_art = None
@@ -1303,6 +1394,7 @@ class DashboardButton(QFrame):
         if not state:
             return
         attributes = state.get('attributes', {})
+        self._attributes = attributes
         btn_type = self.config.get('type', 'switch')
         icon = attributes.get('icon')
         if not icon and btn_type == 'widget':
@@ -1394,51 +1486,6 @@ class DashboardButton(QFrame):
         self._value = state_obj
         self.update_content()
         self.update_style()
-
-    def _get_weather_emoji(self, state: str) -> str:
-        """Map HA weather state to emoji (or MDI icon on Linux)."""
-        is_linux = sys.platform.startswith('linux')
-
-        if is_linux:
-            # Map to MDI icons
-            mapping = {
-                'clear-night': Icons.WEATHER_NIGHT,
-                'cloudy': Icons.WEATHER_CLOUDY,
-                'fog': Icons.WEATHER_FOG,
-                'hail': Icons.WEATHER_HAIL,
-                'lightning': Icons.WEATHER_LIGHTNING,
-                'lightning-rainy': Icons.WEATHER_LIGHTNING_RAINY,
-                'partlycloudy': Icons.WEATHER_PARTLY_CLOUDY,
-                'pouring': Icons.WEATHER_POURING,
-                'rainy': Icons.WEATHER_RAINY,
-                'snowy': Icons.WEATHER_SNOWY,
-                'snowy-rainy': Icons.WEATHER_SNOWY_RAINY,
-                'sunny': Icons.WEATHER_SUNNY,
-                'windy': Icons.WEATHER_WINDY,
-                'windy-variant': Icons.WEATHER_WINDY_VARIANT,
-                'exceptional': Icons.ALERT_CIRCLE,
-            }
-            return mapping.get(state, Icons.WEATHER_CLOUDY)  # Default to cloudy/unknown
-        else:
-            # Simple mapping
-            mapping = {
-                'clear-night': '🌙',
-                'cloudy': '☁️',
-                'fog': '🌫️',
-                'hail': '🌨️',
-                'lightning': '🌩️',
-                'lightning-rainy': '⛈️',
-                'partlycloudy': '⛅',
-                'pouring': '🌧️',
-                'rainy': '🌧️',
-                'snowy': '❄️',
-                'snowy-rainy': '🌨️',
-                'sunny': '☀️',
-                'windy': '💨',
-                'windy-variant': '🌬️',
-                'exceptional': '⚠️',
-            }
-            return mapping.get(state, 'Unknown')
 
     def set_camera_image(self, pixmap):
         """Set camera image from QPixmap."""
@@ -2110,27 +2157,6 @@ class DashboardButton(QFrame):
             self.alarm_requested.emit(self.slot, rect)
         else:
             self.clicked.emit(self.config)
-
-
-# ── Weather tile text ──
-# On Linux the condition icons are MDI glyphs, which need their own font family
-# (elsewhere they are emoji). HA-derived values are escaped before they go into
-# rich text; the icon comes from a fixed internal mapping.
-
-
-def _weather_readings(attrs: dict) -> list[tuple[str, str]]:
-    """Humidity and wind, where Home Assistant has them; km/h is shown in m/s."""
-    readings = []
-    if attrs.get('humidity') is not None:
-        readings.append((get_icon('water-percent'), f"{attrs['humidity']}%"))
-    unit = attrs.get('wind_speed_unit', 'km/h')
-    try:
-        wind = float(attrs['wind_speed'])
-        text = f"{round(wind / 3.6, 1)} m/s" if unit == 'km/h' else f"{wind:g} {unit}"
-        readings.append((get_icon('weather-windy'), text))
-    except (KeyError, TypeError, ValueError):
-        pass
-    return readings
 
 
 _CONTEXT_MENU_STYLE = """

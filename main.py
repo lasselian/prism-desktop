@@ -97,6 +97,8 @@ STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
 # treating the command as inhibited, and the stall that counts as a resume.
 _RESUME_WATCH = 120  # seconds
 _RESUME_GAP = 10  # seconds
+
+FORECAST_MAX_AGE = 15 * 60  # seconds
 # After a remote shutdown/restart: if Prism is still running this long after the
 # command succeeded, something (an app with unsaved work, say) stopped it.
 _SHUTDOWN_GRACE = 180  # seconds
@@ -246,6 +248,7 @@ class PrismDesktopApp(QObject):
 
         # Media player album art cache (entity_id -> last entity_picture URL)
         self._media_art_cache = {}
+        self._forecast_times = {}  # weather entity_id -> when its forecast was fetched
         # Camera image cache (entity_id -> (timestamp, QPixmap))
         self._camera_cache = {}
         # image.* entity_picture path cache (change detection)
@@ -1449,28 +1452,23 @@ class PrismDesktopApp(QObject):
         if btn and btn.get('entity_id'):
             _create_task_safe(self.service_dispatcher.handle_media_command(btn['entity_id'], command))
 
-    @pyqtSlot(int, QRect, dict)
-    def on_weather_forecast_requested(self, slot: int, rect: QRect, config: dict):
-        _create_task_safe(self._async_fetch_and_show_weather(slot, rect, config))
+    @pyqtSlot(str)
+    def on_weather_forecast_requested(self, entity_id: str):
+        """The weather card opened: it shows what is known until this is in."""
+        _create_task_safe(self._refresh_weather(entity_id))
 
-    async def _async_fetch_and_show_weather(self, slot: int, rect: QRect, config: dict):
-        entity_id = config.get('entity_id')
-        if not entity_id:
-            return
-
-        # 1. Fetch current state to ensure ui has it
-        state = await self.ha_client.get_state(entity_id)
+    async def _refresh_weather(self, entity_id: str):
+        state, _ = await asyncio.gather(self.ha_client.get_state(entity_id), self._fetch_forecast(entity_id))
         if state:
             self.on_state_changed(entity_id, state, live=False)
 
-        # 2. Fetch forecast
-        forecast_response = await self.ha_client.get_weather_forecast(entity_id, "daily")
-
-        # 3. Present overlay
-        if self.dashboard and self.dashboard.overlay_manager:
-            # HAClient already returns the forecast list directly
-            forecasts = forecast_response if isinstance(forecast_response, list) else []
-            self.dashboard.overlay_manager.start_weather(slot, rect, config, forecasts)
+    async def _fetch_forecast(self, entity_id: str):
+        self._forecast_times[entity_id] = time.monotonic()
+        forecasts = await self.ha_client.get_weather_forecast(entity_id, "daily")
+        if not forecasts:
+            self._forecast_times.pop(entity_id, None)  # try again at the next change
+        if self.dashboard:
+            self.dashboard.set_forecast(entity_id, forecasts)
 
     @pyqtSlot(str, dict)
     def on_state_changed(self, entity_id, new_state, live=True):
@@ -1485,7 +1483,11 @@ class PrismDesktopApp(QObject):
         if self.dashboard:
             self.dashboard.update_entity_state(entity_id, new_state, live=live)
 
-            if entity_id.startswith('camera.'):
+            if entity_id.startswith('weather.'):
+                fetched = self._forecast_times.get(entity_id)
+                if fetched is None or time.monotonic() - fetched > FORECAST_MAX_AGE:
+                    _create_task_safe(self._fetch_forecast(entity_id))
+            elif entity_id.startswith('camera.'):
                 _create_task_safe(self._fetch_camera_image(entity_id))
             elif entity_id.startswith('image.'):
                 _create_task_safe(self._fetch_image_entity(entity_id, new_state))

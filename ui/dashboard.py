@@ -164,7 +164,7 @@ class Dashboard(WindowMoveMixin, QWidget):
     settings_clicked = pyqtSignal()
     volume_scroll_requested = pyqtSignal(str, float)  # entity_id, new_volume (for scroll wheel)
     media_command_requested = pyqtSignal(int, str)  # slot, command
-    weather_forecast_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
+    weather_forecast_requested = pyqtSignal(str)  # entity_id
     camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (from a tile)
     detached_camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (no tile owns it)
     quick_search_opened = pyqtSignal()  # main refreshes the entity list
@@ -198,6 +198,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         self.notice_center = NoticeCenter(self)
         self._page_count: int = 1
         self._entity_states: dict = {}  # Map entity_id -> full state dict
+        self._forecasts: dict = {}  # Map weather entity_id -> its daily forecast
         self._connection_lost = False
         self._settings_editor_target: tuple | None = None  # (page, row, col) stashed for the editor
 
@@ -1706,10 +1707,10 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def _on_weather_requested(self, slot: int, rect: QRect):
         config = self._get_button_config(slot)
-
-        # Forecast fetching requires an HA API call, so forward the request to
-        # the main app rather than handling it here.
-        self.weather_forecast_requested.emit(slot, rect, config)
+        entity_id = config.get('entity_id')
+        if entity_id:
+            self.overlay_manager.start_weather(slot, rect, config, self._forecasts.get(entity_id))
+            self.weather_forecast_requested.emit(entity_id)  # the app has the connection to Home Assistant
 
     def _on_volume_requested(self, slot: int, rect: QRect):
         config = self._get_button_config(slot)
@@ -1762,6 +1763,16 @@ class Dashboard(WindowMoveMixin, QWidget):
                 # The tile reads the latest value from _entity_states.
                 button.update_content()
         self.overlay_manager.update_entity_state(entity_id, state)
+
+    def set_forecast(self, entity_id: str, forecasts: list):
+        """The coming days, for the weather tiles and the weather card."""
+        if not forecasts and self._forecasts.get(entity_id):
+            return  # a request that failed: keep the last good one
+        self._forecasts[entity_id] = forecasts
+        for button in self.buttons:
+            if button.config and button.config.get('entity_id') == entity_id:
+                button.update_content()
+        self.overlay_manager.update_forecast(entity_id, forecasts)
 
     def set_connection_lost(self, lost: bool):
         """Show every tile as offline while Home Assistant can't be reached."""

@@ -14,6 +14,21 @@
 - Number tiles that are larger than 1x1 have **-** and **+** buttons you can see. Before, two arrows appeared only when the mouse was over the tile.
 - A speaker that isn't playing is grey. Its song comes before the artist, so a long band name no longer hides the title.
 
+### Larger tiles show more
+
+- A weather tile of 2x2 or larger shows the coming days: the weather, the highest and the lowest temperature. The temperature now, humidity and wind are at the top.
+- A thermostat tile of 2x2 or larger is a dial with the temperature in the room and a dot at the temperature you set. Gauges have their value inside the arc, and the sun tile the time of the next sunset or sunrise.
+- Sensors, number tiles, 3D printers, lights, blinds and fans have their value in large type on tiles that are two rows tall. A light also says how bright it is, a blind how far it is open and a fan how fast it runs, from 2x1 up.
+- Robot vacuums and lawn mowers show their battery on wide tiles, if Home Assistant still reports it with the vacuum or mower itself. Newer versions often have a separate battery sensor instead, which can be a tile of its own.
+
+### New cards
+
+- The cards that open from a tile (thermostat, weather, light, volume, 3D printer, camera, vacuum, mower and alarm) have the same look as the tiles: icon, name and what the device is doing at the top, and buttons with words on them. They are readable in the light theme and mirrored in Hebrew and Arabic.
+- The thermostat card shows the temperature in the room next to the one you set, and has only the modes and fan speeds your device has. Before, it showed fan speeds on radiators too.
+- A thermostat with a lowest and a highest temperature shows both, and **-** and **+** move them together. Before, the card showed 20° and sent a single temperature.
+- The weather card opens at once instead of after the forecast has been fetched. It shows up to seven days with the chance of rain, and the names of the days are in your language.
+- **Pause** and **Stop** on the 3D printer card are there only while there is a print to pause or stop.
+
 ### Sign in with your browser
 
 - The first time, the dashboard shows one button: **Connect to Home Assistant**. Press it, sign in in your browser, and Prism is connected. There is no token to create or copy.
@@ -39,6 +54,8 @@
 - A shortcut recorded in Settings is saved right away, without pressing **Save**.
 - The tile editor says "Edit Button" when you edit a tile, and its switches can be read in the light theme.
 - A weather tile shows the right wind speed when Home Assistant doesn't report it in km/h.
+- The forecast shows the right day when Home Assistant sends its times in UTC. Before, every day could be one off.
+- A temperature you set just before closing the thermostat card is no longer lost.
 
 ## 1.9.2
 

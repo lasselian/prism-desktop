@@ -108,15 +108,19 @@ class DashboardButtonStyleManager:
 
 def tile_tone(button) -> str:
     """What a tile's colour says: 'alert', 'heating', 'cooling', 'on' (its own colour) or 'neutral'."""
-    btn_type, state = button.config.get('type', 'switch'), button._state
+    btn_type = button.config.get('type', 'switch')
+    if btn_type == 'automation' and button.config.get('action') == 'trigger':
+        return 'neutral'  # "on" only means that it is allowed to run
+    return state_tone(btn_type, button._state)
+
+
+def state_tone(btn_type: str, state: str) -> str:
     if btn_type == '3d_printer':
         state = tile_text.printer_state(state)
     if state in _ALERT_STATES.get(btn_type, ()):
         return 'alert'
     if btn_type == 'climate':
         return state if state in TONE_COLOURS else 'neutral'
-    if btn_type == 'automation' and button.config.get('action') == 'trigger':
-        return 'neutral'  # "on" only means that it is allowed to run
     return 'on' if state in _ON_STATES.get(btn_type, ()) else 'neutral'
 
 

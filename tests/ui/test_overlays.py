@@ -124,14 +124,43 @@ def test_dimmer_release_closes(qtbot):
 def test_climate_adjust_temp_clamps_and_emits(qtbot):
     o = add(qtbot, ClimateOverlay())
     o.configure_temperature_range(10, 12, 0.5, display_unit='F')
-    o.start_morph(START, TARGET, 11.5, "Heat")
+    o.start_morph(START, TARGET, (11.5,), "Heat")
     got = []
     o.value_changed.connect(got.append)
     o.adjust_temp(0.5)
     o.adjust_temp(0.5)
     o.adjust_temp(-5)
-    assert got == [12.0, 10]
+    assert got == [(12.0,), (10,)]
     assert o._display_temp_unit == 'F'
+
+
+def test_climate_range_moves_as_a_whole_and_stays_within_the_limits(qtbot):
+    o = add(qtbot, ClimateOverlay())
+    o.configure_temperature_range(16, 25, 0.5)
+    o.start_morph(START, TARGET, (19, 24), "Office")
+    assert o._target_text() == '19–24°'
+    got = []
+    o.value_changed.connect(got.append)
+    for _ in range(4):
+        o.adjust_temp(0.5)
+    assert got == [(19.5, 24.5), (20.0, 25.0)]
+
+
+def test_climate_keeps_what_was_just_set_until_home_assistant_has_it(qtbot):
+    o = add(qtbot, ClimateOverlay())
+    state = {'state': 'heat', 'attributes': {}}
+    o.start_morph(START, TARGET, (20.0,), "Hall", current_state=state)
+    o.update_state(state, (21.0,))
+    assert o._targets == (21.0,)  # changed somewhere else
+    o.adjust_temp(0.5)
+    o.update_state(state, (21.0,))
+    assert o._targets == (21.5,)  # that was still the old target
+    o.update_state(state, (22.0,))
+    o._own_target_timer.timeout.emit()
+    assert o._targets == (22.0,)  # a thermostat with whole degrees rounded it
+    o.adjust_temp(0.5)
+    o._own_target_timer.timeout.emit()
+    assert o._targets == (22.5,)  # nothing came in: a slow one is not set back
 
 
 def test_climate_non_positive_step_falls_back(qtbot):
@@ -151,10 +180,14 @@ def test_climate_update_state_reads_modes(qtbot):
     assert o._hvac_modes == ['off', 'cool'] and o._fan_modes == ['high']
 
 
-@pytest.mark.parametrize("geo", [TARGET, WIDE])
+FOUR_COLUMNS = QRect(10, 10, 384, 168)
+THERMOSTAT = {'hvac_modes': ['off', 'heat', 'cool'], 'fan_modes': ['low', 'high'], 'fan_mode': 'low'}
+
+
+@pytest.mark.parametrize("geo", [FOUR_COLUMNS, TARGET, WIDE])
 def test_climate_renders_and_buttons_work(qtbot, geo):
     o = add(qtbot, ClimateOverlay())
-    o.start_morph(START, geo, 20.0, "Heat", current_state={'state': 'heat', 'attributes': {}})
+    o.start_morph(START, geo, (20.0,), "Heat", current_state={'state': 'heat', 'attributes': THERMOSTAT})
     settle(qtbot, o)
     values, modes, fans = [], [], []
     o.value_changed.connect(values.append)
@@ -162,23 +195,51 @@ def test_climate_renders_and_buttons_work(qtbot, geo):
     o.fan_changed.connect(fans.append)
     click(qtbot, o, o._btn_plus_click)
     click(qtbot, o, o._btn_minus_click)
-    assert values == [20.5, 20.0]
-    if o._mode_btns:
-        rect, mode = o._mode_btns[-1]
-        click(qtbot, o, rect)
-        assert modes == [mode] and o._current_hvac_mode == mode
-    if o._fan_btns:
-        rect, mode = o._fan_btns[-1]
-        click(qtbot, o, rect)
-        assert fans == [mode]
+    assert values == [(20.5,), (20.0,)]
+    assert [mode for _, mode in o._mode_btns] == ['off', 'heat', 'cool']
+    click(qtbot, o, o._mode_btns[2][0])
+    assert modes == ['cool'] and o._current_hvac_mode == 'cool'
+    click(qtbot, o, o._fan_btns[1][0])
+    assert fans == ['high']
+
+
+def test_climate_shows_only_what_the_thermostat_has(qtbot):
+    o = add(qtbot, ClimateOverlay())
+    o.start_morph(START, TARGET, (20.0,), "Air", current_state={'state': 'cool', 'attributes': THERMOSTAT})
+    settle(qtbot, o)
+    # The same card, now for a radiator that is off.
+    o.start_morph(START, TARGET, (), "Bath", current_state={'state': 'off', 'attributes': {'hvac_modes': ['off']}})
+    settle(qtbot, o)
+    got = []
+    o.value_changed.connect(got.append)
+    assert o._btn_plus_click.isNull() and o._btn_minus_click.isNull() and o._fan_btns == []
+    o.adjust_temp(0.5)
+    assert got == []
 
 
 def test_climate_close_button_closes(qtbot):
     o = add(qtbot, ClimateOverlay())
-    o.start_morph(START, TARGET, 20.0, "Heat")
+    o.start_morph(START, TARGET, (20.0,), "Heat")
     settle(qtbot, o)
     with qtbot.waitSignal(o.finished, timeout=5000):
         click(qtbot, o, o._btn_close)
+
+
+@pytest.mark.parametrize("rtl", [False, True])
+def test_controls_stay_inside_the_card_and_apart(qtbot, monkeypatch, rtl):
+    monkeypatch.setattr(ov, 'is_rtl', lambda: rtl)
+    modes = ['off', 'heat_cool', 'heat', 'cool', 'dry', 'fan_only', 'auto']
+    fans = ['auto', 'quiet', 'low', 'medium', 'high', 'turbo']
+    o = add(qtbot, ClimateOverlay())
+    state = {'state': 'cool', 'attributes': {'hvac_modes': modes, 'fan_modes': fans, 'fan_mode': 'low'}}
+    o.start_morph(START, FOUR_COLUMNS, (19.0, 24.5), "Living room", current_state=state)
+    settle(qtbot, o)
+    assert len(o._hot) == 3 + 7 + 6
+    for i, rect in enumerate(o._hot):
+        assert o.rect().contains(rect)
+        assert not any(rect.intersects(other) for other in o._hot[i + 1 :])
+    assert (o._btn_close.center().x() < 192) is rtl
+    assert (o._mode_btns[0][0].x() > o._mode_btns[-1][0].x()) is rtl
 
 
 def test_printer_state_parsing_tolerates_garbage(qtbot):
@@ -195,25 +256,42 @@ def test_printer_state_parsing_tolerates_garbage(qtbot):
             },
         }
     )
-    assert (o._hotend_actual, o._bed_actual, o._progress) == (0.0, 0.0, 55.5)
+    assert (o._hotend_actual, o._bed_actual, o._progress) == (None, None, 55.5)
     assert o._time_remaining == '1h' and o._printer_source_unit == 'C'
 
 
 @pytest.mark.parametrize(
-    "state,color",
+    "tile_type,state,color",
     [
-        ("printing", "#4caf50"),
-        ("heating", "#4caf50"),
-        ("paused", "#ff9800"),
-        ("error", "#f44336"),
-        ("offline", "#f44336"),
-        ("idle", "#2196f3"),
+        ('3d_printer', 'Printing', '#ff6d00'),
+        ('3d_printer', 'idle', None),
+        ('3d_printer', 'error', ov.TONE_COLOURS['alert']),
+        ('vacuum', 'cleaning', '#ff6d00'),
+        ('vacuum', 'docked', None),
+        ('alarm_control_panel', 'triggered', ov.TONE_COLOURS['alert']),
     ],
 )
-def test_printer_state_colors(qtbot, state, color):
+def test_card_has_the_colour_of_the_tile(qtbot, tile_type, state, color):
     o = add(qtbot, PrinterOverlay())
-    o._state = state.upper()
-    assert o._state_color().name() == color
+    assert o._colour_of(tile_type, state) == color
+
+
+@pytest.mark.parametrize(
+    "state,can_pause,can_stop,shown",
+    [
+        ('printing', True, True, (True, True)),
+        ('paused', True, True, (True, True)),
+        ('printing', False, True, (False, True)),
+        ('idle', True, True, (False, False)),
+        ('unavailable', True, True, (False, False)),
+    ],
+)
+def test_printer_buttons_are_there_only_when_they_do_something(qtbot, state, can_pause, can_stop, shown):
+    o = add(qtbot, PrinterOverlay())
+    o.configure_actions(can_pause, can_stop)
+    o.start_morph(START, FOUR_COLUMNS, "Printer", current_state={'state': state, 'attributes': {'hotend_actual': 20}})
+    settle(qtbot, o)
+    assert (not o._btn_pause.isNull(), not o._btn_stop.isNull()) == shown
 
 
 def test_printer_pause_resume_and_stop_confirmation(qtbot):
@@ -304,19 +382,17 @@ def test_robot_overlay_actions(qtbot, cls, active, start):
     o.grab()
     click(qtbot, o, o._btn_start_pause)
     assert got == [start, cls.DOCK_ACTION, 'pause']
-    assert o._battery_level == -1.0
 
 
 def test_robot_overlay_invalid_battery_and_hover(qtbot):
     o = add(qtbot, MowerOverlay())
     o.update_state({'state': 'mowing', 'attributes': {'battery_level': 'x'}})
-    assert o._battery_level == -1.0
     o.start_morph(START, TARGET, "Bot")
     settle(qtbot, o)
     qtbot.mouseMove(o, o._btn_dock.center())
-    assert o._hover_dock is True
+    assert o._hovered == o._btn_dock and o.cursor().shape() == Qt.CursorShape.PointingHandCursor
     o.leaveEvent(None)
-    assert o._hover_dock is False
+    assert o._hovered.isNull() and o.cursor().shape() == Qt.CursorShape.ArrowCursor
 
 
 def test_robot_overlay_close_button(qtbot):

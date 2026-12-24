@@ -1,9 +1,11 @@
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from PyQt6.QtGui import QFont, QFontMetrics
 
+from core.localization_manager import init_localization
 from core.utils import SYSTEM_FONT
 from ui.widgets import tile_text
 
@@ -106,3 +108,64 @@ def test_wrap_breaks_between_words_and_says_when_it_had_to_cut(qapp):
 )
 def test_printer_state(state, normal):
     assert tile_text.printer_state(state) == normal
+
+
+def test_climate_card_text_from_long_to_short():
+    state = climate('heat', target=21.5, current=20.4, action='heating')
+    # The target is the one on the card, which can be newer than Home Assistant's.
+    assert tile_text.climate_card_text(state, '22°', 'C') == ('20.4° · Heating to 22°', '20.4° → 22°', '20.4°')
+    assert tile_text.climate_card_text(climate('off', current=17), '', 'C') == ('17° · Off', '17°')
+    assert tile_text.climate_card_text(climate('heat', current=20), '', 'F') == ('68° · Heat', '68°')
+    assert tile_text.climate_card_text(climate('off'), '', 'C') == ('Off',)
+
+
+@pytest.mark.parametrize(
+    "btn_type,attrs,percent",
+    [
+        ('switch', {'brightness': 127}, 50),
+        ('curtain', {'current_position': 60, 'brightness': 1}, 60),
+        ('fan', {'percentage': 33}, 33),
+        ('switch', {'brightness': None}, None),
+        ('curtain', {}, None),
+    ],
+)
+def test_percent(btn_type, attrs, percent):
+    assert tile_text.percent(btn_type, attrs) == percent
+
+
+def test_forecast_days_are_local_days_from_today_on():
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    entries = [
+        # As Home Assistant sends them: in UTC, where a local day can begin on the day before.
+        {'datetime': (midnight + timedelta(days=i)).astimezone(timezone.utc).isoformat(), 'temperature': 20.6 + i}
+        for i in (-1, 0, 1)
+    ]
+    entries[2] |= {'templow': 3, 'condition': 'rainy', 'precipitation_probability': 80}
+    today, tomorrow = tile_text.forecast_days([{'datetime': 'x'}, {}, *entries], '°C', 'celsius')
+    assert today.is_today and not tomorrow.is_today
+    assert (today.high, today.low, today.rain) == ('21°', '', '')
+    assert (tomorrow.high, tomorrow.low, tomorrow.rain, tomorrow.condition) == ('22°', '3°', '80%', 'rainy')
+    assert tomorrow.name == (midnight + timedelta(days=1)).strftime('%a')  # the tests run in English
+    assert tile_text.forecast_days(None, None, None) == []
+
+
+@pytest.mark.parametrize("lang,name", [('de', 'Mo'), ('sr', 'pon'), ('zh-TW', '週一'), ('no', 'man')])
+def test_forecast_days_have_names_in_the_apps_language(lang, name):
+    init_localization(lang)
+    monday = tile_text.forecast_days([{'datetime': '2035-01-01T12:00:00+00:00'}], '°C', 'celsius')[0]
+    assert monday.name == name
+
+
+@pytest.mark.parametrize("level,text", [(82, '82%'), ('15', '15%'), (130, '100%'), ('x', None), (None, None)])
+def test_battery_reading(level, text):
+    assert [reading for _, reading in tile_text.battery_reading({'battery_level': level})] == ([text] if text else [])
+
+
+def test_large_text_shrinks_before_it_is_replaced(qapp):
+    def width(text, pixels):
+        return QFontMetrics(tile_text.text_font(pixels)).horizontalAdvance(text)
+
+    long, short = '1342.55 kWh', '1343'
+    assert tile_text.fit_large((long, short), width(long, 24)) == (long, 24)
+    assert tile_text.fit_large((long, short), width(long, 20) - 1)[0] == short
+    assert tile_text.fit_large((long,), width(long, 20) - 1) == ('', 0)

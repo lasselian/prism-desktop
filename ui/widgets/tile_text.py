@@ -1,12 +1,17 @@
-"""What a tile says: the state in words, and whether it is doing something worth a colour. No widgets here."""
+"""What tiles and cards say: the state in words, values, and whether it is worth a colour. No widgets here."""
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFontMetrics, QTextLayout, QTextOption
+from dataclasses import dataclass
+from datetime import date, datetime
 
-from core.localization_manager import is_rtl, t
-from core.temperature_utils import format_temperature
+from PyQt6.QtCore import QLocale, Qt
+from PyQt6.QtGui import QFont, QFontMetrics, QTextLayout, QTextOption
+
+from core.localization_manager import current_language, is_rtl, t
+from core.temperature_utils import convert_temperature, format_temperature
+from core.utils import SYSTEM_FONT
+from ui.icons import get_icon
 
 # Home Assistant states with a translation under "tile_state"
 _WORDS = frozenset(
@@ -81,6 +86,57 @@ def printer_state(state) -> str:
     return 'error' if 'error' in state else _PRINTER_STATES.get(state, state)
 
 
+def percent(btn_type: str, attrs: dict) -> int | None:
+    """0 to 100: how bright a light is, how far a cover is open, how fast a fan runs."""
+    key, full = {'curtain': ('current_position', 100), 'fan': ('percentage', 100)}.get(btn_type, ('brightness', 255))
+    try:
+        return round(float(attrs[key]) * 100 / full)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class Day:
+    """One day of a weather forecast, ready to show."""
+
+    name: str
+    condition: str
+    high: str
+    low: str
+    rain: str
+    is_today: bool
+
+
+def forecast_days(forecasts, source_unit, unit_preference) -> list[Day]:
+    def degrees(value):
+        text = format_temperature(value, source_unit, unit_preference, precision=0, fallback='')
+        return text.rstrip('CF') if value is not None else ''
+
+    # Qt has Serbian in Cyrillic; the app's is in Latin letters.
+    locale = QLocale({'sr': 'sr-Latn'}.get(current_language(), current_language()))
+    days = []
+    for entry in forecasts or ():
+        try:
+            # The time is often in UTC, where a local day starts on the day before.
+            day = datetime.fromisoformat(entry['datetime'].replace('Z', '+00:00')).astimezone().date()
+        except (AttributeError, KeyError, ValueError):
+            continue
+        if day < date.today():
+            continue
+        rain = entry.get('precipitation_probability')
+        days.append(
+            Day(
+                locale.standaloneDayName(day.isoweekday(), QLocale.FormatType.ShortFormat).rstrip('.'),
+                entry.get('condition') or '',
+                degrees(entry.get('temperature')),
+                degrees(entry.get('templow')),
+                f"{rain:.0f}%" if rain else '',
+                day == date.today(),
+            )
+        )
+    return days
+
+
 def climate_activity(state_obj: dict) -> str:
     """'heating', 'cooling', 'on' (idle, drying, fan...) or 'off'."""
     mode = state_obj.get('state')
@@ -113,17 +169,71 @@ def climate_text(label: str, state_obj: dict, unit_preference) -> tuple[str, tup
         return text.rstrip('CF')
 
     name = f"{label} {degrees('current_temperature')}".strip()
-    activity = climate_activity(state_obj)
-    if activity == 'off':
-        return name, (state_word(state_obj.get('state') or 'off'),)
     target = degrees('temperature')
     if not target and degrees('target_temp_low') and degrees('target_temp_high'):
         target = f"{degrees('target_temp_low')}–{degrees('target_temp_high')}"
-    if not target:
-        return name, (state_word(state_obj['state']),)
+    return name, _climate_state(state_obj, target)
+
+
+def climate_card_text(state_obj: dict, target: str, unit: str) -> tuple:
+    """('16° · Heating to 21.5°', '16° → 21.5°', '16°'); target is the one on the card, which can be newer."""
+    attrs = state_obj.get('attributes') or {}
+    room = convert_temperature(attrs.get('current_temperature'), attrs.get('temperature_unit'), unit)
+    states = _climate_state(state_obj, target)
+    if room is None:
+        return states
+    room = f"{room:.1f}".removesuffix('.0') + '°'
+    return f"{room} · {states[0]}", *(f"{room} {text}" for text in states[1:] if text.startswith('→')), room
+
+
+def _climate_state(state_obj: dict, target: str) -> tuple:
+    activity = climate_activity(state_obj)
+    if activity == 'off' or not target:
+        return (state_word(state_obj.get('state') or 'off'),)
     key = {'heating': 'heating_to', 'cooling': 'cooling_to'}.get(activity, 'set_to')
     short = f"→ {target}" if activity != 'on' and not is_rtl() else target
-    return name, (t(f'tile_state.{key}', temp=target), short)
+    return t(f'tile_state.{key}', temp=target), short
+
+
+def weather_readings(attrs: dict) -> list[tuple[str, str]]:
+    """Humidity and wind, where Home Assistant has them; km/h is shown in m/s."""
+    readings = []
+    if attrs.get('humidity') is not None:
+        readings.append((get_icon('water-percent'), f"{attrs['humidity']}%"))
+    unit = attrs.get('wind_speed_unit', 'km/h')
+    try:
+        wind = float(attrs['wind_speed'])
+        text = f"{round(wind / 3.6, 1)} m/s" if unit == 'km/h' else f"{wind:g} {unit}"
+        readings.append((get_icon('weather-windy'), text))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return readings
+
+
+def battery_reading(attrs: dict) -> list[tuple[str, str]]:
+    try:
+        level = max(0, min(100, float(attrs['battery_level'])))
+    except (KeyError, TypeError, ValueError):
+        return []
+    tens = round(level / 10) * 10
+    icon = 'battery-alert' if level <= 20 else 'battery' if tens == 100 else f'battery-{tens}'
+    return [(get_icon(icon), f"{level:.0f}%")]
+
+
+def text_font(pixels: int, weight=QFont.Weight.Normal) -> QFont:
+    font = QFont(SYSTEM_FONT)
+    font.setPixelSize(pixels)
+    font.setWeight(weight)
+    return font
+
+
+def fit_large(candidates, width: float, largest: int = 34) -> tuple[str, int]:
+    """(text, pixels): a value in large type; the first candidate that fits, as large as it can be."""
+    for text in filter(None, candidates):
+        for pixels in (34, 28, 24, 20):
+            if pixels <= largest and QFontMetrics(text_font(pixels)).horizontalAdvance(text) <= width:
+                return text, pixels
+    return '', 0
 
 
 def fit(candidates, metrics: QFontMetrics, width: int) -> tuple[str, bool]:

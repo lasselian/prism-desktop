@@ -150,7 +150,7 @@ def test_dimmer_open_sets_initial_value_from_brightness(dash, om, qtbot):
     dash.update_entity_state('light.a', {'state': 'on', 'attributes': {'brightness': 127}})
     om.start_dimmer(btn(dash, 'light.a').slot, rect_of(dash, 'light.a'), btn(dash, 'light.a').config)
     assert om.dimmer_overlay.isVisible() and om.any_overlay_open()
-    assert om.dimmer_overlay._value == 49
+    assert om.dimmer_overlay._value == 50
     assert om._active_dimmer_entity == 'light.a'
 
 
@@ -206,7 +206,7 @@ def test_volume_release_sends_fraction(om, emitted):
 def test_climate_actions_require_active_entity(om, emitted):
     om.on_climate_mode_changed('heat')
     om.on_climate_fan_changed('low')
-    om.on_climate_value_changed(21)
+    om.on_climate_value_changed((21,))
     om.process_pending_climate()
     assert emitted == []
 
@@ -215,7 +215,7 @@ def test_climate_actions_emit_services(om, emitted):
     om._active_climate_entity = 'climate.c'
     om.on_climate_mode_changed('cool')
     om.on_climate_fan_changed('high')
-    om.on_climate_value_changed(22.5)
+    om.on_climate_value_changed((22.5,))
     om.process_pending_climate()
     services = {c["service"]: c["service_data"] for c in emitted}
     assert services["climate.set_hvac_mode"] == {"hvac_mode": "cool"}
@@ -227,9 +227,51 @@ def test_climate_temperature_converted_to_source_unit(dash, om, emitted):
     dash.update_entity_state('climate.c', {'state': 'heat', 'attributes': {'temperature_unit': '°F'}})
     om.set_temperature_unit_preference('celsius')
     om._active_climate_entity = 'climate.c'
-    om.on_climate_value_changed(20)
+    om.on_climate_value_changed((20,))
     om.process_pending_climate()
-    assert emitted[0]["service_data"]["temperature"] == pytest.approx(68, abs=0.5)
+    assert emitted[0]["service_data"] == {"temperature": pytest.approx(68)}
+    om.on_climate_value_changed((20, 25))
+    om.process_pending_climate()
+    assert emitted[1]["service_data"] == {"target_temp_low": pytest.approx(68), "target_temp_high": pytest.approx(77)}
+
+
+@pytest.mark.parametrize(
+    "attrs,targets",
+    [
+        ({'temperature': 68}, (20,)),
+        ({'temperature': None, 'target_temp_low': 68, 'target_temp_high': 77}, (20, 25)),
+        ({'temperature': None}, ()),
+        ({}, ()),
+    ],
+)
+def test_climate_card_never_invents_a_target(dash, om, attrs, targets):
+    om.set_temperature_unit_preference('celsius')
+    state = {'state': 'heat', 'attributes': {'temperature_unit': '°F', **attrs}}
+    dash.update_entity_state('climate.c', state)
+    b = btn(dash, 'climate.c')
+    om.start_climate(b.slot, rect_of(dash, 'climate.c'), b.config)
+    assert om.climate_overlay._targets == pytest.approx(targets)
+
+
+def test_climate_press_just_before_closing_is_sent(om, emitted):
+    om._active_climate_entity = 'climate.c'
+    om.on_climate_value_changed((21.5,))
+    om.on_climate_finished()
+    assert [c["service_data"] for c in emitted] == [{"temperature": 21.5}]
+    om.process_pending_climate()
+    assert len(emitted) == 1
+
+
+def test_weather_card_opens_at_once_and_gets_the_forecast_later(dash, om):
+    b = btn(dash, 'climate.c')
+    om.start_weather(b.slot, rect_of(dash, 'climate.c'), {'entity_id': 'weather.home'}, None)
+    assert om.weather_overlay.isVisible() and om.weather_overlay._forecasts is None
+    dash.set_forecast('weather.other', [{'condition': 'rainy'}])
+    assert om.weather_overlay._forecasts is None
+    days = [{'condition': 'sunny'}]
+    dash.set_forecast('weather.home', days)
+    dash.set_forecast('weather.home', [])  # a failed request
+    assert om.weather_overlay._forecasts == days and dash._forecasts['weather.home'] == days
 
 
 def test_climate_open_and_close_cycle(dash, om, qtbot):

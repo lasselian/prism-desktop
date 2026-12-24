@@ -119,6 +119,7 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj.tray_manager = None
     obj._pin_lock = asyncio.Lock()
     obj._media_art_cache = {}
+    obj._forecast_times = {}
     obj._camera_cache = {}
     obj._image_pic_paths = {}
     obj._welcome_banner = None
@@ -507,6 +508,35 @@ def test_state_change_routes_media_art_and_images(app, monkeypatch, main_mod):
     assert len(tasks) == 3
     assert app.dashboard.media == [('media_player.tv2', None)]
     assert app.dashboard.updates[-1] == ('sensor.t', False) and app.dashboard.updates[0][1] is True
+
+
+async def test_forecast_is_fetched_once_in_a_while(app, monkeypatch, main_mod):
+    asked, forecasts, clock = [], [{'condition': 'sunny'}], [1000.0]
+
+    async def get_weather_forecast(entity_id, kind):
+        asked.append(entity_id)
+        return forecasts
+
+    app.ha_client = SimpleNamespace(get_weather_forecast=get_weather_forecast)
+    app.dashboard.set_forecast = lambda entity_id, days: app.dashboard.updates.append((entity_id, days))
+    tasks = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', tasks.append)
+    monkeypatch.setattr(main_mod.time, 'monotonic', lambda: clock[0])
+
+    async def change(seconds_later):
+        clock[0] += seconds_later
+        app.on_state_changed('weather.home', {'state': 'sunny', 'attributes': {}})
+        while tasks:
+            await tasks.pop()
+
+    await change(0)
+    assert app.dashboard.updates[-1] == ('weather.home', forecasts)
+    await change(60)
+    assert len(asked) == 1
+    forecasts = []  # Home Assistant isn't ready
+    await change(main_mod.FORECAST_MAX_AGE)
+    await change(1)
+    assert len(asked) == 3  # so it was asked again at the next change
 
 
 async def _noop():

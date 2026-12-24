@@ -5,7 +5,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap
 
 from core.localization_manager import init_localization
-from ui.icons import Icons, load_mdi_font
+from ui.icons import Icons, load_mdi_font, weather_icon
 from ui.theme_manager import ThemeManager
 from ui.widgets import dashboard_button as db
 from ui.widgets import dashboard_button_painter as painter_mod
@@ -192,10 +192,98 @@ def test_weather_state_stored_and_rendered(make):
     assert not b.grab().isNull()
 
 
-def test_weather_emoji_known_and_unknown(make):
+def _forecast(days=5):
+    """From yesterday on: Home Assistant can still have yesterday's just after midnight."""
+    noon = datetime.now().astimezone().replace(hour=12)
+    return [
+        {
+            'datetime': (noon + timedelta(days=i - 1)).isoformat(),
+            'condition': 'rainy',
+            'temperature': 10 + i,
+            'templow': i,
+        }
+        for i in range(days + 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    "span,days,state,headline",
+    [((1, 1), 0, '17.3°C', ''), ((2, 1), 0, '17.3°C', ''), ((1, 2), 0, '', '17.3°C'), ((2, 2), 3, '11° / 1°', '17.3°')],
+)
+def test_weather_tile_shows_more_when_it_is_larger(make, span, days, state, headline):
+    b = make(cfg('weather', span_x=span[0], span_y=span[1]))
+    b.set_spans(*span)
+    b._forecasts = {'weather.x': _forecast()}  # the dashboard has them; here the tile is its own window
+    attrs = {'temperature': 17.3, 'temperature_unit': '°C', 'humidity': 60, 'wind_speed': 10}
+    b.set_weather_state({'state': 'sunny', 'attributes': attrs})
+    assert (len(b.forecast), b.state_label.text(), b.headline[0]) == (days, state, headline)
+    assert len(b.readings) == (2 if span[0] == 2 else 0)
+    assert not any(day.is_today for day in b.forecast)
+    assert not b.grab().isNull()
+
+
+def test_large_weather_tile_without_a_forecast_shows_the_temperature(make):
     b = make(cfg('weather'))
-    assert b._get_weather_emoji('sunny')
-    assert b._get_weather_emoji('definitely-not-weather')
+    b.set_spans(2, 2)
+    b.set_weather_state({'state': 'sunny', 'attributes': {'temperature': 20, 'temperature_unit': '°C'}})
+    assert b.headline[0].startswith('20') and b.forecast == [] and b.state_label.text() == ''
+
+
+@pytest.mark.parametrize(
+    "btype,state,attrs,wide,tall",
+    [
+        ('switch', 'on', {'brightness': 180}, 'On · 71%', '71%'),
+        ('switch', 'on', {}, 'On', ''),
+        ('switch', 'off', {'brightness': 180}, 'Off', ''),
+        ('fan', 'on', {'percentage': 66}, 'On · 66%', '66%'),
+        ('curtain', 'open', {'current_position': 60}, 'Open · 60%', '60%'),
+        ('curtain', 'closed', {'current_position': 0}, 'Closed', ''),
+    ],
+)
+def test_larger_tiles_show_how_bright_open_or_fast(make, btype, state, attrs, wide, tall):
+    b = make(cfg(btype))
+    b.apply_ha_state({'state': state, 'attributes': attrs})
+    assert '%' not in b.state_label.text()  # 1x1
+    b.set_spans(2, 1)
+    b.update_content()
+    assert b.state_label.text() == wide
+    b.set_spans(2, 2)
+    b.update_content()
+    assert b.headline[0] == tall and '%' not in b.state_label.text()
+    assert not b.grab().isNull()
+
+
+def test_a_change_of_brightness_alone_redraws_the_tile(make):
+    b = make(cfg('switch'))
+    b.set_spans(2, 2)
+    b.apply_ha_state({'state': 'on', 'attributes': {'brightness': 180}})
+    b.apply_ha_state({'state': 'on', 'attributes': {'brightness': 51}})
+    assert b.headline[0] == '20%'
+
+
+def test_large_climate_tile_is_a_dial(make):
+    b = make(cfg('climate'))
+    b.set_spans(2, 2)
+    attrs = {'min_temp': 10, 'max_temp': 30, 'current_temperature': 20, 'temperature': 25, 'temperature_unit': '°C'}
+    b.apply_ha_state({'state': 'heat', 'attributes': attrs})
+    assert b.arc == (0.5, (0.75,)) and b.arc_text == ('20°',) and b.name_label.text() == 'Thing'
+    b.apply_ha_state({'state': 'off', 'attributes': attrs})
+    assert b.arc == (0.5, ())
+    b.apply_ha_state({'state': 'heat', 'attributes': {'temperature': 25, 'temperature_unit': '°C'}})
+    assert b.arc is None  # it doesn't say how warm the room is
+    assert not b.grab().isNull()
+
+
+@pytest.mark.parametrize("btype,state", [('vacuum', 'docked'), ('lawn_mower', 'mowing')])
+def test_wide_robot_tile_shows_its_battery(make, btype, state):
+    b = make(cfg(btype))
+    b.set_spans(2, 1)
+    b.apply_ha_state({'state': state, 'attributes': {'battery_level': 82}})
+    assert [text for _, text in b.readings] == ['82%']
+
+
+def test_weather_icon_known_and_unknown():
+    assert weather_icon('sunny') != weather_icon('cloudy') == weather_icon('definitely-not-weather')
 
 
 def test_reset_state_restores_defaults(make):
