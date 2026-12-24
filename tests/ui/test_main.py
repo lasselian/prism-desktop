@@ -49,6 +49,7 @@ class FakeDash:
         self.focus = []
         self.refreshed = 0
         self.toggled = []
+        self.raised = 0
         self.cache_applied = 0
         self._visible = False
         self.connect_screen = FakeConnectScreen()
@@ -82,6 +83,12 @@ class FakeDash:
 
     def toggle(self, geo):
         self.toggled.append(geo)
+
+    def is_open(self):
+        return self._visible
+
+    def bring_to_front(self):
+        self.raised += 1
 
     show_toast = show_confirm = lambda *a, **k: None
 
@@ -217,6 +224,14 @@ def test_local_commands_route(app, monkeypatch):
     app._handle_local_command("assist")
     app._handle_local_command("bogus")
     assert calls == ["t", "a"]
+
+
+def test_show_in_the_tray_menu_never_closes_an_open_window(app):
+    app._show_dashboard()
+    assert len(app.dashboard.toggled) == 1
+    app.dashboard._visible = True
+    app._show_dashboard()
+    assert len(app.dashboard.toggled) == 1 and app.dashboard.raised == 1
 
 
 def test_toggle_dashboard_applies_camera_cache_only_when_hidden(app):

@@ -608,6 +608,7 @@ class PrismDesktopApp(QObject):
             on_left_click=self._toggle_dashboard, on_quit=self._quit, theme=self.theme_manager.get_effective_theme()
         )
         self.tray_manager.start()
+        self.tray_manager.signals.show_clicked.connect(self._show_dashboard)
         self.tray_manager.signals.reset_position_clicked.connect(self.dashboard.reset_window_position)
         self.tray_manager.set_reset_position_visible(self.dashboard.window_move_available())
 
@@ -928,6 +929,14 @@ class PrismDesktopApp(QObject):
                 self.dashboard.apply_camera_cache(self._camera_cache)
             self._assist_opened_dashboard = False
             self.dashboard.toggle(self._tray_geometry())
+
+    @pyqtSlot()
+    def _show_dashboard(self):
+        """The tray menu's "Show": unlike a click on the icon, it never closes an open window."""
+        if self.dashboard and self.dashboard.is_open():
+            self.dashboard.bring_to_front()
+        else:
+            self._toggle_dashboard()
 
     @pyqtSlot()
     def _quit(self):

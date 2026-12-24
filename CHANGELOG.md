@@ -56,6 +56,8 @@
 
 ### Fixes
 
+- The window no longer disappears when it gets the focus on GNOME with the Blur my Shell extension set to blur app windows, and Glass UI off.
+- *Show dashboard* in the tray menu no longer closes a window that is already open.
 - A new tile no longer starts with the shortcut, display style and other settings of the tile you edited last.
 - A keyboard shortcut or quick search can no longer unlock a door. They still lock it; to unlock, hold the lock's tile on the dashboard. Before, one key press was enough.
 - An unlocked door now shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.

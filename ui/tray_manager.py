@@ -23,6 +23,7 @@ class TraySignals(QObject):
     """Qt signals for tray icon events."""
 
     left_clicked = pyqtSignal()
+    show_clicked = pyqtSignal()
     quit_clicked = pyqtSignal()
     reset_position_clicked = pyqtSignal()
 
@@ -137,7 +138,7 @@ class TrayManager:
         self._menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._menu.setStyleSheet(self._menu_stylesheet())
         show_action = self._menu.addAction(t("tray.show_dashboard"))
-        show_action.triggered.connect(lambda _checked=False: self.signals.left_clicked.emit())
+        show_action.triggered.connect(lambda _checked=False: self.signals.show_clicked.emit())
         # "Reset window position" is only in the menu while the window can be
         # moved (see set_reset_position_visible), so the default menu is unchanged.
         self._reset_pos_action = QAction(t("tray.reset_position"), self._menu)

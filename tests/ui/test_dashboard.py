@@ -786,11 +786,16 @@ def test_resize_drag_measures_in_stable_coordinates(dash, monkeypatch, qt_platfo
     assert (point.x(), point.y()) == expected
 
 
-@pytest.mark.parametrize('qt_platform, calls', [('xcb', [0.5]), ('wayland', [])])
-def test_window_opacity_is_left_alone_on_wayland(dash, monkeypatch, qt_platform, calls):
+@pytest.mark.parametrize(
+    'qt_platform, gnome, calls', [('xcb', False, [0.5]), ('xcb', True, []), ('wayland', False, [])]
+)
+def test_window_opacity_is_left_alone_on_wayland_and_gnome(dash, monkeypatch, qt_platform, gnome, calls):
     from PyQt6.QtWidgets import QApplication
 
+    import ui.dashboard as dashboard_mod
+
     seen = []
+    monkeypatch.setattr(dashboard_mod, 'is_gnome_wayland_session', lambda: gnome)
     monkeypatch.setattr(QApplication, 'platformName', staticmethod(lambda: qt_platform))
     monkeypatch.setattr(dash, 'setWindowOpacity', seen.append)
     dash.set_anim_progress(0.5)

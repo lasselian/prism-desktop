@@ -87,7 +87,12 @@ from ui.visuals.dashboard_effects import (
 )
 from ui.utils.key_events import event_matches_shortcut
 from ui.utils.kwin_blur import attach_kwin_blur
-from ui.utils.wayland_blur import attach_wayland_blur, is_compositor_blur_active, is_native_wayland_blur_active
+from ui.utils.wayland_blur import (
+    attach_wayland_blur,
+    is_compositor_blur_active,
+    is_gnome_wayland_session,
+    is_native_wayland_blur_active,
+)
 from ui.utils.wayland_stage import WaylandStageWindow
 
 logger = logging.getLogger(__name__)
@@ -1875,16 +1880,20 @@ class Dashboard(WindowMoveMixin, QWidget):
         self._trigger_button_entry_animations()
 
     def toggle(self, tray_geometry: QRect | None = None):
-        if self._wayland_stage is not None:
-            if self._wayland_stage.is_showing():
-                self.close_animated()
-            else:
-                self.show_near_tray(tray_geometry=tray_geometry)
-            return
-        if self.isVisible() and self.windowOpacity() > 0.1:
+        if self.is_open():
             self.close_animated()
         else:
             self.show_near_tray(tray_geometry=tray_geometry)
+
+    def is_open(self) -> bool:
+        if self._wayland_stage is not None:
+            return self._wayland_stage.is_showing()
+        return self.isVisible() and self.windowOpacity() > 0.1
+
+    def bring_to_front(self):
+        self._raise_stage()
+        self.raise_()
+        self.activateWindow()
 
     def show_for_assist(self, tray_geometry: QRect | None = None):
         """Show the window at full opacity with no entrance animation, so a
@@ -2084,8 +2093,9 @@ class Dashboard(WindowMoveMixin, QWidget):
     def set_anim_progress(self, val):
         self._anim_progress = val
 
-        # 1. Opacity (QtWayland has none, and warns on every call)
-        if not QApplication.platformName().startswith('wayland'):
+        # 1. Opacity (QtWayland has none, and warns on every call). Not on GNOME: Blur my Shell keeps the
+        # opacity a window opens with and puts it back on focus, so a fade from 0 made Prism invisible.
+        if not QApplication.platformName().startswith('wayland') and not is_gnome_wayland_session():
             self.setWindowOpacity(val)
 
         # 2. Slide relative to the tray edge.

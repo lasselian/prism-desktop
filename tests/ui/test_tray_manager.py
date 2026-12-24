@@ -92,7 +92,8 @@ def test_menu_actions_emit_signals(qapp, monkeypatch):
     FakeTray.instances = []
     monkeypatch.setattr(tm_mod, 'QSystemTrayIcon', FakeTray)
     shown, quit_ = [], []
-    t = TrayManager(on_left_click=lambda: shown.append(1), on_quit=lambda: quit_.append(1))
+    t = TrayManager(on_quit=lambda: quit_.append(1))
+    t.signals.show_clicked.connect(lambda: shown.append(1))
     t.start()
     acts = [a for a in t._menu.actions() if not a.isSeparator()]
     acts[0].trigger()
