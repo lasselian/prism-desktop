@@ -6,34 +6,34 @@ from PyQt6.QtGui import QColor, QLinearGradient, QPainterPath, QPen, QPolygonF, 
 from core.localization_manager import is_rtl
 
 # Home Assistant's condition: (colour at the top, at the bottom, what is in the sky from back to front).
-# White text stands on the lower half, so that is the darker one.
+# White text stands on the lower half, so that is the darker one. Muted, so that tiles that are on stand out more.
 SKIES = {
-    'sunny': ('#3f97ea', '#1560ad', 'sun'),
-    'clear-night': ('#2f3f82', '#0e1434', 'stars moon'),
-    'partlycloudy': ('#4a90d0', '#235f9c', 'sun cloud'),
-    'cloudy': ('#7288a0', '#44566b', 'far_cloud cloud'),
-    'fog': ('#7d8994', '#4c5863', 'fog'),
-    'windy': ('#5491ad', '#2a6480', 'wind'),
-    'windy-variant': ('#5d8299', '#33566b', 'far_cloud wind'),
-    'rainy': ('#5a7690', '#2c4258', 'cloud rain'),
-    'pouring': ('#4a6178', '#22354a', 'far_cloud cloud rain'),
-    'snowy': ('#7f9dbb', '#466788', 'cloud snow'),
-    'snowy-rainy': ('#6b87a1', '#3a566f', 'cloud sleet'),
-    'hail': ('#5a7690', '#2c4258', 'cloud snow'),
-    'lightning': ('#56537f', '#25233f', 'far_cloud bolt cloud'),
-    'lightning-rainy': ('#4a4a72', '#22223c', 'rain bolt cloud'),
+    'sunny': ('#3a6e9f', '#224e7c', 'sun'),
+    'clear-night': ('#313b63', '#1e2236', 'stars moon'),
+    'partlycloudy': ('#406a90', '#2a4d72', 'sun cloud'),
+    'cloudy': ('#586574', '#3d4856', 'far_cloud cloud'),
+    'fog': ('#5e666d', '#424951', 'fog'),
+    'windy': ('#466a7c', '#2e5062', 'wind'),
+    'windy-variant': ('#4b6270', '#334856', 'far_cloud wind'),
+    'rainy': ('#4a5b6b', '#2f3d4b', 'cloud rain'),
+    'pouring': ('#404f5d', '#293542', 'far_cloud cloud rain'),
+    'snowy': ('#5f7184', '#3e5266', 'cloud snow'),
+    'snowy-rainy': ('#536575', '#374858', 'cloud sleet'),
+    'hail': ('#4a5b6b', '#2f3d4b', 'cloud snow'),
+    'lightning': ('#474661', '#2b2b3c', 'far_cloud bolt cloud'),
+    'lightning-rainy': ('#40415a', '#292a3a', 'rain bolt cloud'),
 }
 
 
 def draw_sky(painter, rect: QRectF, condition: str):
-    """The scene is a square as high as the tile, at the end across from the text; only the sky is wider."""
+    """The scene is in the upper corner across from the text, which "-12°C" doesn't reach; only the sky is wider."""
     top, bottom, scene = SKIES[condition]
     painter.fillRect(rect, _fade(rect.top(), rect.bottom(), top, bottom))
     painter.save()
     painter.translate(rect.left() if is_rtl() else rect.right(), rect.top())
-    unit = rect.height() / 100
+    unit = rect.height() / 118
     painter.scale(-unit if is_rtl() else unit, unit)
-    painter.translate(-100, 0)
+    painter.translate(-98, 6)
     painter.setPen(Qt.PenStyle.NoPen)
     for part in scene.split():
         painter.save()
@@ -63,23 +63,23 @@ def _glow(painter, centre: QPointF, radius: float, color: QColor):
 
 def _sun(painter):
     centre = QPointF(73, 29)
-    _glow(painter, centre, 52, _white(95))
-    painter.setBrush(_fade(13, 45, '#ffe58f', '#ffbd3d'))
+    _glow(painter, centre, 44, _white(50))
+    painter.setBrush(_fade(13, 45, '#f2d793', '#dfae5c'))
     painter.drawEllipse(centre, 16, 16)
 
 
 def _moon(painter):
-    _glow(painter, QPointF(72, 30), 40, QColor(210, 220, 255, 60))
+    _glow(painter, QPointF(72, 30), 40, QColor(210, 220, 255, 35))
     disc, shadow = QPainterPath(), QPainterPath()
     disc.addEllipse(QPointF(72, 30), 15, 15)
     shadow.addEllipse(QPointF(79, 25), 13, 13)
-    painter.setBrush(QColor('#f6f1d8'))
+    painter.setBrush(QColor('#e2ddc9'))
     painter.drawPath(disc.subtracted(shadow))
 
 
 def _stars(painter):
     for x, y, radius in ((14, 16, 0.9), (33, 31, 0.7), (47, 12, 1.1), (91, 55, 0.9), (4, 40, 0.7), (50, 50, 0.8)):
-        painter.setBrush(_white(200))
+        painter.setBrush(_white(150))
         painter.drawEllipse(QPointF(x, y), radius, radius)
 
 
@@ -96,22 +96,22 @@ def _draw_cloud(painter, x: float, y: float, width: float, top: QColor, bottom: 
 
 
 def _cloud(painter):
-    _draw_cloud(painter, 36, 23, 54, QColor('#ffffff'), QColor('#d3dfeb'))
+    _draw_cloud(painter, 36, 23, 54, QColor('#dfe5eb'), QColor('#b3bfcb'))
 
 
 def _far_cloud(painter):
-    _draw_cloud(painter, 62, 11, 44, _white(120), _white(70))
+    _draw_cloud(painter, 62, 11, 44, _white(75), _white(45))
 
 
 def _rain(painter, drops=((49, 62), (59, 66), (69, 62), (79, 66))):
-    painter.setPen(QPen(_white(170), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.setPen(QPen(_white(130), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     for x, y in drops:
         painter.drawLine(QPointF(x, y), QPointF(x - 3, y + 8))
 
 
 def _snow(painter, flakes=((44, 65), (54, 74), (64, 65), (74, 74), (84, 65))):
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(_white(230))
+    painter.setBrush(_white(180))
     for x, y in flakes:
         painter.drawEllipse(QPointF(x, y), 1.7, 1.7)
 
@@ -122,19 +122,19 @@ def _sleet(painter):
 
 
 def _bolt(painter):
-    painter.setBrush(QColor('#ffd65c'))
+    painter.setBrush(QColor('#e3c067'))
     points = ((63, 48), (54, 66), (62, 66), (57, 82), (73, 61), (64, 61), (70, 48))
     painter.drawPolygon(QPolygonF([QPointF(*point) for point in points]))
 
 
 def _fog(painter):
-    for x, y, width, alpha in ((34, 18, 50, 80), (48, 29, 60, 120), (26, 40, 62, 100), (52, 51, 40, 70)):
+    for x, y, width, alpha in ((34, 18, 50, 55), (48, 29, 60, 80), (26, 40, 62, 70), (52, 51, 40, 50)):
         painter.setBrush(_white(alpha))
         painter.drawRoundedRect(QRectF(x, y, width, 5), 2.5, 2.5)
 
 
 def _wind(painter):
-    painter.setPen(QPen(_white(215), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.setPen(QPen(_white(150), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     for x, y, end, radius in ((36, 32, 70, 7), (28, 41, 82, 8), (42, 50, 64, 6)):
         path = QPainterPath(QPointF(x, y))

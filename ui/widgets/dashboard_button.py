@@ -1054,10 +1054,10 @@ class DashboardButton(QFrame):
             unit, preference = attrs.get('temperature_unit'), self.temperature_unit_preference
             return format_temperature(attrs.get('temperature', '--'), unit, preference, precision=precision)
 
-        state, headline = temperature(1), (temperature(1).rstrip('CF'),)
+        state, headline = temperature(1), (temperature(0),)
         icon = weather_icon(state_obj.get('state', 'unknown'))
         if self.sky:
-            icon, headline = '', (temperature(0).rstrip('CF'),)  # no decimals: it is there to look at
+            icon = ''
         if self.span_y >= 2:
             state = ''  # in large type
         elif self.span_x >= 2:

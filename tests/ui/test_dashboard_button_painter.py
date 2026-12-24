@@ -198,7 +198,7 @@ WARM = {'temperature': 17.3, 'temperature_unit': '°C', 'humidity': 60, 'wind_sp
 
 @pytest.mark.parametrize(
     "span,state,headline,readings",
-    [((1, 1), '17.3°C', '', 0), ((2, 1), '17.3°C', '', 2), ((1, 2), '', '17.3°', 0), ((2, 2), '', '17°', 0)],
+    [((1, 1), '17.3°C', '', 0), ((2, 1), '17.3°C', '', 2), ((1, 2), '', '17°C', 0), ((2, 2), '', '17°C', 0)],
 )
 def test_weather_tile(make, span, state, headline, readings):
     b = make(cfg('weather'))
