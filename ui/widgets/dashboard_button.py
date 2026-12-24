@@ -1187,6 +1187,8 @@ class DashboardButton(QFrame):
         self._show_tile(btn_type, icon, self._state_word(btn_type))
 
     def _state_word(self, btn_type: str) -> str:
+        if self.config.get('entity_id', '').startswith(('button.', 'input_button.')):
+            return ''  # their state is the time of the last press
         # "off" is also what a tile starts with, and a lock is never off: nothing is known about it yet.
         never_off = btn_type in ('lock', 'curtain', 'vacuum', 'lawn_mower', 'alarm_control_panel')
         return tile_text.state_word('unknown' if never_off and self._state == 'off' else self._state)

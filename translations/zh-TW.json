@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "請我喝杯咖啡",
   "button_editor.title_add": "新增按鈕",
   "button_editor.title_edit": "編輯按鈕",
+  "button_editor.search_placeholder": "搜尋裝置…",
+  "button_editor.more_options": "更多選項",
   "button_editor.cancel_btn": "取消",
   "button_editor.save_btn": "儲存",
   "button_editor.section.configuration": "設定",

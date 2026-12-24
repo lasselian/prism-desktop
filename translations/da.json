@@ -113,6 +113,8 @@
   "settings.support.bmc_btn": "Køb mig en kop kaffe",
   "button_editor.title_add": "Tilføj knap",
   "button_editor.title_edit": "Rediger knap",
+  "button_editor.search_placeholder": "Søg efter en enhed…",
+  "button_editor.more_options": "Flere indstillinger",
   "button_editor.cancel_btn": "Annuller",
   "button_editor.save_btn": "Gem",
   "button_editor.section.configuration": "KONFIGURATION",

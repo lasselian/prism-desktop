@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Offrimi un caffè",
   "button_editor.title_add": "Aggiungi pulsante",
   "button_editor.title_edit": "Modifica pulsante",
+  "button_editor.search_placeholder": "Cerca un dispositivo…",
+  "button_editor.more_options": "Altre opzioni",
   "button_editor.cancel_btn": "Annulla",
   "button_editor.save_btn": "Salva",
   "button_editor.section.configuration": "CONFIGURAZIONE",

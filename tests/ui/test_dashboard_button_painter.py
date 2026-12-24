@@ -561,3 +561,9 @@ def test_small_gauge_shows_its_name(make):
         make(cfg('widget', display_style='gauge', label='')),
     )
     assert with_name.grab().toImage() != without.grab().toImage()
+
+
+def test_a_button_entity_does_not_show_when_it_was_last_pressed(make):
+    b = make(cfg('switch', entity_id='input_button.doorbell'))
+    b.apply_ha_state({'state': '2026-01-01T10:00:00+00:00', 'attributes': {}})
+    assert b.name_label.text() == 'Thing' and b.state_label.isHidden()

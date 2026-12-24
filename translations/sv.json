@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Bjud mig på en kaffe",
   "button_editor.title_add": "Lägg till knapp",
   "button_editor.title_edit": "Redigera knapp",
+  "button_editor.search_placeholder": "Sök efter en enhet…",
+  "button_editor.more_options": "Fler alternativ",
   "button_editor.cancel_btn": "Avbryt",
   "button_editor.save_btn": "Spara",
   "button_editor.section.configuration": "KONFIGURATION",

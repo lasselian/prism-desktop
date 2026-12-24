@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "קנו לי קפה",
   "button_editor.title_add": "הוספת כפתור",
   "button_editor.title_edit": "עריכת כפתור",
+  "button_editor.search_placeholder": "חיפוש מכשיר…",
+  "button_editor.more_options": "אפשרויות נוספות",
   "button_editor.cancel_btn": "ביטול",
   "button_editor.save_btn": "שמירה",
   "button_editor.section.configuration": "תצורה",

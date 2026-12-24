@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Offrez-moi un café",
   "button_editor.title_add": "Ajouter un bouton",
   "button_editor.title_edit": "Modifier le bouton",
+  "button_editor.search_placeholder": "Rechercher un appareil…",
+  "button_editor.more_options": "Plus d’options",
   "button_editor.cancel_btn": "Annuler",
   "button_editor.save_btn": "Enregistrer",
   "button_editor.section.configuration": "CONFIGURATION",

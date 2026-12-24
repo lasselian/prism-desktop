@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Kupi mi kafu",
   "button_editor.title_add": "Dodaj novo dugme",
   "button_editor.title_edit": "Edituj dugme",
+  "button_editor.search_placeholder": "Pretraži uređaje…",
+  "button_editor.more_options": "Još opcija",
   "button_editor.cancel_btn": "Poništi",
   "button_editor.save_btn": "Sačuvaj",
   "button_editor.section.configuration": "KONFIGURACIJA",

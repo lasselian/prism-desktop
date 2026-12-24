@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Me pague um café",
   "button_editor.title_add": "Adicionar Botão",
   "button_editor.title_edit": "Editar Botão",
+  "button_editor.search_placeholder": "Procurar um dispositivo…",
+  "button_editor.more_options": "Mais opções",
   "button_editor.cancel_btn": "Cancelar",
   "button_editor.save_btn": "Guardar",
   "button_editor.section.configuration": "CONFIGURAÇÃO",

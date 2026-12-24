@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Kauf mir einen Kaffee",
   "button_editor.title_add": "Schaltfläche hinzufügen",
   "button_editor.title_edit": "Schaltfläche bearbeiten",
+  "button_editor.search_placeholder": "Gerät suchen…",
+  "button_editor.more_options": "Weitere Optionen",
   "button_editor.cancel_btn": "Abbrechen",
   "button_editor.save_btn": "Speichern",
   "button_editor.section.configuration": "KONFIGURATION",

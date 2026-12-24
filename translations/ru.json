@@ -125,6 +125,8 @@
   "settings.support.bmc_btn": "Купить мне кофе",
   "button_editor.title_add": "Добавить кнопку",
   "button_editor.title_edit": "Редактировать кнопку",
+  "button_editor.search_placeholder": "Найти устройство…",
+  "button_editor.more_options": "Дополнительные параметры",
   "button_editor.cancel_btn": "Отмена",
   "button_editor.save_btn": "Сохранить",
   "button_editor.section.configuration": "КОНФИГУРАЦИЯ",

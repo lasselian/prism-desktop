@@ -10,8 +10,15 @@
 - Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
 - White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
 
+### Easier to add a tile
+
+- Press **+** and search for the device. Prism picks the right type and name, and the tile uses the icon it has in Home Assistant. Change the name or colour if you like, and press **Save**.
+- Everything else, such as the type, display style and shortcut, is under **More options**. A 3D printer or *Pin Window* tile has its own button below the list.
+- Button entities (`button`) can now be tiles. Tiles for `input_button` helpers did nothing when pressed; now they press the button.
+
 ### Fixes
 
+- A new tile no longer starts with the shortcut, display style and other settings of the tile you edited last.
 - A keyboard shortcut or quick search can no longer unlock a door. They still lock it; to unlock, hold the lock's tile on the dashboard. Before, one key press was enough.
 - An unlocked door now shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
 - Tiles whose device is offline have their own look, a dashed outline and the word *Offline*, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.

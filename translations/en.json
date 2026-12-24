@@ -131,6 +131,8 @@
   "settings.support.bmc_btn": "Buy me a coffee",
   "button_editor.title_add": "Add Button",
   "button_editor.title_edit": "Edit Button",
+  "button_editor.search_placeholder": "Search for a device…",
+  "button_editor.more_options": "More options",
   "button_editor.cancel_btn": "Cancel",
   "button_editor.save_btn": "Save",
   "button_editor.section.configuration": "CONFIGURATION",

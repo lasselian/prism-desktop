@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Osta minulle kahvi",
   "button_editor.title_add": "Lisää painike",
   "button_editor.title_edit": "Muokkaa painiketta",
+  "button_editor.search_placeholder": "Etsi laitetta…",
+  "button_editor.more_options": "Lisää asetuksia",
   "button_editor.cancel_btn": "Peruuta",
   "button_editor.save_btn": "Tallenna",
   "button_editor.section.configuration": "MÄÄRITYKSET",

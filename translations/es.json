@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "Invítame a un café",
   "button_editor.title_add": "Añadir botón",
   "button_editor.title_edit": "Editar botón",
+  "button_editor.search_placeholder": "Buscar un dispositivo…",
+  "button_editor.more_options": "Más opciones",
   "button_editor.cancel_btn": "Cancelar",
   "button_editor.save_btn": "Guardar",
   "button_editor.section.configuration": "CONFIGURACIÓN",

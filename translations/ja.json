@@ -109,6 +109,8 @@
   "settings.support.bmc_btn": "コーヒーをおごってください",
   "button_editor.title_add": "ボタンを追加",
   "button_editor.title_edit": "ボタンを編集",
+  "button_editor.search_placeholder": "デバイスを検索…",
+  "button_editor.more_options": "その他のオプション",
   "button_editor.cancel_btn": "キャンセル",
   "button_editor.save_btn": "保存",
   "button_editor.section.configuration": "設定",
