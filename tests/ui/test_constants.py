@@ -6,12 +6,12 @@ from ui import constants as c
 def test_calculate_width_matches_documented_formula():
     for cols in (1, 2, 4, 6):
         inner = cols * c.BUTTON_WIDTH + (cols - 1) * c.BUTTON_SPACING
-        expected = inner + c.GRID_MARGIN_LEFT + c.GRID_MARGIN_RIGHT + 2 * c.ROOT_MARGIN
+        expected = inner + c.GRID_MARGIN_LEFT + c.GRID_MARGIN_RIGHT + 2 * (c.ROOT_MARGIN + c.WINDOW_BORDER)
         assert c.calculate_width(cols) == expected
 
 
 def test_calculate_width_default_cols_value():
-    assert c.calculate_width(c.DEFAULT_COLS) == 4 * 90 + 3 * 8 + 24 + 20
+    assert c.calculate_width(c.DEFAULT_COLS) == 4 * 90 + 3 * 8 + 24 + 22
 
 
 def test_calculate_width_grows_by_button_plus_spacing_per_column():
@@ -19,7 +19,7 @@ def test_calculate_width_grows_by_button_plus_spacing_per_column():
 
 
 def test_calculate_width_single_column_has_no_spacing():
-    assert c.calculate_width(1) == c.BUTTON_WIDTH + 24 + 20
+    assert c.calculate_width(1) == c.BUTTON_WIDTH + 24 + 22
 
 
 @pytest.mark.parametrize(
@@ -27,7 +27,6 @@ def test_calculate_width_single_column_has_no_spacing():
     [
         "GLASS_MIN_INTERVAL_MS",
         "GLASS_MAX_INTERVAL_MS",
-        "ANIM_DURATION_ENTRANCE",
         "BUTTON_HEIGHT",
         "FOOTER_HEIGHT",
         "RESIZE_MARGIN",

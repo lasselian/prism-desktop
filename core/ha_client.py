@@ -7,6 +7,7 @@ from typing import AsyncIterator, Optional, Tuple
 import aiohttp
 from yarl import URL
 
+from core.localization_manager import t
 from core.utils import keep_task
 
 SERVICE_CALL_TIMEOUT = 10  # seconds
@@ -133,7 +134,7 @@ class HAClient:
         Returns (success, message).
         """
         if not self.url or not self.token:
-            return False, "URL and token are required"
+            return False, t("settings.ha.missing_fields")
 
         try:
             # One-off session so the test always uses the currently configured
@@ -143,22 +144,18 @@ class HAClient:
                 session.get(f"{self.url}/api/", timeout=5) as response,
             ):
                 if response.status == 200:
-                    return True, "Connected"
+                    return True, t("settings.ha.connected")
                 elif response.status == 401:
-                    return False, "Invalid access token"
+                    return False, t("settings.ha.invalid_token")
                 else:
-                    return False, f"HTTP {response.status}"
+                    return False, t("settings.ha.connection_error", detail=f"HTTP {response.status}")
         except asyncio.TimeoutError:
             self.logger.error("Connection test timed out")
-            return False, "Connection timed out"
-        except aiohttp.ClientError as e:
-            detail = str(e) or type(e).__name__
-            self.logger.error(f"Connection test error: {detail}")
-            return False, f"Connection error: {detail}"
+            return False, t("settings.ha.timed_out")
         except Exception as e:
             detail = str(e) or type(e).__name__
             self.logger.error(f"Connection test error: {detail}")
-            return False, f"Error: {detail}"
+            return False, t("settings.ha.connection_error", detail=detail)
 
     async def get_entities(self) -> list[dict]:
         """Fetch all entities."""
@@ -328,8 +325,8 @@ class HAClient:
 
     async def call_service(
         self, domain: str, service: str, entity_id: Optional[str] = None, data: Optional[dict] = None
-    ) -> bool:
-        """Call a service."""
+    ) -> bool | None:
+        """Call a service. None when there was no answer in time: a long script may still be running."""
         try:
             payload = dict(data or {})
             if entity_id:
@@ -340,6 +337,9 @@ class HAClient:
                 f"{self.url}/api/services/{domain}/{service}", json=payload, timeout=SERVICE_CALL_TIMEOUT
             ) as response:
                 return response.status == 200
+        except asyncio.TimeoutError:
+            self.logger.error(f"No answer in time to {domain}.{service}")
+            return None
         except Exception as e:
             self.logger.error(f"Service call failed for {domain}.{service}: {e}")
             return False

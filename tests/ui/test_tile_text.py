@@ -68,7 +68,7 @@ def test_climate_text_leads_with_the_room_temperature():
     )
     ranged = climate('heat_cool', current=21, action='idle', target_temp_low=19, target_temp_high=24)
     assert tile_text.climate_text('Hall', ranged, None) == ('Hall 21°', ('Set to 19°–24°', '19°–24°'))
-    assert tile_text.climate_text('Hall', climate('fan_only', current=21), None) == ('Hall 21°', ('Fan only',))
+    assert tile_text.climate_text('Hall', climate('fan_only', current=21), None) == ('Hall 21°', ('Fan',))
     assert tile_text.climate_text('Hall', {}, None) == ('Hall', ('Off',))
 
 

@@ -20,12 +20,6 @@ FOOTER_HEIGHT = 26
 FOOTER_MARGIN_BOTTOM = 12
 PAGE_INDICATOR_WIDTH = 72
 
-# Animation Timings
-ANIM_DURATION_ENTRANCE = 1500
-ANIM_DURATION_HEIGHT = 400
-ANIM_DURATION_WIDTH = 400
-ANIM_DURATION_BORDER = 1500
-
 # Glass UI live capture (self-limiting frame rate)
 GLASS_MIN_INTERVAL_MS = 33  # Fastest refresh: ~30 FPS cap
 GLASS_MAX_INTERVAL_MS = 200  # Slowest refresh floor: ~5 FPS on struggling machines
@@ -33,14 +27,15 @@ GLASS_WORK_BUDGET = 0.5  # Capture may use at most this fraction of a frame inte
 
 # Root layout margins (each side)
 ROOT_MARGIN = 10
+WINDOW_BORDER = 1  # The line around the window, inside the root margin
 RESIZE_MARGIN = 20  # Width of invisible resize handles (increased for better grip)
 
 
 def calculate_width(cols: int) -> int:
     """Calculate the total window width for a given number of columns.
 
-    Layout: root margin (10) + grid margin left (12) + buttons + spacing + grid margin right (12) + root margin (10)
+    Layout, on each side of the buttons: root margin (10) + border (1) + grid margin (12)
     Buttons: cols * BUTTON_WIDTH + (cols - 1) * BUTTON_SPACING
     """
     inner = cols * BUTTON_WIDTH + (cols - 1) * BUTTON_SPACING
-    return inner + GRID_MARGIN_LEFT + GRID_MARGIN_RIGHT + (ROOT_MARGIN * 2)
+    return inner + GRID_MARGIN_LEFT + GRID_MARGIN_RIGHT + (ROOT_MARGIN + WINDOW_BORDER) * 2

@@ -13,6 +13,12 @@ from cryptography.x509.oid import NameOID
 from core import token_storage
 from core import ha_websocket as hw
 from core.ha_client import HAClient
+from core.localization_manager import init_localization
+
+
+@pytest.fixture(autouse=True)
+def english():
+    init_localization('en')
 
 
 @pytest.fixture

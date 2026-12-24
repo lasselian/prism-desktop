@@ -2,6 +2,7 @@ import pytest
 from PyQt6.QtCore import Qt, QRect, QPoint
 from PyQt6.QtGui import QColor, QPixmap
 
+from ui import motion
 from ui.widgets import overlays as ov
 from ui.widgets.overlays import (
     BaseOverlay,
@@ -22,10 +23,9 @@ WIDE = QRect(10, 10, 520, 200)
 
 @pytest.fixture(autouse=True)
 def fast_animations(monkeypatch):
-    monkeypatch.setattr(ov, 'MORPH_OPEN_DURATION', 20)
-    monkeypatch.setattr(ov, 'MORPH_CLOSE_DURATION', 20)
-    monkeypatch.setattr(ov, 'CONTENT_FADE_DURATION', 20)
-    monkeypatch.setattr(ov, 'BORDER_SPIN_DURATION', 40)
+    for name in ('OPEN', 'CHANGE', 'TOUCH'):
+        monkeypatch.setattr(motion, name, 20)
+    monkeypatch.setattr(motion, 'GLOW', 40)
 
 
 def add(qtbot, widget):

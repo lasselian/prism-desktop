@@ -1,13 +1,14 @@
 import copy
 
 import pytest
-from PyQt6.QtCore import QRect, QPoint
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
+from PyQt6.QtGui import QKeyEvent
 
 from ui.dashboard import Dashboard
 from ui.managers.grid_manager import GridManager, VirtualButton
 from ui.managers import overlay_manager as om_mod
 from ui.theme_manager import ThemeManager
-from ui.widgets import overlays as ov
+from ui import motion
 
 CFGS = [
     {'type': 'switch', 'entity_id': 'light.a', 'label': 'A', 'row': 0, 'col': 0},
@@ -19,8 +20,8 @@ CFGS = [
 
 @pytest.fixture(autouse=True)
 def fast_overlays(monkeypatch):
-    for name in ('MORPH_OPEN_DURATION', 'MORPH_CLOSE_DURATION', 'CONTENT_FADE_DURATION'):
-        monkeypatch.setattr(ov, name, 20)
+    for name in ('OPEN', 'CHANGE', 'TOUCH'):
+        monkeypatch.setattr(motion, name, 20)
 
 
 @pytest.fixture
@@ -383,3 +384,48 @@ def test_fade_opacity_for_coverage_bounds():
     none = f(QRect(0, 0, 100, 100), QRect(500, 500, 20, 20))
     assert 0.0 <= full <= 1.0 and none == 1.0
     assert full < none
+
+
+def press(widget, key, text=''):
+    widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text))
+
+
+@pytest.fixture
+def alarm_keypad(dash, om, qtbot):
+    b = btn(dash, 'alarm_control_panel.h')
+    b.config['label'] = 'H'
+    om.start_alarm(b.slot, rect_of(dash, 'alarm_control_panel.h'), b.config)
+    card = om.alarm_overlay
+    qtbot.waitUntil(lambda: card.get_content_opacity() >= 1.0, timeout=5000)
+    card.configure_code(True, True)
+    card._request_action('disarm')
+    return card
+
+
+def test_the_alarm_code_can_be_typed(dash, om, alarm_keypad):
+    sent = []
+    alarm_keypad.action_requested.connect(lambda action, code: sent.append((action, code)))
+    # A tile with the same key as its shortcut must not fire while a code is typed
+    clicked = []
+    for b in dash.buttons:
+        b.clicked.connect(clicked.append)
+    dash.buttons[0].config['custom_shortcut'] = {'enabled': True, 'value': '1'}
+    for digit in '129':
+        press(dash, getattr(Qt.Key, f'Key_{digit}'), digit)
+    press(dash, Qt.Key.Key_Backspace)
+    press(dash, Qt.Key.Key_3, '3')
+    press(dash, Qt.Key.Key_Return)
+    assert sent == [('disarm', '123')] and clicked == []
+
+
+def test_escape_goes_back_one_layer_at_a_time(dash, om, alarm_keypad, qtbot):
+    closed = []
+    dash.close_animated = lambda: closed.append(True)
+    press(dash, Qt.Key.Key_1, '1')
+    press(dash, Qt.Key.Key_Escape)
+    assert alarm_keypad.isVisible() and not alarm_keypad._pending_action and alarm_keypad._entered_code == ''
+    press(dash, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not alarm_keypad.isVisible(), timeout=5000)
+    assert closed == []
+    press(dash, Qt.Key.Key_Escape)
+    assert closed == [True]

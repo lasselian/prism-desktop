@@ -220,3 +220,23 @@ async def test_service_errors_propagate_to_caller(dispatcher, ha):
     ha.call_service.side_effect = RuntimeError("down")
     with pytest.raises(RuntimeError):
         await dispatcher.handle_button_click({"entity_id": "switch.a"})
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"entity_id": "switch.a"},
+        {"type": "lock", "entity_id": "lock.a", "action": "lock"},
+        {"type": "vacuum", "entity_id": "vacuum.a"},
+        {"type": "climate", "service": "climate.set_temperature", "entity_id": "climate.a"},
+        {"type": "script", "entity_id": "script.a"},
+    ],
+    ids=lambda c: c["entity_id"],
+)
+async def test_home_assistants_answer_is_passed_on(dispatcher, ha, config, answer):
+    ha.call_service.return_value = answer
+    ha.get_state.return_value = {"state": "docked"}
+    assert await dispatcher.handle_button_click(config) is answer
+    assert await dispatcher.handle_volume_scroll("media_player.a", 0.2) is answer
+    assert await dispatcher.handle_media_command("media_player.a", "media_play_pause") is answer

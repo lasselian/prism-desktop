@@ -29,6 +29,18 @@
 - The weather card opens at once instead of after the forecast has been fetched. It shows up to seven days with the chance of rain, and the names of the days are in your language.
 - **Pause** and **Stop** on the 3D printer card are there only while there is a print to pause or stop.
 
+### One look for the whole app
+
+- Settings, the tile editor, quick search, Assist, menus and notices have the same buttons, fields, corners and text sizes as the tiles. Blue marks the main button and what is chosen, and buttons react to the mouse.
+- Texts say *tile* and *device* everywhere, and no text is in capitals any more.
+- All 16 translations are complete again. Before, up to 79 texts were in English.
+- **Esc** goes back one step: out of the alarm code, out of a card, out of Settings, and then it closes the window. As with **Cancel**, changes in Settings that you didn't save are dropped.
+- **Page Up** and **Page Down** switch pages, an alarm code can be typed on the keyboard, and with **Tab** you can see which button is chosen.
+- Animations follow one rhythm. If you turned animations off in Windows, macOS, KDE or GNOME, Prism doesn't show them either.
+- Gauges and bars glide to a new reading.
+- Prism asks before it removes a tile, and tells you when Home Assistant refuses what you asked for.
+- Tiles in the old standard blue get the new one, the same as the rest of the app.
+
 ### Sign in with your browser
 
 - The first time, the dashboard shows one button: **Connect to Home Assistant**. Press it, sign in in your browser, and Prism is connected. There is no token to create or copy.
@@ -50,12 +62,13 @@
 - Tiles whose device is offline have their own look, a dashed outline and the word *Offline*, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.
 - Scripts, automations and closed blinds, and rain, pouring rain and snow on Linux, show the right icon.
 - Settings and the tile editor scroll when they don't fit on the screen. On a small laptop screen, *Open on startup* was out of reach.
-- Leaving Settings with **Back** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
+- Leaving Settings with **Cancel** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
 - A shortcut recorded in Settings is saved right away, without pressing **Save**.
-- The tile editor says "Edit Button" when you edit a tile, and its switches can be read in the light theme.
+- The tile editor says "Edit tile" when you edit one, and its switches can be read in the light theme.
 - A weather tile shows the right wind speed when Home Assistant doesn't report it in km/h.
 - The forecast shows the right day when Home Assistant sends its times in UTC. Before, every day could be one off.
 - A temperature you set just before closing the thermostat card is no longer lost.
+- A notice that appears no longer closes the card you have open.
 
 ## 1.9.2
 

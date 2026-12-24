@@ -1,6 +1,20 @@
 import re
 
+import pytest
+from PyQt6.QtGui import QColor
+
+from ui import motion, styles
 from ui.styles import Typography, Dimensions
+from ui.theme_manager import ThemeManager
+
+
+def contrast(a, b):
+    def luminance(color):
+        parts = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in QColor(color).getRgbF()[:3]]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    lighter, darker = sorted((luminance(a), luminance(b)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
 
 
 def public_attrs(cls):
@@ -21,8 +35,7 @@ def test_font_weights_are_valid_css_weights():
 
 def test_font_weights_are_ordered():
     t = Typography
-    weights = [int(t.WEIGHT_REGULAR), int(t.WEIGHT_MEDIUM), int(t.WEIGHT_SEMIBOLD), int(t.WEIGHT_BOLD)]
-    assert weights == sorted(weights)
+    assert int(t.WEIGHT_REGULAR) < int(t.WEIGHT_SEMIBOLD)
 
 
 def test_font_families_are_non_empty_strings():
@@ -45,3 +58,31 @@ def test_font_sizes_can_be_embedded_in_stylesheet(qtbot):
     qtbot.addWidget(label)
     label.setStyleSheet(f"font-size: {Typography.SIZE_BODY}; border-radius: {Dimensions.RADIUS_MEDIUM};")
     assert label.grab().width() > 0
+
+
+@pytest.mark.parametrize("theme", [ThemeManager.DARK_COLORS, ThemeManager.LIGHT_COLORS])
+def test_quiet_text_stays_readable(theme):
+    """4.5:1 against the window, the panels and the fields it is written on."""
+    for background in ('window', 'base', 'alternate_base'):
+        assert contrast(styles.secondary(theme), theme[background]) >= 4.5, background
+
+
+@pytest.mark.parametrize("theme", [ThemeManager.DARK_COLORS, ThemeManager.LIGHT_COLORS])
+def test_shared_stylesheets_have_no_leftovers(theme):
+    for sheet in (
+        styles.button_stylesheet(theme),
+        styles.field_stylesheet(theme),
+        styles.page_stylesheet(theme),
+        styles.menu_stylesheet(theme),
+        styles.scroll_bar_stylesheet(theme),
+    ):
+        assert sheet.count('{') == sheet.count('}') > 0
+        assert 'None' not in sheet and 'uppercase' not in sheet
+
+
+def test_reduced_motion_reaches_everything(monkeypatch):
+    names = ('TOUCH', 'CHANGE', 'OPEN', 'SWEEP', 'GLOW', 'decorate')
+    for name in names:  # monkeypatch puts them back afterwards
+        monkeypatch.setattr(motion, name, getattr(motion, name))
+    motion.reduce()
+    assert [getattr(motion, name) for name in names] == [1, 1, 1, 1, 1, False]

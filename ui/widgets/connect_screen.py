@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from core.ha_signin import DEFAULT_ADDRESS
 from core.localization_manager import t
+from ui.styles import Typography, focus_by_keyboard_only, page_stylesheet
 
 
 class ConnectScreen(QWidget):
@@ -28,11 +29,13 @@ class ConnectScreen(QWidget):
         self.address.returnPressed.connect(self._on_button)
         self.address.hide()
         self.button = QPushButton()
+        self.button.setObjectName('primaryBtn')
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.clicked.connect(self._on_button)
         for widget in (self.message, self.address, self.button):
             layout.addWidget(widget)
         layout.addStretch()
+        focus_by_keyboard_only(self)
         self._set_busy(False)
         self._fit()
 
@@ -43,8 +46,8 @@ class ConnectScreen(QWidget):
     def _fit(self):
         """A dashboard of one row has room for the button and either the text or the address."""
         small = self.height() < 130
-        self.layout().setContentsMargins(20, 0 if small else 8, 20, 0 if small else 8)
-        self.layout().setSpacing(4 if small else 10)
+        self.layout().setContentsMargins(12, 0 if small else 8, 12, 0 if small else 8)
+        self.layout().setSpacing(4 if small else 12)
         self.message.setHidden(small and not self.address.isHidden())
         self.address.setToolTip(self.message.text())
 
@@ -76,12 +79,7 @@ class ConnectScreen(QWidget):
         self._fit()
 
     def apply_theme(self, colors: dict):
-        self.setStyleSheet(f"""
-            QLabel {{ color: {colors['text']}; font-size: 13px; background: transparent; }}
-            QLineEdit {{ background: {colors['base']}; color: {colors['text']}; border: 1px solid {colors['border']};
-                border-radius: 8px; padding: 8px 12px; font-size: 13px; }}
-            QLineEdit:focus {{ border-color: {colors['accent']}; }}
-            QPushButton {{ background: {colors['accent']}; color: white; border: none; border-radius: 8px;
-                padding: 10px 16px; font-size: 14px; font-weight: 600; }}
-            QPushButton:hover, QPushButton:focus {{ border: 2px solid {colors['text']}; padding: 8px 14px; }}
-        """)
+        self.setStyleSheet(
+            page_stylesheet(colors)
+            + f'QPushButton#primaryBtn {{ min-height: 36px; max-height: 36px; font-size: {Typography.SIZE_TITLE}; }}'
+        )

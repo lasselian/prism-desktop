@@ -209,13 +209,13 @@ class DashboardButtonPainter:
         elif btn_type == 'input_number':
             _draw_steppers(painter, button)
         elif btn_type == 'widget' and button.config.get('display_style') == 'gauge':
-            _draw_gauge(painter, button, button._gauge_fraction)
+            _draw_gauge(painter, button, button._meter_fraction)
         elif button.arc is not None:
             _draw_gauge(painter, button, *button.arc)
         elif btn_type == 'widget' and button.config.get('display_style') == 'perimeter':
             fill, track = _drawing_colors(button)
             DashboardButtonPainter.draw_perimeter_progress(
-                painter, QRectF(button.rect()), button._perimeter_fraction, fill, track, offset=3
+                painter, QRectF(button.rect()), button._meter_fraction, fill, track, offset=3
             )
         if button.level is not None and not button.name_label.isHidden():
             _draw_level(painter, button)
@@ -674,7 +674,7 @@ def _drawing_colors(button) -> tuple[QColor, QColor]:
     color = button.config.get('color')
     if not color or color.lower() == _DEFAULT_SENSOR_COLOR:  # the "default sensor colour" counts as unset
         color = button.theme_manager.get_colors().get('accent') if button.theme_manager else None
-    return QColor(color or '#4285F4'), track
+    return QColor(color or '#0078d4'), track
 
 
 def shade_picture(painter, rect, stops, color='#000000'):
@@ -926,8 +926,8 @@ def _media_accent(button) -> str:
     if color:
         return color
     if button.theme_manager:
-        return button.theme_manager.get_colors().get('accent', '#4285F4')
-    return "#4285F4"
+        return button.theme_manager.get_colors().get('accent', '#0078d4')
+    return "#0078d4"
 
 
 def _media_play_icon(state: str) -> str:
@@ -986,7 +986,7 @@ def _draw_control(painter, button, icon: str, circle: QRectF):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(0, 0, 0, 120))
         painter.drawEllipse(circle)
-    painter.setFont(get_mdi_font(18 if circle.width() < 40 else 24))
+    painter.setFont(get_mdi_font(24 if circle.width() < 40 else 32))
     painter.setPen(_ink(button.name_label))
     painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, icon)
 

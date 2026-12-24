@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QMenu
 from core.localization_manager import t
 from ui.dashboard import Dashboard
 from ui.theme_manager import ThemeManager
-from ui.widgets import overlays as ov
+from ui import motion
 
 CFGS = [
     {'type': 'camera', 'entity_id': 'camera.front', 'label': 'Front', 'row': 0, 'col': 0},
@@ -26,8 +26,8 @@ CFGS = [
 
 @pytest.fixture(autouse=True)
 def fast_overlays(monkeypatch):
-    for name in ('MORPH_OPEN_DURATION', 'MORPH_CLOSE_DURATION', 'CONTENT_FADE_DURATION'):
-        monkeypatch.setattr(ov, name, 20)
+    for name in ('OPEN', 'CHANGE', 'TOUCH'):
+        monkeypatch.setattr(motion, name, 20)
 
 
 @pytest.fixture

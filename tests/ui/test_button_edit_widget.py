@@ -2,7 +2,7 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 
-from ui.button_edit_widget import ButtonEditWidget, HueSlider
+from ui.button_edit_widget import DEFAULT_COLOR, ButtonEditWidget, HueSlider
 from ui.theme_manager import ThemeManager
 
 ENTITIES = [
@@ -64,7 +64,7 @@ def set_type(w, type_name):
 
 def test_new_button_defaults_to_light_switch(make, qtbot):
     w = make()
-    assert w._current_type() == 'switch' and w.selected_color == '#4285F4'
+    assert w._current_type() == 'switch' and w.selected_color == DEFAULT_COLOR
     cfg = saved_of(w, qtbot)
     assert cfg['slot'] == 3 and cfg['type'] == 'switch' and cfg['entity_id'] == ''
     assert cfg['custom_shortcut'] == {'enabled': False, 'value': ''}
@@ -410,7 +410,7 @@ def rows_shown(w):
     [
         ('kitchen', 'light.kitchen', 'switch', 'Kitchen Light'),
         ('temp', 'sensor.temp', 'widget', 'Temp'),
-        ('print', 'sensor.print_state', 'widget', 'Print State'),
+        ('print', 'sensor.print_state', 'widget', 'Print state'),
         ('hall', 'climate.hall', 'climate', 'Hall'),
     ],
 )
@@ -444,7 +444,7 @@ def test_back_returns_to_the_search_and_then_cancels(make, qtbot):
     w.cancel_btn.click()
     assert w.form_page.isHidden() and not w.picker.isHidden()
     pick(w, qtbot, 'kitchen')
-    assert saved_of(w, qtbot)['color'] == '#4285F4'  # not the grey a sensor gets
+    assert saved_of(w, qtbot)['color'] == DEFAULT_COLOR  # not the grey a sensor gets
     w.cancel_btn.click()
     with qtbot.waitSignal(w.cancelled):
         qtbot.keyClick(w.picker.input, Qt.Key.Key_Escape)
@@ -453,7 +453,7 @@ def test_back_returns_to_the_search_and_then_cancels(make, qtbot):
 def test_search_offers_only_what_can_be_a_tile(make):
     w = make(entities=[*ENTITIES, {'entity_id': 'person.me', 'attributes': {'friendly_name': 'Me'}}])
     names = {w.picker.results.item(i).text() for i in range(w.picker.results.count())}
-    assert names == {'Kitchen Light', 'Fan', 'Temp', 'Print State', 'Go', 'Hall'}
+    assert names == {'Kitchen Light', 'Fan', 'Temp', 'Print state', 'Go', 'Hall'}
 
 
 def test_without_entities_the_form_opens(make, qtbot):

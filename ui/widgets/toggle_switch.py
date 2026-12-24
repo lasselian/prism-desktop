@@ -7,6 +7,8 @@ from PyQt6.QtWidgets import QAbstractButton
 from PyQt6.QtCore import Qt, QRectF, QSize, pyqtProperty, QPropertyAnimation, QEasingCurve
 from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QFontMetrics
 
+from ui import motion
+
 
 class ToggleSwitch(QAbstractButton):
     """
@@ -27,11 +29,12 @@ class ToggleSwitch(QAbstractButton):
         self._pos = 0.0  # 0.0 is off, 1.0 is on
 
         self._anim = QPropertyAnimation(self, b"_slide_pos")
-        self._anim.setDuration(160)
-        self._anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._anim.setDuration(motion.CHANGE)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self.toggled.connect(self._on_toggled)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # a click with the mouse leaves no ring
 
     # ── Properties ───────────────────────────────────────────────────────────
 
@@ -81,6 +84,8 @@ class ToggleSwitch(QAbstractButton):
         t = self._pos
         W, H, PAD = self.W, self.H, self.PAD
         cy = (self.height() - H) / 2
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        x = self.width() - W if rtl else 0  # the switch comes first in both directions
 
         # ── Track color: gray → accent ────────────────────────────────────────
         off = QColor(120, 120, 128)  # neutral gray
@@ -92,11 +97,16 @@ class ToggleSwitch(QAbstractButton):
 
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(track))
-        p.drawRoundedRect(QRectF(0, cy, W, H), H / 2, H / 2)
+        p.drawRoundedRect(QRectF(x, cy, W, H), H / 2, H / 2)
+        if self.hasFocus():
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._text_color, 2))
+            p.drawRoundedRect(QRectF(x + 1, cy + 1, W - 2, H - 2), H / 2 - 1, H / 2 - 1)
+            p.setPen(Qt.PenStyle.NoPen)
 
         # ── Thumb: white circle ───────────────────────────────────────────────
         thumb_d = H - 2 * PAD
-        thumb_x = PAD + t * (W - H)
+        thumb_x = x + PAD + (1 - t if rtl else t) * (W - H)
         thumb_y = cy + PAD
 
         p.setBrush(QBrush(QColor(255, 255, 255)))
@@ -107,11 +117,11 @@ class ToggleSwitch(QAbstractButton):
             p.setPen(QPen(self._text_color))
             p.setFont(self.font())
             p.drawText(
-                W + 8,
+                0 if rtl else W + 8,
                 0,
                 self.width() - W - 8,
                 self.height(),
-                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeading,
                 self.text(),
             )
 

@@ -41,6 +41,29 @@ _DOMAIN_ACTIONS = {
     'lawn_mower': {'type': 'lawn_mower'},
 }
 
+# Entity domains offered for each tile type (types not listed accept any entity)
+ENTITY_DOMAINS = {
+    'alarm_control_panel': {'alarm_control_panel'},
+    'automation': {'automation'},
+    'switch': {'light', 'switch', 'input_boolean', 'button', 'input_button'},
+    'widget': {'sensor', 'binary_sensor', 'number'},
+    'input_number': {'input_number'},
+    'climate': {'climate'},
+    'curtain': {'cover'},
+    'fan': {'fan'},
+    'media_player': {'media_player'},
+    'script': {'script'},
+    'scene': {'scene'},
+    'camera': {'camera', 'image'},
+    'weather': {'weather'},
+    'lock': {'lock'},
+    'lawn_mower': {'lawn_mower'},
+    'vacuum': {'vacuum'},
+    'sun': {'sun'},
+}
+
+TYPE_BY_DOMAIN = {domain: btn_type for btn_type, domains in ENTITY_DOMAINS.items() for domain in domains}
+
 # Opened in the camera picture-in-picture window instead of a service call.
 CAMERA_DOMAIN = 'camera'
 
@@ -60,7 +83,8 @@ def entity_label(entity: dict) -> str:
     name = (entity.get('attributes') or {}).get('friendly_name')
     if name:
         return str(name)
-    return entity_id.split('.', 1)[-1].replace('_', ' ').title()
+    name = entity_id.split('.', 1)[-1].replace('_', ' ')
+    return name[:1].upper() + name[1:]
 
 
 def click_config(entity: dict) -> dict | None:
@@ -117,8 +141,8 @@ _DOMAIN_ICONS = {
     'siren': 'bullhorn',
     'remote': 'remote',
     'group': 'google-circles-communities',
-    'climate': 'thermostat',
-    'cover': ('window-shutter-open', 'window-shutter'),
+    'climate': 'thermometer',
+    'cover': ('blinds-open', 'blinds'),
     'lock': ('lock-open-variant', 'lock'),
     'scene': 'palette',
     'script': 'script-text',

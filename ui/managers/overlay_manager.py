@@ -137,9 +137,28 @@ class OverlayManager(QObject):
         parent.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj is self.parent_widget and event.type() == QEvent.Type.Resize:
+        if obj is self.parent_widget and event.type() == QEvent.Type.Resize and not self._makes_room_for_notice():
             self.close_all_overlays()
         return False
+
+    def _makes_room_for_notice(self) -> bool:
+        """The window grows or shrinks below the tiles, which moves nothing under an open card."""
+        notices = getattr(self.parent_widget, 'notice_center', None)
+        return notices is not None and notices.drawer.running
+
+    def go_back(self) -> bool:
+        """Escape: one step back in the open card; False when none is open."""
+        overlay = self._open_overlay()
+        if overlay is not None:
+            overlay.go_back()
+        return overlay is not None
+
+    def take_key(self, event) -> bool:
+        overlay = self._open_overlay()
+        return overlay is not None and overlay.take_key(event)
+
+    def _open_overlay(self):
+        return next((o for o in self._overlay_finishers if o.isVisible() and not o._is_closing), None)
 
     def _emit_service(self, request: dict):
         """Forward an overlay's service call to the app.
@@ -447,7 +466,7 @@ class OverlayManager(QObject):
 
         # Color
         accent = config.get('color')
-        color = QColor(accent) if accent else QColor("#4285F4")
+        color = QColor(accent) if accent else QColor("#0078d4")
 
         self.dimmer_overlay.set_border_effect(self._border_effect)
         self.dimmer_overlay.start_morph(
@@ -1015,7 +1034,7 @@ class OverlayManager(QObject):
         source_btn = self._button_at(slot)
 
         # Colors
-        base_color, accent_color = self._overlay_colors(config, "#4285F4")
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
 
         start_rect = self._local_rect(global_rect)
 
@@ -1126,7 +1145,7 @@ class OverlayManager(QObject):
         self._active_weather_entity = entity_id
         source_btn = self._button_at(slot)
 
-        base_color, accent_color = self._overlay_colors(config, "#4285F4")
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
 
         start_rect = self._local_rect(global_rect)
 

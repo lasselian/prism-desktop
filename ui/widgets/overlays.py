@@ -28,6 +28,8 @@ from PyQt6.QtGui import (
 from ui.icons import get_icon, get_icon_for_type, get_mdi_font, Icons, weather_font, weather_icon
 from core.temperature_utils import format_temperature
 from core.localization_manager import is_rtl, t
+from ui import motion
+from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
 from ui.widgets import tile_text
 from ui.widgets.dashboard_button_painter import (
     DashboardButtonPainter,
@@ -39,16 +41,9 @@ from ui.widgets.dashboard_button_painter import (
 from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, state_tone
 
 # ── Shared Overlay Animation Constants ──────────────────────────────
-MORPH_OPEN_DURATION = 400  # ms – expand from button
-MORPH_OPEN_EASING = QEasingCurve.Type.OutCubic
-MORPH_CLOSE_DURATION = 400  # ms – shrink back to button
-MORPH_CLOSE_EASING = QEasingCurve.Type.InOutCubic
+CONTENT_FROM = 0.9  # the content fades in once an opening card is this far
 CLOSE_FADE_EXPONENT = 0.5  # painter opacity = progress ** this
 CLOSE_FADE_START = 0.35  # start fading when progress drops below this
-BORDER_SPIN_DURATION = 1300  # ms – rainbow/aurora border animation
-BORDER_SPIN_EASING = QEasingCurve.Type.InOutQuad
-CONTENT_FADE_DURATION = 300  # ms – content fade-in after open
-CONTENT_FADE_EASING = QEasingCurve.Type.OutQuad
 OVERLAY_CORNER_RADIUS = 12  # px – rounded rect radius
 # ────────────────────────────────────────────────────────────────────
 
@@ -78,21 +73,19 @@ class BaseOverlay(QWidget):
         # ── Morph animation ──
         self._morph_progress = 0.0
         self.anim = QPropertyAnimation(self, b"morph_progress")
-        self.anim.setDuration(MORPH_OPEN_DURATION)
-        self.anim.setEasingCurve(MORPH_OPEN_EASING)
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.anim.finished.connect(self.on_anim_finished)
 
         # ── Border spin animation ──
         self._border_progress = 0.0
         self.anim_border = QPropertyAnimation(self, b"border_progress")
-        self.anim_border.setDuration(BORDER_SPIN_DURATION)
-        self.anim_border.setEasingCurve(BORDER_SPIN_EASING)
+        self.anim_border.setDuration(motion.GLOW)
+        self.anim_border.setEasingCurve(QEasingCurve.Type.InOutQuad)
 
         # ── Content fade animation ──
         self._content_opacity = 0.0
         self.content_anim = QPropertyAnimation(self, b"content_opacity")
-        self.content_anim.setDuration(CONTENT_FADE_DURATION)
-        self.content_anim.setEasingCurve(CONTENT_FADE_EASING)
+        self.content_anim.setDuration(motion.TOUCH)
         self.content_anim.setStartValue(0.0)
         self.content_anim.setEndValue(1.0)
 
@@ -128,6 +121,8 @@ class BaseOverlay(QWidget):
             int(self._start_geom.height() + (self._target_geom.height() - self._start_geom.height()) * val),
         )
         self.setGeometry(current_rect)
+        if val >= CONTENT_FROM and not self._is_closing:
+            self._show_content()
         self.update()
 
     morph_progress = pyqtProperty(float, get_morph_progress, set_morph_progress)
@@ -167,8 +162,7 @@ class BaseOverlay(QWidget):
         self.activateWindow()
 
         self.anim.stop()
-        self.anim.setDuration(MORPH_OPEN_DURATION)
-        self.anim.setEasingCurve(MORPH_OPEN_EASING)
+        self.anim.setDuration(motion.OPEN)
         self.anim.setStartValue(0.0)
         self.anim.setEndValue(1.0)
         self.anim.start()
@@ -180,12 +174,12 @@ class BaseOverlay(QWidget):
 
     def close_morph(self):
         self._is_closing = True
+        self.content_anim.stop()
         self._content_opacity = 0.0
         self.update()
 
         self.anim.stop()
-        self.anim.setDuration(MORPH_CLOSE_DURATION)
-        self.anim.setEasingCurve(MORPH_CLOSE_EASING)
+        self.anim.setDuration(motion.CHANGE)
         self.anim.setStartValue(self._morph_progress)
         self.anim.setEndValue(0.0)
         self.anim.start()
@@ -195,7 +189,19 @@ class BaseOverlay(QWidget):
             self.hide()
             self.finished.emit()
         else:
+            self._show_content()
+
+    def _show_content(self):
+        if self._content_opacity < 1.0 and self.content_anim.state() != QPropertyAnimation.State.Running:
             self.content_anim.start()
+
+    def go_back(self):
+        """Escape: one step back, which for most cards means closing."""
+        self.close_morph()
+
+    def take_key(self, event) -> bool:
+        """A key typed while the card is open; True when the card used it."""
+        return False
 
     def set_border_effect(self, effect: str):
         self._border_effect = effect
@@ -301,7 +307,7 @@ class CardOverlay(BaseOverlay):
 
     def _on_press_anim_finished(self):
         if self._press_scale < 1.0:
-            self._press_anim.setDuration(180)
+            self._press_anim.setDuration(motion.CHANGE)
             self._press_anim.setEasingCurve(QEasingCurve.Type.OutBack)
             self._press_anim.setStartValue(self._press_scale)
             self._press_anim.setEndValue(1.0)
@@ -312,7 +318,7 @@ class CardOverlay(BaseOverlay):
     def _trigger_press_anim(self, btn_rect: QRect):
         self._press_rect = btn_rect
         self._press_anim.stop()
-        self._press_anim.setDuration(80)
+        self._press_anim.setDuration(motion.TOUCH)
         self._press_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
         self._press_anim.setStartValue(1.0)
         self._press_anim.setEndValue(self.PRESS_SCALE)
@@ -390,8 +396,7 @@ class CardOverlay(BaseOverlay):
         return QRect(int(self.width() - x - w if is_rtl() else x), int(y), int(w), int(h))
 
     def _muted(self) -> QColor:
-        """For smaller text; the same greys as on the tiles, 4.5:1 or better."""
-        return QColor('#585858' if self._is_light_bg() else '#c4c4c4')
+        return QColor(SECONDARY_ON_LIGHT if self._is_light_bg() else SECONDARY_ON_DARK)
 
     def _colour_of(self, tile_type: str, state: str) -> str | None:
         """The colour the tile has in this state, or None for a tile without one."""
@@ -420,8 +425,7 @@ class CardOverlay(BaseOverlay):
 
     def _draw_icon(self, painter, rect: QRect, icon: str, pixels: int, color: QColor, font: QFont | None = None):
         if font is None:
-            font = get_mdi_font()
-            font.setPixelSize(pixels)
+            font = get_mdi_font(pixels)
         painter.setFont(font)
         painter.setPen(color)
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, icon)
@@ -454,7 +458,7 @@ class CardOverlay(BaseOverlay):
         if color:
             shade, dark_text = readable(color)
             shade = QColor(shade)
-            return shade.lighter(112) if hovered else shade, QColor('#1e1e1e' if dark_text else '#ffffff')
+            return QColor(hover_fill(shade)) if hovered else shade, QColor('#1e1e1e' if dark_text else '#ffffff')
         return self._fg_color((62 if strong else 26) + (18 if hovered else 0)), self._fg_color()
 
     def _draw_round(self, painter, rect: QRect, icon: str, pixels: int):
@@ -569,11 +573,12 @@ class DimmerOverlay(BaseOverlay):
         self.mouseMoveEvent(event)
 
     def mouseMoveEvent(self, event):
-        rect = self.rect()
-        if rect.width() == 0:
+        # Against where the slider will be, not where it is: it grows under the mouse while it opens.
+        track = self._target_geom
+        if track.width() == 0:
             return
-        local_pos = self.mapFromGlobal(event.globalPosition().toPoint())
-        pct = max(0.0, min(1.0, local_pos.x() / rect.width()))
+        x = self.mapToParent(event.position().toPoint()).x() - track.x()
+        pct = max(0.0, min(1.0, x / track.width()))
         if is_rtl():
             pct = 1.0 - pct
         new_val = int(pct * 100)
@@ -628,9 +633,7 @@ class DimmerOverlay(BaseOverlay):
         painter.drawText(rect, far | middle, f"{self._value}%")
         icon_w = 38 if self._icon else 0
         if self._icon:
-            font = get_mdi_font()
-            font.setPixelSize(28)
-            painter.setFont(font)
+            painter.setFont(get_mdi_font(28))
             painter.drawText(rect, near | middle, self._icon)
         font = tile_text.text_font(14, QFont.Weight.DemiBold)
         painter.setFont(font)
@@ -1043,7 +1046,7 @@ class WeatherOverlay(CardOverlay):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = "Weather"
-        self._color = QColor("#4285F4")
+        self._color = QColor("#0078d4")
         self._current_state = {}
         self._forecasts = None  # None while they are being fetched
         self._temperature_unit_preference = "celsius"
@@ -1075,7 +1078,7 @@ class WeatherOverlay(CardOverlay):
         self.update_state(current_state)
         self._forecasts = forecasts
         self._text = text
-        self._color = color or QColor("#4285F4")
+        self._color = color or QColor("#0078d4")
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
@@ -1351,7 +1354,7 @@ class AlarmOverlay(CardOverlay):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = 'Alarm'
-        self._color = QColor("#4285F4")
+        self._color = QColor("#0078d4")
 
         self._state = 'unknown'
         self._available_modes = []  # e.g. ['arm_home', 'arm_away']
@@ -1406,7 +1409,7 @@ class AlarmOverlay(CardOverlay):
         if current_state:
             self.update_state(current_state)
         self._text = label
-        self._color = color or QColor("#4285F4")
+        self._color = color or QColor("#0078d4")
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
@@ -1434,6 +1437,27 @@ class AlarmOverlay(CardOverlay):
             self.action_requested.emit(action, '')
 
     # ── Interaction ──
+
+    def go_back(self):
+        if self._pending_action:
+            self._entered_code = ''
+            self._set_pending_action(None)
+        else:
+            super().go_back()
+
+    def take_key(self, event) -> bool:
+        """The number row, the number pad, Backspace and Enter work the keypad while it shows."""
+        if not self._pending_action:
+            return False
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._press_keypad_key('submit', None)
+        elif event.key() == Qt.Key.Key_Backspace:
+            self._press_keypad_key('back', None)
+        elif event.text() in tuple('0123456789'):
+            self._press_keypad_key('digit', event.text())
+        else:
+            return False
+        return True
 
     def _on_press(self, pos: QPoint):
         for rect, kind, value in self._keypad_btns:

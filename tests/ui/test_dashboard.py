@@ -1172,9 +1172,32 @@ def test_connect_screen_takes_the_place_of_the_grid(dash, qtbot):
     screen = dash.connect_screen
     assert screen.isVisible() and not dash.grid_widget.isVisible()
     assert screen.address.text() == 'http://10.0.0.5:8123'
-    assert not dash._quick_search_available()
+    assert not dash._only_grid_shown()
     screen.show_waiting()
     dash.show_connect_screen(True)  # another setting was saved meanwhile
     assert 'browser window' in screen.message.text()
     dash.show_connect_screen(False)
-    assert not screen.isVisible() and dash.grid_widget.isVisible() and dash._quick_search_available()
+    assert not screen.isVisible() and dash.grid_widget.isVisible() and dash._only_grid_shown()
+
+
+def test_page_keys_and_escape(dash, monkeypatch):
+    dash.show()
+
+    def press(key):
+        dash.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+
+    press(Qt.Key.Key_PageDown)
+    assert dash._current_page == 1
+    press(Qt.Key.Key_PageDown)  # there is no third page
+    assert dash._current_page == 1
+    press(Qt.Key.Key_PageUp)
+    assert dash._current_page == 0
+
+    closed = []
+    monkeypatch.setattr(dash, 'close_animated', lambda: closed.append(True))
+    dash._init_settings_widget(dash.config)
+    dash.show_settings()
+    press(Qt.Key.Key_PageDown)  # scrolls there, and must not change the page behind it
+    assert dash._current_page == 0
+    press(Qt.Key.Key_Escape)
+    assert dash._current_view != 'settings' and closed == []

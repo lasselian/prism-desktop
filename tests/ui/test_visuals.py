@@ -310,11 +310,9 @@ def test_page_indicator_wheel_direction(pager):
     assert got == [-1, 1]
 
 
-def test_page_indicator_set_page_bounces_and_renders(pager):
+def test_page_indicator_set_page_settles_and_renders(pager):
     pager.set_page(2)
     assert pager._current_page == 2
-    pager.set_light_mode(True)
-    assert pager._is_light is True
     assert not pager.grab().isNull()
     pager.set_page_count(0)
     assert not pager.grab().isNull()

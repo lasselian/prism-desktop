@@ -29,6 +29,9 @@ from ui.icons import get_icon, get_mdi_font, Icons, get_icon_for_type, weather_i
 from core.utils import SYSTEM_FONT
 from core.localization_manager import is_rtl, t
 from core.temperature_utils import format_temperature, is_temperature_entity
+from ui import motion
+from ui.styles import round_menu
+from ui.theme_manager import ThemeManager
 from ui.widgets.dashboard_button_painter import (
     WIDE_ARC,
     DashboardButtonPainter,
@@ -366,13 +369,12 @@ class DashboardButton(QFrame):
         # Resize handle animation
         self._resize_handle_opacity = 0.0
         self.resize_anim = QPropertyAnimation(self, b"resize_handle_opacity")
-        self.resize_anim.setDuration(200)  # Fast fade
-        self.resize_anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self.resize_anim.setDuration(motion.TOUCH)
 
         # Input number blink animation
         self._input_blink_opacity = 0.0
         self.input_blink_anim = QPropertyAnimation(self, b"input_blink_opacity")
-        self.input_blink_anim.setDuration(200)
+        self.input_blink_anim.setDuration(motion.CHANGE)
         self.input_blink_anim.setKeyValueAt(0, 0.0)
         self.input_blink_anim.setKeyValueAt(0.5, 0.3)
         self.input_blink_anim.setKeyValueAt(1, 0.0)
@@ -381,13 +383,13 @@ class DashboardButton(QFrame):
         self._content_opacity = 0.0
         self._anim_progress = 0.0
         self.anim = QPropertyAnimation(self, b"anim_progress")
-        self.anim.setDuration(1500)  # Slower, more elegant
+        self.anim.setDuration(motion.GLOW)
         self.anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
 
         # Script pulse animation
         self._pulse_opacity = 0.0
         self.pulse_anim = QPropertyAnimation(self, b"pulse_opacity")
-        self.pulse_anim.setDuration(2000)
+        self.pulse_anim.setDuration(motion.GLOW)
         self.pulse_anim.setKeyValueAt(0, 0.0)
         self.pulse_anim.setKeyValueAt(0.5, 0.8)
         self.pulse_anim.setKeyValueAt(1, 0.0)
@@ -405,22 +407,15 @@ class DashboardButton(QFrame):
             QEasingCurve.Type.OutCubic
         )  # shape of the fade over time: OutCubic = fast at first, then eases out gently (not a constant/linear fade)
 
-        # Perimeter progress animation
-        self._perimeter_fraction = 0.0
-        self.perimeter_anim = QPropertyAnimation(self, b"perimeter_fraction")
-        self.perimeter_anim.setDuration(800)
-        self.perimeter_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        # Gauge entry animation
-        self._gauge_fraction = 0.0
-        self.gauge_anim = QPropertyAnimation(self, b"gauge_fraction")
-        self.gauge_anim.setDuration(800)
-        self.gauge_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        # A sensor's gauge, perimeter or bar: how full it is drawn, on its way to _sensor_fraction
+        self._meter_fraction = 0.0
+        self._meter_sensor = None  # the entity it was last drawn for
+        self.meter_anim = QPropertyAnimation(self, b"meter_fraction")
+        self.meter_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         # Sun entity entry animation
         self._sun_entry_fraction = 1.0
         self.sun_entry_anim = QPropertyAnimation(self, b"sun_entry_fraction")
-        self.sun_entry_anim.setDuration(800)
         self.sun_entry_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         # Bounce animation on click
@@ -480,10 +475,10 @@ class DashboardButton(QFrame):
         _morph_easing = QEasingCurve(QEasingCurve.Type.OutBack)
         _morph_easing.setOvershoot(0.8)
         self.morph_x_anim = QPropertyAnimation(self._morph_eff, b"sx")
-        self.morph_x_anim.setDuration(260)
+        self.morph_x_anim.setDuration(motion.OPEN)
         self.morph_x_anim.setEasingCurve(_morph_easing)
         self.morph_y_anim = QPropertyAnimation(self._morph_eff, b"sy")
-        self.morph_y_anim.setDuration(260)
+        self.morph_y_anim.setDuration(motion.OPEN)
         self.morph_y_anim.setEasingCurve(_morph_easing)
         self.morph_x_anim.finished.connect(self._on_morph_finished)
         self.morph_y_anim.finished.connect(self._on_morph_finished)
@@ -563,14 +558,16 @@ class DashboardButton(QFrame):
 
     input_blink_opacity = pyqtProperty(float, get_input_blink_opacity, set_input_blink_opacity)
 
-    def get_perimeter_fraction(self):
-        return self._perimeter_fraction
+    def get_meter_fraction(self):
+        return self._meter_fraction
 
-    def set_perimeter_fraction(self, val):
-        self._perimeter_fraction = val
+    def set_meter_fraction(self, val):
+        self._meter_fraction = val
+        if self.config.get('display_style') == 'bar' and self.level is not None:
+            self.level = val
         self.update()
 
-    perimeter_fraction = pyqtProperty(float, get_perimeter_fraction, set_perimeter_fraction)
+    meter_fraction = pyqtProperty(float, get_meter_fraction, set_meter_fraction)
 
     def get_lock_hold_progress(self):
         return self._lock_hold_progress
@@ -580,15 +577,6 @@ class DashboardButton(QFrame):
         self.update()
 
     lock_hold_progress = pyqtProperty(float, get_lock_hold_progress, set_lock_hold_progress)
-
-    def get_gauge_fraction(self):
-        return self._gauge_fraction
-
-    def set_gauge_fraction(self, val):
-        self._gauge_fraction = val
-        self.update()
-
-    gauge_fraction = pyqtProperty(float, get_gauge_fraction, set_gauge_fraction)
 
     def get_sun_entry_fraction(self):
         return self._sun_entry_fraction
@@ -749,29 +737,24 @@ class DashboardButton(QFrame):
 
         self.update_content()
 
-    def play_entry_animation(self):
-        """Sweep gauge/perimeter/sun from zero to their current value."""
-        style = self.config.get('display_style', '')
-        btn_type = self.config.get('type', '')
-        if self.config.get('entry_animation', True):
-            if style == 'gauge' and self._sensor_fraction is not None:
-                self.gauge_anim.stop()
-                self._gauge_fraction = 0.0
-                self.gauge_anim.setStartValue(0.0)
-                self.gauge_anim.setEndValue(self._sensor_fraction)
-                self.gauge_anim.start()
-            elif style == 'perimeter' and self._sensor_fraction is not None:
-                self.perimeter_anim.stop()
-                self._perimeter_fraction = 0.0
-                self.perimeter_anim.setStartValue(0.0)
-                self.perimeter_anim.setEndValue(self._sensor_fraction)
-                self.perimeter_anim.start()
-        if btn_type == 'sun' and self.config.get('entry_animation', True):
-            self.sun_entry_anim.stop()
-            self._sun_entry_fraction = 0.0
-            self.sun_entry_anim.setStartValue(0.0)
-            self.sun_entry_anim.setEndValue(1.0)
-            self.sun_entry_anim.start()
+    def play_entry_animation(self, hold: bool = False):
+        """Sweep gauge/perimeter/sun from zero to their current value; hold only empties them."""
+        if not self.config.get('entry_animation', True):
+            return
+        if self.config.get('type') == 'sun':
+            self._sweep(self.sun_entry_anim, 1.0, hold)
+        elif self.config.get('display_style') in ('gauge', 'perimeter') and self._sensor_fraction is not None:
+            self._sweep(self.meter_anim, self._sensor_fraction, hold)
+
+    @staticmethod
+    def _sweep(anim, target: float, hold: bool):
+        anim.stop()
+        anim.setDuration(motion.SWEEP)
+        anim.setStartValue(0.0)
+        anim.setEndValue(target)
+        anim.start()
+        if hold:
+            anim.pause()
 
     def update_content(self):
         """Update button content from config."""
@@ -992,7 +975,7 @@ class DashboardButton(QFrame):
     def _update_anim_bg_timer(self):
         """Start or stop the animated background timer based on current state."""
         should_run = (
-            self.config.get('type') == 'media_player' and self.config.get('animated_bg', True)
+            self.config.get('type') == 'media_player' and self.config.get('animated_bg', True) and motion.decorate
         ) or self.config.get('type') == 'sun'
         should_run = should_run and not self.offline
         if should_run and not self._anim_bg_timer.isActive():
@@ -1004,7 +987,8 @@ class DashboardButton(QFrame):
         """Advance animated background by one frame."""
         self._anim_bg_frame += 1
         if self.config.get('type') == 'sun':
-            self.sun_pulse_phase = (self.sun_pulse_phase + 1.0 / 90.0) % 1.0
+            if motion.decorate:
+                self.sun_pulse_phase = (self.sun_pulse_phase + 1.0 / 90.0) % 1.0
             if self._anim_bg_frame % 90 == 0:
                 self.update_content()  # the countdown
         self.update()
@@ -1047,8 +1031,9 @@ class DashboardButton(QFrame):
 
     def _update_empty_view(self):
         """Show add button."""
-        self.value_label.setFont(get_mdi_font(24))
+        self.value_label.setFont(get_mdi_font(32))
         self.value_label.setText(Icons.PLUS)
+        self.name_label.setFont(tile_text.text_font(12))
         self.name_label.setText(t("dashboard_button.add"))
         self.value_label.show()
         self.name_label.show()
@@ -1063,7 +1048,7 @@ class DashboardButton(QFrame):
 
     def _update_forbidden_view(self):
         """Show forbidden icon."""
-        self.value_label.setFont(get_mdi_font(22))
+        self.value_label.setFont(get_mdi_font(29))
         self.value_label.setText(get_icon("block-helper"))
         self.name_label.hide()
         self.value_label.show()
@@ -1108,7 +1093,7 @@ class DashboardButton(QFrame):
         vmax = self.config.get('sensor_max', 100.0)
         self._sensor_fraction = _compute_fraction(num, vmin, vmax)
         self._sensor_text = formatted
-        self._animate_sensor_fraction(style)
+        self._show_meter()
 
         text, headline = '--' if self._value is None else tile_text.state_word(self._value), ()
         if num is not None:  # a long number loses its decimals, then its unit, before it would be cut
@@ -1117,22 +1102,27 @@ class DashboardButton(QFrame):
                 text, headline = '', text
         icon = self._icon_or(Icons.GAUGE)
         if style == 'bar':
-            self.level = self._sensor_fraction or 0.0
+            self.level = self._meter_fraction if self._sensor_fraction is not None else 0.0
         elif style == 'gauge' and not self._wide_arc():
             icon, self.arc_icon = '', icon
             self.arc_text, headline = headline, ()
         self._show_tile('widget', icon, text, headline=headline)
 
-    def _animate_sensor_fraction(self, style: str):
-        if self._sensor_fraction is None:
+    def _show_meter(self):
+        """Glide to a new reading; a tile that can't be seen, or just got this sensor, shows it at once."""
+        sensor, target, anim = self.config.get('entity_id'), self._sensor_fraction, self.meter_anim
+        glide = self.isVisible() and sensor == self._meter_sensor
+        self._meter_sensor = sensor
+        if target is None or (glide and anim.state() != anim.State.Stopped and anim.endValue() == target):
             return
-        if style == 'perimeter':
-            self.perimeter_anim.stop()
-            self.perimeter_anim.setStartValue(self._perimeter_fraction)
-            self.perimeter_anim.setEndValue(self._sensor_fraction)
-            self.perimeter_anim.start()
-        elif style == 'gauge' and self.gauge_anim.state() != self.gauge_anim.State.Running:
-            self._gauge_fraction = self._sensor_fraction
+        anim.stop()
+        if not glide:
+            self.set_meter_fraction(target)
+            return
+        anim.setDuration(motion.OPEN)
+        anim.setStartValue(self._meter_fraction)
+        anim.setEndValue(target)
+        anim.start()
 
     def _update_input_number_view(self):
         """Update view for input_number entities."""
@@ -1603,12 +1593,7 @@ class DashboardButton(QFrame):
 
         btn_type = self.config.get('type', 'switch')
 
-        if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
-            self.bounce_anim.stop()
-            self.bounce_anim.setDuration(300)
-            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-            self.bounce_anim.setEndValue(0.0)
-            self.bounce_anim.start()
+        self._spring_back()
 
         # Get absolute coordinates
         global_pos = self.mapToGlobal(QPoint(0, 0))
@@ -1663,8 +1648,8 @@ class DashboardButton(QFrame):
         self._lock_hold_timer.stop()
         self.lock_hold_anim.stop()
         self.lock_hold_anim.setStartValue(self._lock_hold_progress)
-        self.lock_hold_anim.setDuration(180)
-        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.lock_hold_anim.setDuration(motion.CHANGE)
+        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.lock_hold_anim.setEndValue(0.0)
         self.lock_hold_anim.start()
 
@@ -1674,8 +1659,8 @@ class DashboardButton(QFrame):
             return
         self._lock_holding = False
         self.lock_hold_anim.stop()
-        self.lock_hold_anim.setDuration(180)
-        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.lock_hold_anim.setDuration(motion.CHANGE)
+        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.lock_hold_anim.setStartValue(self._lock_hold_progress)
         self.lock_hold_anim.setEndValue(0.0)
         self.lock_hold_anim.start()
@@ -1712,7 +1697,7 @@ class DashboardButton(QFrame):
             self._long_press_timer.start()
         if self.config:
             self.bounce_anim.stop()
-            self.bounce_anim.setDuration(40)
+            self.bounce_anim.setDuration(motion.TOUCH)
             self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
             self.bounce_anim.setEndValue(1.0)
             self.bounce_anim.start()
@@ -1836,6 +1821,15 @@ class DashboardButton(QFrame):
         except (ValueError, TypeError):
             pass
 
+    def _spring_back(self):
+        """Let go of a pressed tile."""
+        if self._bounce_offset > 0:
+            self.bounce_anim.stop()
+            self.bounce_anim.setDuration(motion.OPEN)
+            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
+            self.bounce_anim.setEndValue(0.0)
+            self.bounce_anim.start()
+
     def _snap_bounce_back(self):
         if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
             self.bounce_anim.stop()
@@ -1908,12 +1902,7 @@ class DashboardButton(QFrame):
         """Handle click."""
         self._long_press_timer.stop()
         self._input_scrub_mode = False
-        if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
-            self.bounce_anim.stop()
-            self.bounce_anim.setDuration(300)
-            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-            self.bounce_anim.setEndValue(0.0)
-            self.bounce_anim.start()
+        self._spring_back()
 
         if self._ignore_release:
             self._finish_consumed_press()
@@ -2037,12 +2026,7 @@ class DashboardButton(QFrame):
 
     def leaveEvent(self, event):
         """Reset handle when mouse leaves."""
-        if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
-            self.bounce_anim.stop()
-            self.bounce_anim.setDuration(300)
-            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-            self.bounce_anim.setEndValue(0.0)
-            self.bounce_anim.start()
+        self._spring_back()
 
         if self.resize_anim.state() == QPropertyAnimation.State.Running or self._resize_handle_opacity > 0.0:
             self.resize_anim.stop()
@@ -2077,7 +2061,7 @@ class DashboardButton(QFrame):
         # The button lives under the LTR-pinned grid; align the menu (and its
         # submenus) with the application direction so it mirrors under RTL.
         menu.setLayoutDirection(QApplication.layoutDirection())
-        menu.setStyleSheet(_CONTEXT_MENU_STYLE)
+        round_menu(menu, self.theme_manager.get_colors() if self.theme_manager else ThemeManager.DARK_COLORS)
         if self.config:
             self._add_tile_actions(menu)
         else:
@@ -2108,6 +2092,7 @@ class DashboardButton(QFrame):
             menu.addAction(t("context_menu.move_to")).setEnabled(False)
             return
         move_menu = menu.addMenu(t("context_menu.move_to"))
+        move_menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         move_menu.setStyleSheet(menu.styleSheet())
         for p in range(self._page_count):
             if p != self._current_page:
@@ -2157,23 +2142,3 @@ class DashboardButton(QFrame):
             self.alarm_requested.emit(self.slot, rect)
         else:
             self.clicked.emit(self.config)
-
-
-_CONTEXT_MENU_STYLE = """
-    QMenu {
-        background-color: #2b2b2b;
-        border: 1px solid #3d3d3d;
-        border-radius: 6px;
-        padding: 4px;
-    }
-    QMenu::item {
-        background: transparent;
-        padding: 6px 24px 6px 12px;
-        color: #e0e0e0;
-        border-radius: 4px;
-    }
-    QMenu::item:selected {
-        background-color: #007aff;
-        color: white;
-    }
-"""

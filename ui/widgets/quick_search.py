@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 from core.localization_manager import t
 from core.quick_search import (
     CAMERA_DOMAIN,
+    TYPE_BY_DOMAIN,
     click_config,
     entity_domain,
     entity_icon_name,
@@ -27,23 +28,21 @@ from core.quick_search import (
     is_active,
     search_entities,
 )
-from ui.icons import get_icon, get_mdi_font
+from ui.icons import get_icon, get_icon_for_type, get_mdi_font
+from ui.styles import KIND_COLORS, SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, rgba, scroll_bar_stylesheet
 from ui.utils.key_events import event_matches_shortcut
-from ui.widgets.tile_text import state_word
+from ui.widgets.dashboard_button_styles import state_tone
+from ui.widgets.tile_text import climate_activity, state_word
 
 _ENTITY_ROLE = Qt.ItemDataRole.UserRole
 _STATE_ROLE = Qt.ItemDataRole.UserRole + 1
-_ICON_ROLE = Qt.ItemDataRole.UserRole + 2  # (MDI glyph, entity is active)
-_ICON_SIZE = 18
+_ICON_ROLE = Qt.ItemDataRole.UserRole + 2  # (MDI glyph, tone)
+_ICON_SIZE = 24
 _ICON_SLOT = 28
 # Rows narrower than this drop the icon to leave the name its room.
 _ICON_MIN_ROW_WIDTH = 240
 _ROW_HEIGHT = 34
 _RADIUS = 12
-
-
-def _rgba(color: QColor, alpha: float) -> str:
-    return f"rgba({color.red()},{color.green()},{color.blue()},{alpha})"
 
 
 # Their state is the time they were last used, not something to show.
@@ -55,6 +54,24 @@ def _state_text(entity_id: str, state: dict | None) -> str:
     if value in ('', 'unknown') or entity_domain(entity_id) in _TIMESTAMP_STATE_DOMAINS:
         return ''
     return state_word(value)
+
+
+def _tone(entity_id: str, state: dict) -> str:
+    """What a tile for this entity would say with its colour."""
+    domain = entity_domain(entity_id)
+    btn_type = TYPE_BY_DOMAIN.get(domain)
+    if btn_type is None:
+        return 'on' if is_active(state) else 'neutral'
+    if domain == 'automation':
+        return 'neutral'  # Enter runs it; "on" only means that it is allowed to run
+    return state_tone(btn_type, climate_activity(state) if btn_type == 'climate' else state.get('state'))
+
+
+def _glyph(entity: dict) -> str:
+    """The entity's own icon, or else the one its tile would have."""
+    if entity_domain(entity.get('entity_id', '')) == 'climate' and not (entity.get('attributes') or {}).get('icon'):
+        return get_icon_for_type('climate', entity.get('state') or 'off')
+    return get_icon(entity_icon_name(entity))
 
 
 class _ResultDelegate(QStyledItemDelegate):
@@ -73,7 +90,8 @@ class _ResultDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(option.rect).adjusted(2, 1, -2, -1)
-        if option.state & QStyle.StateFlag.State_Selected:
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        if selected:
             highlight = QColor(accent)
             highlight.setAlphaF(0.30)
             painter.setBrush(highlight)
@@ -84,7 +102,7 @@ class _ResultDelegate(QStyledItemDelegate):
         else:
             painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(rect, 8, 8)
+        painter.drawRoundedRect(rect, 6, 6)
 
         def mirrored(part: QRectF) -> QRectF:
             """The same part of the row, counted from the right in a right-to-left language."""
@@ -96,13 +114,12 @@ class _ResultDelegate(QStyledItemDelegate):
         icon = index.data(_ICON_ROLE)
         if icon and rect.width() >= _ICON_MIN_ROW_WIDTH:
             icon_rect = QRectF(text_rect.left(), text_rect.top(), _ICON_SLOT - 6, text_rect.height())
-            self._paint_icon(painter, mirrored(icon_rect), *icon)
+            glyph, tone = icon
+            self._paint_icon(painter, mirrored(icon_rect), glyph, fg if selected else self._owner.tone_color(tone))
             text_rect.adjust(_ICON_SLOT, 0, 0, 0)
         state = index.data(_STATE_ROLE) or ''
         state_width = painter.fontMetrics().horizontalAdvance(state) if state else 0
-        dim = QColor(fg)
-        dim.setAlphaF(0.5)
-        painter.setPen(dim)
+        painter.setPen(self._owner.secondary_color)
         painter.drawText(mirrored(text_rect), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, state)
 
         name_rect = text_rect.adjusted(0, 0, -(state_width + 12), 0)
@@ -113,15 +130,10 @@ class _ResultDelegate(QStyledItemDelegate):
         painter.drawText(mirrored(name_rect), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
         painter.restore()
 
-    def _paint_icon(self, painter, icon_rect: QRectF, glyph: str, active: bool):
+    def _paint_icon(self, painter, icon_rect: QRectF, glyph: str, color: QColor):
         painter.save()
         painter.setFont(self._icon_font)
-        if active:
-            painter.setPen(self._owner.accent_color)
-        else:
-            dim = QColor(self._owner.fg_color)
-            dim.setAlphaF(0.7)
-            painter.setPen(dim)
+        painter.setPen(color)
         painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, glyph)
         painter.restore()
 
@@ -140,7 +152,8 @@ class QuickSearchBar(QWidget):
         self._live_states: dict = {}
         self._shortcut = ''
         self.fg_color = QColor(255, 255, 255)
-        self.accent_color = QColor('#4285F4')
+        self.secondary_color = QColor(SECONDARY_ON_DARK)
+        self.accent_color = QColor('#0078d4')
         self._base_color = QColor('#2d2d2d')
 
         layout = QVBoxLayout(self)
@@ -187,20 +200,27 @@ class QuickSearchBar(QWidget):
         lum = 0.2126 * base.red() + 0.7152 * base.green() + 0.0722 * base.blue()
         self.fg_color = QColor(0, 0, 0) if lum > 140 else QColor(255, 255, 255)
         fg = self.fg_color
+        self.secondary_color = QColor(SECONDARY_ON_LIGHT if lum > 140 else SECONDARY_ON_DARK)
         self.input.setStyleSheet(
-            f"QLineEdit {{ background: {_rgba(fg, 0.07)}; border: 1px solid {_rgba(accent, 0.55)}; "
-            f"border-radius: 16px; padding: 6px 14px; color: {_rgba(fg, 0.92)}; font-size: 14px; }}"
+            f"QLineEdit {{ background: {rgba(fg, 0.07)}; border: 1px solid {accent.name()}; "
+            f"border-radius: 16px; padding: 6px 14px; min-height: 20px; max-height: 20px; color: {rgba(fg, 0.92)}; font-size: 14px; }}"
         )
         palette = self.input.palette()
-        palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(fg.red(), fg.green(), fg.blue(), 110))
+        palette.setColor(QPalette.ColorRole.PlaceholderText, self.secondary_color)
         self.input.setPalette(palette)
         self.results.setStyleSheet(
             "QListWidget { background: transparent; border: none; outline: none; }"
-            f"QScrollBar:vertical {{ background: transparent; width: 6px; }}"
-            f"QScrollBar::handle:vertical {{ background: {_rgba(fg, 0.25)}; border-radius: 3px; }}"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+            + scroll_bar_stylesheet({'text': fg})
         )
         self.update()
+
+    def tone_color(self, tone: str) -> QColor:
+        if tone == 'on':
+            return self.accent_color
+        kind = {'alert': 'error', 'heating': 'warning', 'cooling': 'info'}.get(tone)
+        if kind is None:
+            return self.secondary_color
+        return QColor(KIND_COLORS[kind][1 if self.fg_color.lightnessF() < 0.5 else 0])
 
     # ── Open / close ──
 
@@ -236,7 +256,7 @@ class QuickSearchBar(QWidget):
             current = self._live_states.get(entity_id) or entity
             item.setData(_STATE_ROLE, _state_text(entity_id, current))
             icon_source = {**entity, 'state': current.get('state')}
-            item.setData(_ICON_ROLE, (get_icon(entity_icon_name(icon_source)), is_active(current)))
+            item.setData(_ICON_ROLE, (_glyph(icon_source), _tone(entity_id, current)))
             item.setToolTip(entity_id)
             if selected_id and entity_id == selected_id:
                 selected_row = self.results.count()

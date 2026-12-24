@@ -1,5 +1,6 @@
 from PyQt6.QtGui import QColor
-from ui.styles import Dimensions
+from ui.styles import DANGER, Dimensions, hover_fill, is_light, rgba, secondary
+from ui.theme_manager import ThemeManager
 from ui.widgets import tile_text
 
 
@@ -23,7 +24,7 @@ class DashboardButtonStyleManager:
     @staticmethod
     def apply_style(button):
         """Update visual style based on state and theme."""
-        colors = button.theme_manager.get_colors() if button.theme_manager else _DEFAULT_COLORS
+        colors = button.theme_manager.get_colors() if button.theme_manager else ThemeManager.DARK_COLORS
         is_gradient = getattr(button, 'button_style', 'Gradient') == 'Gradient'
         button.setStyleSheet(DashboardButtonStyleManager._stylesheet_for(button, colors, is_gradient))
 
@@ -31,13 +32,17 @@ class DashboardButtonStyleManager:
     def _stylesheet_for(button, colors: dict, is_gradient: bool) -> str:
         cls = DashboardButtonStyleManager
         if not button.config:
-            return cls._muted_style(colors, is_gradient)  # empty slot
+            fill = QColor(colors['alternate_base'])
+            hover = (fill.darker(104) if is_light(colors) else fill.lighter(115)).name()
+            return cls._muted_style(colors, is_gradient, secondary(colors)) + (  # empty slot
+                f"DashboardButton:hover {{ {cls._background(hover, is_gradient, 105)} }}"
+            )
         if button.offline:
             # Hollow, with a dashed outline from the painter: can't be taken for a tile that is merely off.
-            return _TILE.format(background="background: transparent;") + _labels(*[_secondary(colors)] * 3)
+            return _TILE.format(background="background: transparent;") + _labels(*[secondary(colors)] * 3)
         if button.config.get('type') == 'forbidden':
             # Forbidden slot: visually muted, no hover, no interaction
-            return cls._muted_style(colors, is_gradient, label_extra=" opacity: 0.5;")
+            return cls._muted_style(colors, is_gradient, colors['border'])
         tone = tile_tone(button)
         if button.picture is not None or (tone == 'on' and button.config.get('type') == 'media_player'):
             return cls._neutral_style(colors, is_gradient) + _labels(*_ON_COLOUR)  # over what the painter draws
@@ -45,8 +50,18 @@ class DashboardButtonStyleManager:
             return cls._neutral_style(colors, is_gradient)
         if tone == 'on':
             return cls._on_style(button, colors, is_gradient)
-        background = cls._background(TONE_COLOURS[tone], is_gradient, 115)
-        return _TILE.format(background=background) + _labels(*_ON_COLOUR)
+        return cls._coloured(TONE_COLOURS[tone], is_gradient) + _labels(*_ON_COLOUR)
+
+    @staticmethod
+    def _coloured(color: str, is_gradient: bool, alpha: float = 1.0) -> str:
+        """A filled tile, and a little darker under the mouse."""
+
+        def fill(shade: str) -> str:
+            if alpha < 1:
+                return f"background-color: {rgba(shade, alpha)};"
+            return DashboardButtonStyleManager._background(shade, is_gradient, 115)
+
+        return _TILE.format(background=fill(color)) + f"DashboardButton:hover {{ {fill(hover_fill(color))} }}"
 
     @staticmethod
     def _background(color: str, is_gradient: bool, lighten_factor: int) -> str:
@@ -55,14 +70,14 @@ class DashboardButtonStyleManager:
         return f"background-color: {color};"
 
     @staticmethod
-    def _muted_style(colors: dict, is_gradient: bool, label_extra: str = "") -> str:
+    def _muted_style(colors: dict, is_gradient: bool, label: str) -> str:
         bg_style = DashboardButtonStyleManager._background(colors['alternate_base'], is_gradient, 105)
         return f"""
                 DashboardButton {{
                     {bg_style}
                     border-radius: {Dimensions.RADIUS_XLARGE};
                 }}
-                QLabel {{ color: {colors['border']}; background: transparent;{label_extra} }}
+                QLabel {{ color: {label}; background: transparent; }}
             """
 
     @staticmethod
@@ -72,12 +87,12 @@ class DashboardButtonStyleManager:
         return (
             _TILE.format(background=background(colors['base'], is_gradient, 115))
             + f"DashboardButton:hover {{ {hover} }}"
-            + _labels(colors['text'], colors['text'], _secondary(colors))
+            + _labels(colors['text'], colors['text'], secondary(colors))
         )
 
     @staticmethod
-    def _active_color(button, colors: dict) -> str:
-        """The button's colour (or the accent), adapted to the theme and dimmed by brightness."""
+    def _active_color(button, colors: dict) -> tuple[str, float]:
+        """The button's colour (or the accent), adapted to the theme, and how opaque its brightness makes it."""
         button_color = button.config.get('color', colors['accent'])
         # #3c3c3c is the "dynamic" sensor colour: white in light mode, gray in dark mode.
         if str(button_color).lower() == "#3c3c3c":
@@ -85,25 +100,21 @@ class DashboardButtonStyleManager:
             button_color = "#ffffff" if light else "#3c3c3c"
 
         # Dimming: brightness 0-255 maps to alpha 60-255, so the tile never disappears.
-        if getattr(button, '_show_dimming', False) and getattr(button, '_brightness', None) is not None:
-            bri = int(getattr(button, '_brightness', 255))
-            if bri < 255:
-                c = QColor(button_color)
-                c.setAlpha(int(60 + (bri / 255.0) * 195))
-                button_color = f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha() / 255.0:.2f})"
-        return button_color
+        brightness = getattr(button, '_brightness', None)
+        if not getattr(button, '_show_dimming', False) or brightness is None or int(brightness) >= 255:
+            return button_color, 1.0
+        return button_color, round((60 + int(brightness) / 255 * 195) / 255, 2)
 
     @staticmethod
     def _on_style(button, colors: dict, is_gradient: bool) -> str:
-        button_color = DashboardButtonStyleManager._active_color(button, colors)
-        light_tile = False
-        if not str(button_color).startswith('rgba'):
-            button_color, light_tile = readable(button_color)
-        # QColor can't parse CSS rgba() strings, so no gradient while dimmed.
-        use_gradient = is_gradient and not str(button_color).startswith('rgba')
-        background = DashboardButtonStyleManager._background(button_color, use_gradient, 115)
+        color, alpha = DashboardButtonStyleManager._active_color(button, colors)
+        color, light_tile = readable(color)
         labels = ("#1e1e1e", "#1e1e1e", "#585858") if light_tile else _ON_COLOUR
-        return _TILE.format(background=background) + _labels(*labels)
+        # The window shows through a dimmed tile: below 4.1:1 for white text, dark text is easier to read.
+        if alpha < 1:
+            seen = _mix(color, colors['window'], alpha)
+            labels = ("#1e1e1e",) * 3 if _white_contrast(seen) < 4.1 else _ON_COLOUR
+        return DashboardButtonStyleManager._coloured(color, is_gradient, alpha) + _labels(*labels)
 
 
 def tile_tone(button) -> str:
@@ -134,16 +145,17 @@ def readable(color: str) -> tuple[str, bool]:
     return shade.name(), False
 
 
+def _mix(color, background, alpha: float) -> QColor:
+    """What a see-through colour looks like on a background."""
+    pairs = zip(QColor(color).getRgb()[:3], QColor(background).getRgb()[:3], strict=True)
+    return QColor(*(round(top * alpha + below * (1 - alpha)) for top, below in pairs))
+
+
 def _white_contrast(color) -> float:
     """Contrast of white text on a colour, as WCAG counts it (1 to 21)."""
     channels = QColor(color).getRgbF()[:3]
     red, green, blue = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
     return 1.05 / (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05)
-
-
-def _secondary(colors: dict) -> str:
-    """For the smaller text; at least 4.5:1 against a tile, on the dark and the light theme."""
-    return '#c4c4c4' if QColor(colors['text']).lightnessF() > 0.5 else '#585858'
 
 
 def _labels(icon: str, name: str, state: str) -> str:
@@ -157,16 +169,8 @@ def _labels(icon: str, name: str, state: str) -> str:
 _TILE = "DashboardButton {{ {background} border-radius: " + Dimensions.RADIUS_XLARGE + "; }}"
 _ON_COLOUR = ("#ffffff", "#ffffff", "rgba(255, 255, 255, 0.9)")  # icon, name, state on a coloured tile
 
-_DEFAULT_COLORS = {
-    'base': '#2d2d2d',
-    'accent': '#0078d4',
-    'text': '#ffffff',
-    'border': '#555555',
-    'alternate_base': '#353535',
-}
-
 # White text on each of these is at least 5:1.
-TONE_COLOURS = {'alert': '#c4321f', 'heating': '#a84b00', 'cooling': '#0a6c8f'}
+TONE_COLOURS = {'alert': DANGER, 'heating': '#a84b00', 'cooling': '#0a6c8f'}
 _ALERT_STATES = {
     'lock': {'jammed', 'unlocked', 'unlocking', 'open', 'opening'},
     'alarm_control_panel': {'triggered'},

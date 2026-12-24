@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from core import worker_threads as wt
+from core.localization_manager import t
 from core.worker_threads import ConnectionTestThread
 
 
@@ -114,18 +115,18 @@ def http_server():
 
 def test_real_client_against_local_server_accepts_valid_token(qtbot, http_server):
     url, seen = http_server
-    assert run_thread(qtbot, ConnectionTestThread(url, "good")) == [True, "Connected"]
+    assert run_thread(qtbot, ConnectionTestThread(url, "good")) == [True, t("settings.ha.connected")]
     assert seen == [("/api/", "Bearer good")]
 
 
 def test_real_client_against_local_server_rejects_bad_token(qtbot, http_server):
     url, _ = http_server
-    assert run_thread(qtbot, ConnectionTestThread(url, "bad")) == [False, "Invalid access token"]
+    assert run_thread(qtbot, ConnectionTestThread(url, "bad")) == [False, t("settings.ha.invalid_token")]
 
 
 def test_real_client_reports_unreachable_host(qtbot):
     ok, message = run_thread(qtbot, ConnectionTestThread("http://127.0.0.1:1", "tok"))
-    assert ok is False and message.startswith("Connection error:")
+    assert ok is False and message.startswith(t("settings.ha.connection_failed"))
 
 
 @pytest.mark.parametrize(

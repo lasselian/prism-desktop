@@ -15,6 +15,9 @@ from core.localization_manager import t
 from PyQt6.QtGui import QAction, QIcon, QPixmap, QCursor
 from PyQt6.QtCore import QObject, Qt, pyqtSignal, QRect
 
+from ui.styles import menu_stylesheet
+from ui.theme_manager import ThemeManager
+
 
 class TraySignals(QObject):
     """Qt signals for tray icon events."""
@@ -216,41 +219,4 @@ class TrayManager:
 
     def _menu_stylesheet(self) -> str:
         """Return a theme-aware stylesheet for the tray context menu."""
-        if self.theme == 'dark':
-            bg = '#1e1e1e'
-            fg = '#ffffff'
-            highlight = '#0078d4'
-            hl_text = '#ffffff'
-            border = '#555555'
-            separator = '#444444'
-        else:
-            bg = '#ffffff'
-            fg = '#1e1e1e'
-            highlight = '#0078d4'
-            hl_text = '#ffffff'
-            border = '#d1d1d1'
-            separator = '#e0e0e0'
-
-        return (
-            f"QMenu {{"
-            f"  background-color: {bg};"
-            f"  color: {fg};"
-            f"  border: 1px solid {border};"
-            f"  border-radius: 8px;"
-            f"  padding: 4px;"
-            f"}}"
-            f"QMenu::item {{"
-            f"  padding: 5px 20px 5px 12px;"
-            f"  border-radius: 5px;"
-            f"  margin: 1px 4px;"
-            f"}}"
-            f"QMenu::item:selected {{"
-            f"  background-color: {highlight};"
-            f"  color: {hl_text};"
-            f"}}"
-            f"QMenu::separator {{"
-            f"  height: 1px;"
-            f"  background: {separator};"
-            f"  margin: 4px 8px;"
-            f"}}"
-        )
+        return menu_stylesheet(ThemeManager.DARK_COLORS if self.theme == 'dark' else ThemeManager.LIGHT_COLORS)

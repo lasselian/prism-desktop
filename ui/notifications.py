@@ -34,6 +34,17 @@ def notify_entity_unavailable(dashboard, label: str):
     )
 
 
+def notify_action_failed(dashboard, label: str):
+    """Shown when Home Assistant didn't carry out what a tile or a card asked for."""
+    dashboard.show_toast(
+        t("notifications.action_failed", label=label),
+        kind="warning",
+        key=f"action_failed:{label}",
+        urgent=True,
+        system_when_hidden=True,
+    )
+
+
 def notify_hold_to_unlock(dashboard, label: str):
     """Shown when a shortcut or quick search would have unlocked a lock."""
     dashboard.show_toast(
@@ -102,15 +113,25 @@ def notify_move_as_1x1(dashboard, orig_w: int, orig_h: int, page_num: int, on_co
 def notify_delete_shortcut(dashboard, name: str, on_confirm):
     """Ask before clearing a button's custom shortcut."""
     msg = t("notifications.delete_shortcut", name=name) if name else t("notifications.delete_shortcut_unnamed")
+    _ask_to_remove(dashboard, msg, on_confirm, key="delete_shortcut")
+
+
+def notify_remove_tile(dashboard, name: str, on_confirm):
+    """Ask before taking a tile off the dashboard."""
+    msg = t("notifications.remove_tile", name=name) if name else t("notifications.remove_tile_unnamed")
+    _ask_to_remove(dashboard, msg, on_confirm, key="remove_tile")
+
+
+def _ask_to_remove(dashboard, message: str, on_confirm, key: str):
     dashboard.show_confirm(
-        msg,
+        message,
         on_confirm=on_confirm,
         confirm_text=t("notification_banner.remove"),
         cancel_text=t("notification_banner.cancel"),
         destructive=True,
         kind="warning",
         icon="trash-can-outline",
-        key="delete_shortcut",
+        key=key,
         urgent=True,
     )
 

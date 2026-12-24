@@ -58,8 +58,10 @@ def load_mdi_font():
 
 
 def get_mdi_font(size: int = 24) -> QFont:
-    """Get a QFont configured for MDI icons."""
-    return QFont(MDI_FONT_FAMILY, size)
+    """The icon font, `size` pixels high."""
+    font = QFont(MDI_FONT_FAMILY)
+    font.setPixelSize(size)
+    return font
 
 
 # MDI Icon Unicode Codepoints

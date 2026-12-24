@@ -483,6 +483,20 @@ def test_open_tile_panel_keeps_the_content_still(make, qtbot, anchor, monkeypatc
     assert _geo(d) == before
 
 
+def test_a_notice_leaves_the_open_card_alone(make, qtbot, anchor):
+    d = make()
+    button = d.buttons[0]
+    d.overlay_manager.start_dimmer(
+        button.slot, QRect(button.mapToGlobal(button.rect().topLeft()), button.size()), button.config
+    )
+    card = d.overlay_manager.dimmer_overlay
+    assert card.isVisible()
+    sticky(d)
+    settle(d, qtbot)
+    dismiss_all(d, qtbot)
+    assert card.isVisible() and not card._is_closing
+
+
 def test_drawer_that_cannot_open_falls_back_to_floating(make, qtbot, anchor, monkeypatch):
     d = make()
     nc = d.notice_center

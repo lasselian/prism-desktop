@@ -125,8 +125,10 @@ from PyQt6.QtGui import QGuiApplication, QPixmap
 
 from core.config_manager import ConfigManager
 from core.token_storage import clear_token
+from core.quick_search import entity_label
 from core.service_dispatcher import ServiceDispatcher
-from ui.theme_manager import ThemeManager
+from ui import motion
+from ui.theme_manager import ThemeManager, prefers_reduced_motion
 from ui.utils.wayland_blur import is_gnome_glass_supported
 from core.ha_client import HAClient
 from core.ha_websocket import HAWebSocket
@@ -1310,9 +1312,17 @@ class PrismDesktopApp(QObject):
         row = slot // self.dashboard.cols
         col = slot % self.dashboard.cols
         page = self._current_page()
-        self.config['buttons'] = [
-            b for b in buttons if not (b.get('row') == row and b.get('col') == col and b.get('page', 0) == page)
-        ]
+        button = next(
+            (b for b in buttons if b.get('row') == row and b.get('col') == col and b.get('page', 0) == page), None
+        )
+        if button is not None:
+            from ui.notifications import notify_remove_tile
+
+            name = button.get('label') or (entity_label(button) if button.get('entity_id') else '')
+            notify_remove_tile(self.dashboard, name, lambda: self._remove_button(button))
+
+    def _remove_button(self, button: dict):
+        self.config['buttons'] = [b for b in self.config.get('buttons', []) if b != button]
         self.save_config()
         self._close_orphaned_pips()
         if self.dashboard:
@@ -1407,7 +1417,7 @@ class PrismDesktopApp(QObject):
         entity_id = config.get('entity_id', '')
         if entity_id:
             state = await self.ha_client.get_state(entity_id)
-            label = config.get('label') or entity_id.split('.', 1)[-1].replace('_', ' ').title()
+            label = config.get('label') or entity_label({'entity_id': entity_id})
             # Stateless trigger entities (scenes, buttons) report 'unknown' until
             # first used, so only 'unavailable' means they can't be triggered.
             blocked = (
@@ -1432,11 +1442,19 @@ class PrismDesktopApp(QObject):
                     notify_hold_to_unlock(self.dashboard, label)
                     return
                 config = {**config, 'action': 'lock'}
-        await self.service_dispatcher.handle_button_click(config)
+        await self._run_action(self.service_dispatcher.handle_button_click(config), config)
+
+    async def _run_action(self, action, config: dict):
+        """Say so when Home Assistant refuses: the tile alone would just stay as it is."""
+        if await action is False:
+            from ui.notifications import notify_action_failed
+
+            notify_action_failed(self.dashboard, config.get('label') or entity_label(config))
 
     @pyqtSlot(str, float)
     def on_volume_scroll(self, entity_id, volume):
-        _create_task_safe(self.service_dispatcher.handle_volume_scroll(entity_id, volume))
+        action = self.service_dispatcher.handle_volume_scroll(entity_id, volume)
+        _create_task_safe(self._run_action(action, {'entity_id': entity_id}))
 
     @pyqtSlot(int, str)
     def on_media_command(self, slot, command):
@@ -1450,7 +1468,8 @@ class PrismDesktopApp(QObject):
             (b for b in buttons if b.get('row') == row and b.get('col') == col and b.get('page', 0) == page), None
         )
         if btn and btn.get('entity_id'):
-            _create_task_safe(self.service_dispatcher.handle_media_command(btn['entity_id'], command))
+            action = self.service_dispatcher.handle_media_command(btn['entity_id'], command)
+            _create_task_safe(self._run_action(action, btn))
 
     @pyqtSlot(str)
     def on_weather_forecast_requested(self, entity_id: str):
@@ -2037,6 +2056,9 @@ if __name__ == '__main__':
         # the module here ensures the patch is applied early enough.
         if sys.platform == "darwin":
             import services.input_manager  # noqa: F401  — triggers the keycode_context cache
+
+        if prefers_reduced_motion():
+            motion.reduce()  # before anything that reads its durations is made
 
         controller = PrismDesktopApp()
         loop.run_forever()

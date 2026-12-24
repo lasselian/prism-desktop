@@ -155,3 +155,38 @@ def test_windows_registry_light_value(tm, monkeypatch):
     assert tm.get_system_theme() == 'light'
     fake.QueryValueEx = lambda key, name: (0, 4)
     assert tm.get_system_theme() == 'dark'
+
+
+@pytest.mark.parametrize(
+    "system,answers,reduced",
+    [
+        ('Linux', {'kreadconfig6': '0\n'}, True),
+        ('Linux', {'kreadconfig6': '1\n', 'gsettings': 'false\n'}, False),  # KDE answers for itself
+        ('Linux', {'kreadconfig6': '\n', 'gsettings': 'false\n'}, True),
+        ('Linux', {'gsettings': 'true\n'}, False),
+        ('Linux', {}, False),
+        ('Darwin', {'defaults': '1\n'}, True),
+        ('Darwin', {}, False),
+    ],
+)
+def test_animations_turned_off_in_the_system(monkeypatch, system, answers, reduced):
+    def run(cmd, **k):
+        if cmd[0] not in answers:
+            raise FileNotFoundError
+        return completed(0, answers[cmd[0]])
+
+    monkeypatch.setattr(tm_mod.platform, 'system', lambda: system)
+    monkeypatch.setattr(tm_mod.subprocess, 'run', run)
+    assert tm_mod.prefers_reduced_motion() is reduced
+
+
+@pytest.mark.parametrize("shown", [0, 1])
+def test_animations_turned_off_in_windows(monkeypatch, shown):
+    def ask(action, _size, answer, _save):
+        answer._obj.value = shown
+        return 1
+
+    user32 = type('User32', (), {'SystemParametersInfoW': staticmethod(ask)})
+    monkeypatch.setattr(tm_mod.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(tm_mod.ctypes, 'windll', type('Windll', (), {'user32': user32}), raising=False)
+    assert tm_mod.prefers_reduced_motion() is (not shown)

@@ -370,10 +370,10 @@ def test_click_blocked_for_unavailable_entities(clickable, entity, state, blocke
     assert (clickable.service_dispatcher.clicks == []) is blocked
 
 
-def test_blocked_label_falls_back_to_title_cased_entity_name(clickable):
+def test_blocked_label_falls_back_to_the_entity_name(clickable):
     clickable.ha_client = FakeClient({'state': 'unavailable'})
     run(clickable._handle_button_click({'entity_id': 'light.living_room'}))
-    assert clickable.toasts == ['Living Room']
+    assert clickable.toasts == ['Living room']
 
 
 @pytest.mark.parametrize(
@@ -399,7 +399,7 @@ def test_only_a_held_tile_can_unlock(clickable, monkeypatch, extra, state, sent)
     clickable.ha_client = FakeClient({'state': state})
     run(clickable._handle_button_click({'type': 'lock', 'entity_id': 'lock.front_door', **extra}))
     assert [c['action'] for c in clickable.service_dispatcher.clicks] == ([sent] if sent else [])
-    assert hints == ([] if sent else ['Front Door'])
+    assert hints == ([] if sent else ['Front door'])
 
 
 def test_lock_shortcut_does_nothing_when_the_state_cannot_be_read(clickable):
@@ -457,7 +457,12 @@ def test_reorder_replays_known_states_silently(app, monkeypatch):
 def test_clear_removes_only_tile_on_current_page(app):
     keep, drop, other_page = tile(0, 1), tile(0, 0), tile(0, 0, page=1)
     app.config['buttons'] = [keep, drop, other_page]
+    questions = []
+    app.dashboard.show_confirm = lambda message, on_confirm, **fields: questions.append((on_confirm, fields))
     app.on_clear_button_requested(0)
+    (on_confirm, fields) = questions.pop()
+    assert app.config['buttons'] == [keep, drop, other_page] and fields['destructive']  # asks first
+    on_confirm()
     assert app.config['buttons'] == [keep, other_page] and app.saved == 1
 
 
@@ -1098,3 +1103,17 @@ def test_connecting_keeps_the_grid_size_of_a_new_config(app):
     app.dashboard.set_cols, app.dashboard.set_rows = sizes.append, sizes.append
     app._apply_layout_settings()
     assert sizes == [2, 6]
+
+
+@pytest.mark.parametrize("answer,told", [(False, True), (None, False), (True, False)])
+def test_a_refused_action_is_said(app, monkeypatch, answer, told):
+    from ui import notifications
+
+    labels = []
+    monkeypatch.setattr(notifications, 'notify_action_failed', lambda d, label: labels.append(label))
+
+    async def action():
+        return answer
+
+    run(app._run_action(action(), {'entity_id': 'light.living_room'}))
+    assert labels == (['Living room'] if told else [])

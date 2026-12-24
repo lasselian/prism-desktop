@@ -1,15 +1,28 @@
 """
-EffectComboBox Widget
-A QComboBox that supports animated border effects (Rainbow, Aurora Borealis).
+The drop-down list of Settings and the tile editor, and one that shows the animated border effects.
 """
 
 from PyQt6.QtWidgets import QComboBox
-from PyQt6.QtCore import pyqtProperty, QPropertyAnimation, QEasingCurve, QRectF, QTimer
-from PyQt6.QtGui import QPainter
+from PyQt6.QtCore import Qt, pyqtProperty, QPropertyAnimation, QEasingCurve, QRect, QRectF, QTimer
+from PyQt6.QtGui import QPainter, QPalette
+from ui.icons import get_icon, get_mdi_font
 from ui.widgets.dashboard_button_painter import DashboardButtonPainter
 
 
-class EffectComboBox(QComboBox):
+class ComboBox(QComboBox):
+    """Draws its own arrow: styled, Qt draws none, and unstyled it puts a grey strip behind it."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        group = QPalette.ColorGroup.Active if self.isEnabled() else QPalette.ColorGroup.Disabled
+        painter.setPen(self.palette().color(group, QPalette.ColorRole.Text))
+        painter.setFont(get_mdi_font(18))
+        x = 5 if self.layoutDirection() == Qt.LayoutDirection.RightToLeft else self.width() - 5 - 20
+        painter.drawText(QRect(x, 0, 20, self.height()), Qt.AlignmentFlag.AlignCenter, get_icon('chevron-down'))
+
+
+class EffectComboBox(ComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._effect = "None"

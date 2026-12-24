@@ -3,7 +3,9 @@ from PyQt6.QtCore import Qt, QPoint, QPointF
 
 from core.localization_manager import init_localization
 from ui.icons import Icons
+from ui.theme_manager import ThemeManager
 from ui.widgets import dashboard_button as db
+from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager
 from ui.widgets.dashboard_button import (
     _parse_sensor_value,
     _compute_fraction,
@@ -505,3 +507,44 @@ def test_drag_ghost_and_fade_timer(make, qtbot):
     qtbot.waitUntil(lambda: not timer.isActive(), timeout=2000)
     assert abs(b._faded - 0.5) < 0.05 if hasattr(b, '_faded') else True
     b._snap_bounce_back()  # no bounce running: a no-op
+
+
+def gauge(make, value='20'):
+    b = make({'type': 'widget', 'entity_id': 'sensor.x', 'display_style': 'gauge', 'min_value': 0, 'max_value': 100})
+    b.set_value(value)
+    return b
+
+
+def test_a_meter_glides_only_to_a_new_reading_you_can_see(make, monkeypatch):
+    b = gauge(make)
+    first = b.meter_fraction
+    assert first > 0  # hidden: there at once
+    b.show()
+    b.set_value('80')
+    assert b.meter_anim.state() == b.meter_anim.State.Running and b.meter_fraction < 0.5
+    b.meter_anim.setCurrentTime(b.meter_anim.duration())
+    assert b.meter_fraction > first
+    b.hide()
+    b.set_value('20')
+    assert b.meter_fraction == first
+
+
+def test_the_dial_waits_empty_until_the_window_has_faded_in(make):
+    b = gauge(make)
+    b.show()
+    b.play_entry_animation(hold=True)
+    assert b.meter_fraction == 0 and b.meter_anim.state() == b.meter_anim.State.Paused
+    b.play_entry_animation()
+    assert b.meter_anim.state() == b.meter_anim.State.Running
+
+
+@pytest.mark.parametrize(
+    "theme,brightness,dark_text", [('light', 20, True), ('light', 255, False), ('dark', 20, False)]
+)
+def test_the_text_on_a_dimmed_tile_stays_readable(make, theme, brightness, dark_text):
+    themes = ThemeManager()
+    themes.set_theme(theme)
+    b = make({**cfg(), 'color': '#0078d4'}, theme_manager=themes)
+    b._show_dimming, b._brightness = True, brightness
+    style = DashboardButtonStyleManager._on_style(b, themes.get_colors(), False)
+    assert ('#1e1e1e' in style) is dark_text

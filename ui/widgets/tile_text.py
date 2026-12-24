@@ -41,6 +41,7 @@ _WORDS = frozenset(
         'unknown',
     }
 )
+_CLIMATE_WORDS = frozenset({'heat', 'cool', 'auto', 'dry', 'fan_only', 'heat_cool'})
 _ALARM_WORDS = {
     'armed_home': 'armed_home',
     'armed_away': 'armed_away',
@@ -58,6 +59,10 @@ _ALARM_WORDS = {
 def state_word(state) -> str:
     """'docked' -> 'Docked', in the app's language where there is a word for it."""
     state = str(state or 'unknown')
+    if state == 'unavailable':
+        state = 'offline'
+    if state in _CLIMATE_WORDS:
+        return t(f'overlay.climate.{state}')
     if state in _WORDS:
         return t(f'tile_state.{state}')
     if state in _ALARM_WORDS:
@@ -183,7 +188,7 @@ def climate_card_text(state_obj: dict, target: str, unit: str) -> tuple:
     if room is None:
         return states
     room = f"{room:.1f}".removesuffix('.0') + '°'
-    return f"{room} · {states[0]}", *(f"{room} {text}" for text in states[1:] if text.startswith('→')), room
+    return f"{room} · {states[0]}", *(f"{room} {text}" for text in states[1:] if text != target), room
 
 
 def _climate_state(state_obj: dict, target: str) -> tuple:
@@ -191,7 +196,9 @@ def _climate_state(state_obj: dict, target: str) -> tuple:
     if activity == 'off' or not target:
         return (state_word(state_obj.get('state') or 'off'),)
     key = {'heating': 'heating_to', 'cooling': 'cooling_to'}.get(activity, 'set_to')
-    short = f"→ {target}" if activity != 'on' and not is_rtl() else target
+    # The mark in front makes the text run from right to left: it has no letters that would.
+    arrow = '\u200f← ' if is_rtl() else '→ '
+    short = arrow + target if activity != 'on' else target
     return t(f'tile_state.{key}', temp=target), short
 
 

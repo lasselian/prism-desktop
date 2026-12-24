@@ -13,10 +13,11 @@ platform and which therefore doesn't import PyQt6 at module level.
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSize, Qt, QTimer, pyqtProperty
+from PyQt6.QtCore import QEvent, QPoint, QPropertyAnimation, QSize, Qt, QTimer, pyqtProperty
 from PyQt6.QtGui import QPainter, QPixmap, QPlatformSurfaceEvent, QRegion
 from PyQt6.QtWidgets import QApplication, QWidget
 
+from ui import motion
 from ui.utils.wayland_blur import (
     clear_wayland_toplevel_app_id,
     set_attached_blur_enabled,
@@ -42,8 +43,6 @@ class WaylandStageWindow(QWidget):
     # Keeping the stage empty during map and committing an empty zero-blur frame
     # before hide hides both compositor sweeps completely.
     MAP_SETTLE_MS = 160
-    FADE_IN_MS = 180
-    FADE_OUT_MS = 150
     HIDE_COMMIT_MS = 40
 
     def __init__(self, child: QWidget):
@@ -198,8 +197,7 @@ class WaylandStageWindow(QWidget):
         self.clearMask()
         self._fade_phase = "fading_out"
         self._fade_opacity = start_opacity
-        self._fade_anim.setDuration(max(1, round(self.FADE_OUT_MS * start_opacity)))
-        self._fade_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._fade_anim.setDuration(max(1, round(motion.CHANGE * start_opacity)))
         self._fade_anim.setStartValue(start_opacity)
         self._fade_anim.setEndValue(0.0)
         self._fade_anim.start()
@@ -262,8 +260,7 @@ class WaylandStageWindow(QWidget):
         set_attached_blur_enabled(self, self._blur_wanted)
         sync_attached_blur(self)
         self.update()
-        self._fade_anim.setDuration(max(1, round(self.FADE_IN_MS * (1.0 - start_opacity))))
-        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_anim.setDuration(max(1, round(motion.OPEN * (1.0 - start_opacity))))
         self._fade_anim.setStartValue(start_opacity)
         self._fade_anim.setEndValue(1.0)
         self._fade_anim.start()

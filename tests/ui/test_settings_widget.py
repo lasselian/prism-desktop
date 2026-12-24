@@ -228,7 +228,7 @@ def test_connection_status_labels(make):
     w._set_conn_status('error', 'bad token')
     assert 'bad token' in w._conn_status_label.text()
     w._set_conn_status('error')
-    assert 'failed' in w._conn_status_label.text()
+    assert 'connect' in w._conn_status_label.text()
     w._set_conn_status('checking')
     assert 'Checking' in w._conn_status_label.text()
     w._set_conn_status('idle')
