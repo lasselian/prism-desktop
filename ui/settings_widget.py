@@ -495,6 +495,7 @@ class SettingsWidget(QWidget):
         _widest = max(
             t("settings.appearance.theme_label"),
             t("settings.appearance.border_label"),
+            t("settings.appearance.design_label"),
             t("settings.appearance.button_style_label"),
             t("settings.appearance.tray_label"),
             t("settings.appearance.temp_label"),
@@ -538,6 +539,11 @@ class SettingsWidget(QWidget):
         self.border_effect_combo.setMinimumWidth(120)
         self.border_effect_combo.currentTextChanged.connect(self.on_border_effect_changed)
         form.addRow(t("settings.appearance.border_label"), self.border_effect_combo)
+
+        self.design_combo = ComboBox()
+        self.design_combo.addItems([t("settings.appearance.design_new"), t("settings.appearance.design_classic")])
+        self.design_combo.setMinimumWidth(120)
+        form.addRow(t("settings.appearance.design_label"), self.design_combo)
 
         self.button_style_combo = ComboBox()
         self.button_style_combo.addItems(
@@ -1278,6 +1284,7 @@ class SettingsWidget(QWidget):
             self.border_effect_combo.setCurrentIndex(0)
             self.border_effect_combo.set_effect("Rainbow", animate=False)
 
+        self.design_combo.setCurrentIndex(int(app.get('design', 'classic') == 'classic'))
         button_style_map = {'gradient': 0, 'flat': 1}
         self.button_style_combo.setCurrentIndex(
             button_style_map.get(str(app.get('button_style', 'gradient')).lower(), 0)
@@ -1397,6 +1404,7 @@ class SettingsWidget(QWidget):
                 'theme': theme_map.get(self.theme_combo.currentIndex(), 'system'),
                 'tray_position': tray_position_map.get(self.tray_position_combo.currentIndex(), 'bottom'),
                 'temperature_unit': temperature_unit_map.get(self.temperature_unit_combo.currentIndex(), 'celsius'),
+                'design': ('new', 'classic')[self.design_combo.currentIndex()],
                 'border_effect': self.border_effect_combo.currentText(),
                 'button_style': {0: 'Gradient', 1: 'Flat'}.get(self.button_style_combo.currentIndex(), 'Gradient'),
                 'show_dimming': self.show_dimming_check.isChecked(),

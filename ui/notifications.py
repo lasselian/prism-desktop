@@ -86,6 +86,34 @@ def notify_glass_ui_restart(dashboard, enabling: bool = True):
     )
 
 
+def notify_design_restart(dashboard):
+    """Shown when the design chosen in Settings isn't the one that is running."""
+    from services.auto_updater import relaunch_app
+
+    dashboard.show_toast(
+        t("notifications.design_restart"),
+        duration_ms=10000,
+        icon="restart",
+        key="design",
+        action_text=t("notifications.restart_now"),
+        on_action=relaunch_app,
+    )
+
+
+def notify_new_design(dashboard, on_confirm, on_reject):
+    """Offered once to those who had Prism before the new design. It waits for an answer."""
+    dashboard.show_confirm(
+        t("notifications.new_design"),
+        on_confirm=on_confirm,
+        on_reject=on_reject,
+        confirm_text=t("notification_banner.try_it"),
+        cancel_text=t("notification_banner.not_now"),
+        icon="palette",
+        duration_ms=0,
+        key="design",
+    )
+
+
 # ── Button / grid ─────────────────────────────────────────────────────────────
 
 

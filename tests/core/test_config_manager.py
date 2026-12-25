@@ -123,7 +123,10 @@ def test_legacy_slot_uses_default_four_columns(config_dir, token_store):
 
 def test_the_old_standard_blue_becomes_the_new_one(config_dir, token_store):
     colors = ["#4285F4", "#EA4335", None]
-    write_config(config_dir, {"buttons": [{"row": 0, "col": i, "color": c} for i, c in enumerate(colors)]})
+    write_config(
+        config_dir,
+        {"appearance": {"design": "new"}, "buttons": [{"row": 0, "col": i, "color": c} for i, c in enumerate(colors)]},
+    )
     assert [b["color"] for b in ConfigManager().config["buttons"]] == ["#0078d4", "#EA4335", None]
 
 

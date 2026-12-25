@@ -127,6 +127,7 @@ from core.config_manager import ConfigManager
 from core.token_storage import clear_token
 from core.quick_search import entity_label
 from core.service_dispatcher import ServiceDispatcher
+import ui
 from ui import motion
 from ui.theme_manager import ThemeManager, prefers_reduced_motion
 from ui.utils.wayland_blur import is_gnome_glass_supported
@@ -302,6 +303,7 @@ class PrismDesktopApp(QObject):
 
         # Welcome walkthrough on first launch
         QTimer.singleShot(800, self._maybe_show_welcome)
+        QTimer.singleShot(800, self._maybe_offer_new_design)
 
         # Refresh buttons once the MDI mapping finishes loading in the background
         icon_signals.mapping_loaded.connect(self._on_mdi_mapping_loaded)
@@ -331,6 +333,28 @@ class PrismDesktopApp(QObject):
         dash.set_ignore_focus_loss(True)
         dash.btn_settings.clicked.connect(self._end_welcome)
         notify_welcome(dash, self._on_welcome_done)
+
+    def _maybe_offer_new_design(self):
+        """Once, to those who had Prism before the new design; the walkthrough comes first."""
+        if not (self.dashboard and ui.CLASSIC and self.config.get("welcome_shown", False)):
+            return
+        if 'design' in self.config.get('appearance', {}):
+            return  # they have chosen
+        from ui.notifications import notify_new_design
+
+        notify_new_design(self.dashboard, self._try_new_design, self._keep_classic)
+
+    def _keep_classic(self):
+        # Also called when the restart notice replaces the offer: then the choice was made in Settings.
+        self.config.setdefault('appearance', {}).setdefault('design', 'classic')
+        self.save_config()
+
+    def _try_new_design(self):
+        from services.auto_updater import relaunch_app
+
+        self.config.setdefault('appearance', {})['design'] = 'new'
+        self.save_config()
+        relaunch_app()
 
     # ── Connecting to Home Assistant ──
 
@@ -1002,6 +1026,11 @@ class PrismDesktopApp(QObject):
         self._apply_layout_settings()
         self._apply_shortcut_settings()
         self._notify_glass_ui_change(glass_was_active, glass_ui_enabled)
+        design = self.config.get('appearance', {}).get('design')
+        if self.dashboard and design and (design == 'classic') != ui.CLASSIC:
+            from ui.notifications import notify_design_restart
+
+            notify_design_restart(self.dashboard)
 
         if ha_changed:
             await self._restart_ha_connections(keep_registration=same_instance)

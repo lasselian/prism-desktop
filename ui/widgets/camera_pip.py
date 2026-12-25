@@ -412,7 +412,9 @@ class CameraPipWindow(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(cr)
         p.setPen(QColor("white"))
-        p.setFont(get_mdi_font(18))
+        icon_font = get_mdi_font(18)
+        icon_font.setPixelSize(18)  # in Classic the size above is in points
+        p.setFont(icon_font)
         p.drawText(cr, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
 
         # Resize grips in the bottom corners.

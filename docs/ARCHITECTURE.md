@@ -47,6 +47,9 @@ flowchart TB
   Assist audio, camera streams, updates and the local command socket.
 - **`ui/`** is everything drawn. `ui/widgets/` has the tile, its painter and the
   overlays; `ui/managers/` places tiles in the grid and opens overlays.
+  `ui/classic/` is the look of 1.9, which users can choose: with Classic, importing
+  `ui.x` gives `ui.classic.x` where there is one (see `ui/__init__.py`). `main.py` and
+  all other files are shared, so what they need from a changed file must be in both.
 - **`main.py`** builds all of it, wires the signals, and owns the background
   loops (WebSocket, camera polling, location and sensor reporting).
 

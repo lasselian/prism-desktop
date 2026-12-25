@@ -47,15 +47,17 @@ class ConfigManager:
 
     @staticmethod
     def _migrate_buttons(config: dict) -> None:
-        """Give legacy buttons a (row, col) position and a page, and those in the old standard blue the new one."""
+        """Give legacy buttons a (row, col) position and a page, and in the new design the new standard blue."""
         cols = config.get('appearance', {}).get('cols', 4)
+        new_design = config.get('appearance', {}).get('design') == 'new'
         for btn_cfg in config.get('buttons', []):
             if 'row' not in btn_cfg and 'slot' in btn_cfg:
                 slot = btn_cfg['slot']
                 btn_cfg['row'] = slot // cols
                 btn_cfg['col'] = slot % cols
             btn_cfg.setdefault('page', 0)
-            if btn_cfg.get('color') == '#4285F4':  # every tile was saved with it unless another was chosen
+            # Every tile was saved with the old blue unless another was chosen. Classic still uses it.
+            if new_design and btn_cfg.get('color') == '#4285F4':
                 btn_cfg['color'] = '#0078d4'
 
     @staticmethod
@@ -64,6 +66,7 @@ class ConfigManager:
             "home_assistant": {"url": "", "token": ""},
             "appearance": {
                 "theme": "system",
+                "design": "new",
                 "language": "en",
                 "rows": 2,
                 "button_style": "Gradient",

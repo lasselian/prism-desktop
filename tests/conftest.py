@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("PRISM_DESIGN", "new")  # whatever the developer's own config.json says
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:

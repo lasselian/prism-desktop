@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Choose your design
+
+- Prism has a new design, and the old one is still there: choose **New** or **Classic** under Settings > Appearance > Design. Changing it takes a restart.
+- After updating you keep the look you know, and Prism asks once whether you want to try the new one. New installs start with the new design.
+
 ### Clearer tiles
 
 - Every tile now says what its device is doing in words, under its name: *On*, *Closed*, *Heating to 21.5°*, *Unlocked*, *Docked*. Names are written the way you typed them, no longer in capitals.
