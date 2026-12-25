@@ -431,29 +431,38 @@ class CardOverlay(BaseOverlay):
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, icon)
 
     def _draw_header(
-        self, painter, icon: str, name: str, states, color: str | None = None, end: int = 0, icon_font=None, start=0
+        self,
+        painter,
+        icon: str,
+        name: str,
+        states,
+        color: str | None = None,
+        end: int = 0,
+        icon_font=None,
+        start=0,
+        top=0,
     ):
         """An icon in the tile's colour, its name and the state in words.
 
-        `start` and `end` are the room that something before and after them takes.
+        `start`, `end` and `top` are the room that something before, after and above them takes.
 
         states are from long to short: the longest that fits is shown.
         """
-        badge = self._place(start + MARGIN, 14, 36, 36)
+        badge = self._place(start + MARGIN, top + 14, 36, 36)
         fill, ink = self._button_colors(color)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
         painter.drawEllipse(badge)
         self._draw_icon(painter, badge, icon, 22, ink, icon_font)
 
-        self._btn_close = self._place(self.width() - MARGIN - 28, 18, 28, 28)
+        self._btn_close = self._place(self.width() - MARGIN - 28, top + 18, 28, 28)
         self._draw_round(painter, self._btn_close, get_icon('close'), 16)
 
         x = start + MARGIN + 36 + 10
         width = self.width() - x - MARGIN - 28 - 10 - end
-        self._draw_text(painter, self._place(x, 13, width, 20), name, 14, self._fg_color(), QFont.Weight.DemiBold)
+        self._draw_text(painter, self._place(x, top + 13, width, 20), name, 14, self._fg_color(), QFont.Weight.DemiBold)
         state = tile_text.fit(tuple(filter(None, states)), QFontMetrics(tile_text.text_font(13)), width)[0]
-        self._draw_text(painter, self._place(x, 32, width, 19), state, 13, self._muted())
+        self._draw_text(painter, self._place(x, top + 32, width, 19), state, 13, self._muted())
 
     def _button_colors(self, color: str | None, strong: bool = False, hovered: bool = False) -> tuple[QColor, QColor]:
         """(fill, text) of a button: a colour, or a grey that is stronger when it is the chosen one."""
@@ -973,15 +982,20 @@ class PrinterOverlay(CardOverlay):
         if active:
             states = (' · '.join(filter(None, (word, percent, self._time_remaining))), f"{word} · {percent}", percent)
 
-        beside = 0  # the camera has the whole height, and everything else is next to it
+        beside = above = 0  # the camera has the whole height, or the top of a card that is tall and narrow
         if self._camera_pixmap is not None and not self._camera_pixmap.isNull() and self.width() >= 300:
             height = self.height() - 20
             width = int(min(height * 16 / 9, self.width() - 240))
+            wide, low = self.width() - 20, self.height() - 160
+            if low / wide > width / height:  # shows more of the picture
+                width, height = wide, low
+                above = 10 + low
+            else:
+                beside = 10 + width
             self._draw_picture(painter, self._place(10, 10, width, height), self._camera_pixmap, 8)
-            beside = 10 + width
         color = self._colour_of('3d_printer', state)
-        self._draw_header(painter, Icons.PRINTER_3D, self._text, states, color, start=beside)
-        self._draw_details(painter, beside + MARGIN, HEADER_BOTTOM, self.height() - MARGIN, active)
+        self._draw_header(painter, Icons.PRINTER_3D, self._text, states, color, start=beside, top=above)
+        self._draw_details(painter, beside + MARGIN, above + HEADER_BOTTOM, self.height() - MARGIN, active)
         painter.end()
 
     def _draw_details(self, painter, x: float, top: float, bottom: float, active: bool):

@@ -531,7 +531,7 @@ class OverlayManager(QObject):
 
     def _calculate_target_rect_and_siblings(self, source_btn, slot, overlay_type='dimmer'):
         """Rect an overlay opens into: the source button's row (at most six columns
-        wide), one button tall. Buttons it covers are faded and remembered."""
+        wide), as tall as the source. Buttons it covers are faded and remembered."""
         if not source_btn:
             return QRect()
         src_pos = source_btn.mapTo(self.parent_widget, QPoint(0, 0))
@@ -545,9 +545,9 @@ class OverlayManager(QObject):
             return QRect(src_pos, source_btn.size())
 
         target_x, target_width = self._row_extent(row_buttons, source_btn, src_pos)
-        # Single-row height — overlays that need more vertical space expand via their own loops
-        final_rect = QRect(int(target_x), src_pos.y(), int(target_width), BUTTON_HEIGHT)
-        state['siblings'] = self._fade_row_siblings(row_buttons, source_btn, final_rect)
+        # Never shorter than the source, which is hidden: that would leave a hole. Overlays that need more grow.
+        final_rect = QRect(int(target_x), src_pos.y(), int(target_width), max(BUTTON_HEIGHT, source_btn.height()))
+        self._add_covered_siblings(self._overlay_for(overlay_type), source_btn, final_rect)
         return final_rect
 
     def _overlay_for(self, overlay_type: str):
@@ -596,18 +596,6 @@ class OverlayManager(QObject):
 
         target_width = min(target_width, self.parent_widget.width() - target_x)
         return max(target_x, 0), target_width
-
-    def _fade_row_siblings(self, row_buttons: list, source_btn, final_rect: QRect) -> list:
-        """Fade the row's buttons by how much final_rect covers them; return the covered ones."""
-        covered = []
-        for btn, btn_pos in row_buttons:
-            if btn == source_btn:
-                continue
-            opacity = self._fade_opacity_for_coverage(final_rect, QRect(btn_pos, btn.size()))
-            btn.set_opacity(opacity if opacity < 1.0 else 1.0)
-            if opacity < 1.0:
-                covered.append(btn)
-        return covered
 
     def on_dimmer_value_changed(self, value):
         self._pending_dimmer_val = value

@@ -304,6 +304,28 @@ def test_same_button_tap_toggles_overlay_off(dash, om, qtbot):
     assert om._pending_open_action is None
 
 
+@pytest.mark.parametrize("row,rows_tall", [(0, 3), (0, 4), (2, 3), (3, 2)])
+@pytest.mark.parametrize("kind,overlay", [('3d_printer', 'printer_overlay'), ('light', 'dimmer_overlay')])
+def test_card_covers_all_of_a_tall_tile(qtbot, kind, overlay, row, rows_tall):
+    """The tile is hidden while its card is open, so what the card doesn't cover is a hole."""
+    tall = {'entity_id': 'x.tall', 'type': kind, 'row': row, 'col': 0, 'span_x': 2, 'span_y': rows_tall}
+    small = [{'entity_id': f'light.{r}', 'type': 'light', 'row': r, 'col': 3} for r in range(5)]
+    d = Dashboard({'appearance': {}}, ThemeManager(), None, "1.0", rows=5, cols=4)
+    qtbot.addWidget(d)
+    d.set_buttons([tall, *small], {'pages': 1})
+    d.show()
+    tile, om = btn(d, 'x.tall'), d.overlay_manager
+    start = om.start_printer if kind == '3d_printer' else om.start_dimmer
+    start(tile.slot, rect_of(d, 'x.tall'), tile.config)
+    card = getattr(om, overlay)
+    hidden = QRect(tile.mapTo(d, QPoint(0, 0)), tile.size())
+    assert card._target_geom.contains(hidden)
+    beside = {f'light.{r}' for r in range(row, row + rows_tall)}
+    assert {b.config['entity_id'] for b in om._overlay_state[card]['siblings'] if b.config} >= beside
+    om.close_all_overlays()
+    assert not om._overlay_state[card]["siblings"] and tile._morph_eff.get_opacity() == 1.0
+
+
 def test_close_all_overlays_is_instant(dash, om):
     a = btn(dash, 'light.a')
     om.start_dimmer(a.slot, rect_of(dash, 'light.a'), a.config)
