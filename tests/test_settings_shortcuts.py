@@ -38,6 +38,7 @@ def make_dashboard(buttons=None):
     config = {"appearance": {"rows": 2, "cols": GRID_COLS}, "buttons": buttons or []}
     dash = Dashboard(config, theme_manager=ThemeManager(), input_manager=None, version="test", rows=2, cols=GRID_COLS)
     _KEEP_ALIVE.append(dash)
+    dash.set_ignore_focus_loss(True)  # it would hide 100 ms after the next one opens
     dash.show()
     _app.processEvents()
     dash._init_settings_widget(config, input_manager=None)

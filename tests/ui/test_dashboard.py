@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import QApplication
 from core.localization_manager import current_language, t
 from ui.constants import calculate_width
 from ui.dashboard import Dashboard
-from ui.icons import Icons
 from ui.theme_manager import ThemeManager
 
 BUTTONS = [
@@ -124,7 +123,7 @@ def test_cached_state_applied_when_button_assigned_later(make_dashboard):
 
 def test_widget_state_formats_value_with_unit(dash):
     dash.update_entity_state('sensor.temp', {'state': '21.5', 'attributes': {'unit_of_measurement': 'W'}})
-    assert by_entity(dash, 'sensor.temp').value_label.text() == '21.5W'
+    assert by_entity(dash, 'sensor.temp').state_label.text() == '21.5 W'
 
 
 def test_live_update_flashes_indicator_only_when_live(make_dashboard):
@@ -149,6 +148,7 @@ def test_printer_secondary_entities_trigger_redraw_not_state(make_dashboard):
                 'printer_camera_entity': 'camera.p',
                 'printer_nozzle_entity': 'sensor.nozzle',
                 'printer_bed_entity': 'sensor.bed',
+                'printer_progress_entity': 'sensor.progress',
             }
         ]
     )
@@ -157,6 +157,9 @@ def test_printer_secondary_entities_trigger_redraw_not_state(make_dashboard):
     assert btn._state == 'printing'
     d.update_entity_state('sensor.nozzle', {'state': '200', 'attributes': {}})
     assert btn._state == 'printing'
+    d.update_entity_state('sensor.progress', {'state': '42', 'attributes': {}})
+    assert btn._state == 'printing' and btn.level == 0.42
+    assert '42%' in btn.state_label.text()
 
 
 def test_camera_image_updates_camera_and_printer_buttons(make_dashboard):
@@ -1014,7 +1017,8 @@ def test_dashboard_on_kwin_uses_compositor_blur(make_dashboard, monkeypatch):
 
 
 def shown_on(tile):
-    return tile.styleSheet(), [None if w.isHidden() else w.text() for w in (tile.value_label, tile.name_label)]
+    labels = (tile.value_label, tile.name_label, tile.state_label)
+    return tile.styleSheet(), [None if w.isHidden() else w.text() for w in labels]
 
 
 @pytest.mark.parametrize(
@@ -1038,9 +1042,8 @@ def test_unavailable_entity_shows_the_offline_look_until_it_is_back(make_dashboa
     before = shown_on(tile)
 
     d.update_entity_state('x.y', {'state': 'unavailable', 'attributes': {}})
-    assert tile.value_label.text() == Icons.CLOUD_OFF_OUTLINE and not tile.value_label.isHidden()
-    assert tile.name_label.text() == 'Thing' and not tile.name_label.isHidden()
     assert shown_on(tile) != before
+    assert shown_on(tile)[1][1:] == ['Thing', 'Offline'] and 'background: transparent' in tile.styleSheet()
     tile.grab()
 
     d.update_entity_state('x.y', {'state': 'off', 'attributes': {}})
@@ -1161,3 +1164,17 @@ def test_editor_title_says_what_it_does(forms):
     forms(lambda: d.transition_to('grid'), 3000)
     forms(lambda: d.show_edit_button(0, dict(BUTTONS[0])), 3000)
     assert d.edit_widget.title_label.text() == t('button_editor.title_edit')
+
+
+def test_connect_screen_takes_the_place_of_the_grid(dash, qtbot):
+    dash.show()
+    dash.show_connect_screen(True, 'http://10.0.0.5:8123')
+    screen = dash.connect_screen
+    assert screen.isVisible() and not dash.grid_widget.isVisible()
+    assert screen.address.text() == 'http://10.0.0.5:8123'
+    assert not dash._quick_search_available()
+    screen.show_waiting()
+    dash.show_connect_screen(True)  # another setting was saved meanwhile
+    assert 'browser window' in screen.message.text()
+    dash.show_connect_screen(False)
+    assert not screen.isVisible() and dash.grid_widget.isVisible() and dash._quick_search_available()

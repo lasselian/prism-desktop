@@ -64,4 +64,4 @@ def test_scene_and_button_rows_hide_their_timestamp_state(bar):
         bar.results.item(i).data(_ENTITY_ROLE)['entity_id']: bar.results.item(i).data(_STATE_ROLE)
         for i in range(bar.results.count())
     }
-    assert states == {'scene.movie_night': '', 'button.restart_router': '', 'light.desk': 'on'}
+    assert states == {'scene.movie_night': '', 'button.restart_router': '', 'light.desk': 'On'}

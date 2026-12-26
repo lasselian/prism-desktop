@@ -179,7 +179,6 @@ class Icons:
     # Network / Connection
     LAN_CONNECT = "\U000f0318"  # mdi-lan-connect
     LAN_DISCONNECT = "\U000f0319"  # mdi-lan-disconnect
-    CLOUD_OFF_OUTLINE = "\U000f0164"  # mdi-cloud-off-outline
 
     # Pin / window pinning
     PIN = "\U000f0403"  # mdi-pin
@@ -317,6 +316,7 @@ def _lock_icon(state: str) -> str:
 
 # Entity type -> icon, or a function of the state for types whose icon changes.
 _TYPE_ICONS = {
+    '3d_printer': Icons.PRINTER_3D,
     "switch": lambda state: Icons.LIGHTBULB if state == "on" else Icons.LIGHTBULB_OFF,
     "script": Icons.SCRIPT,
     "automation": Icons.AUTOMATION,
@@ -326,5 +326,12 @@ _TYPE_ICONS = {
     "fan": Icons.FAN,
     "lock": _lock_icon,
     "alarm_control_panel": lambda state: get_icon(_ALARM_ICON_MAP.get(state, "shield-off-outline")),
+    "scene": Icons.SCENE_THEME,
+    "vacuum": Icons.VACUUM,
+    "lawn_mower": Icons.MOWER,
+    "media_player": Icons.PLAY_PAUSE,
+    "camera": Icons.VIDEO_OFF,
+    "input_number": Icons.GAUGE,
+    "weather": Icons.WEATHER_CLOUDY,
     "sun": Icons.WEATHER_SUNNY,  # MDI fallback; the painter draws the real sun tile
 }

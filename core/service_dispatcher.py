@@ -58,6 +58,8 @@ class ServiceDispatcher:
             domain, service = full_service.split('.', 1)
         else:
             domain, service = 'homeassistant', full_service
+        if domain in ('button', 'input_button'):
+            service = 'press'  # the only thing they do; the tile editor saves "toggle"
         return domain, service, entity_id, config.get('service_data', {})
 
     async def _service_call_for_type(self, config: dict, entity_id: str) -> ServiceCall | None:

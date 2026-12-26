@@ -225,9 +225,9 @@ python main.py
  
 ## Configuration
  
-On first launch, you'll be prompted for:
-1. Your **Home Assistant URL** (e.g. `http://homeassistant.local:8123`)
-2. A **Long-Lived Access Token** — generate one in your Home Assistant profile under *Security → Long-Lived Access Tokens*
+On first launch, press **Connect to Home Assistant** and sign in in your browser. If Prism doesn't find Home Assistant on your network, it asks for the address you use in your browser.
+
+You can also enter the URL and a **Long-Lived Access Token** yourself under *Settings → Home Assistant*. Generate the token in your Home Assistant profile under *Security → Long-Lived Access Tokens*.
 
 ### Moving the window
 

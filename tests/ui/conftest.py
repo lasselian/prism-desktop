@@ -75,3 +75,11 @@ def no_compositor_blur(monkeypatch):
 
     monkeypatch.setattr(wayland_blur, 'probe_wayland_blur_support', lambda: False)
     monkeypatch.setattr(kwin_blur, '_probe', lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def english():
+    """Tiles show translated words, so what a test sees must not depend on which test ran before it."""
+    from core.localization_manager import init_localization
+
+    init_localization('en')
