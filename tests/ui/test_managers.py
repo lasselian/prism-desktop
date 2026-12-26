@@ -297,6 +297,27 @@ def test_volume_release_sends_fraction(om, emitted):
     assert emitted[0]["service_data"] == {"volume_level": 0.25}
 
 
+def test_number_presses_are_sent_once_and_the_last_one_before_closing_too(dash, om, emitted, qtbot):
+    om._active_number_entity = 'input_number.n'
+    for value in (6.0, 7.0, 8.0):
+        om.on_number_value_changed((value,))
+    qtbot.waitUntil(lambda: bool(emitted), timeout=2000)
+    om.on_number_value_changed((8.5,))
+    om.on_number_finished()
+    assert [c["service_data"] for c in emitted] == [{"value": 8.0}, {"value": 8.5}]
+    assert {(c["service"], c["entity_id"]) for c in emitted} == {("input_number.set_value", "input_number.n")}
+
+
+def test_number_card_opens_and_follows_home_assistant(dash, om):
+    number = {'state': '5', 'attributes': {'min': 0, 'max': 10, 'step': 1}}
+    dash.update_entity_state('light.a', number)
+    b = btn(dash, 'light.a')
+    om.start_number(b.slot, rect_of(dash, 'light.a'), b.config)
+    assert om.number_overlay.isVisible() and om.number_overlay._targets == (5.0,)
+    dash.update_entity_state('light.a', {**number, 'state': '7'})
+    assert om.number_overlay._targets == (7.0,)
+
+
 def test_climate_actions_require_active_entity(om, emitted):
     om.on_climate_mode_changed('heat')
     om.on_climate_fan_changed('low')

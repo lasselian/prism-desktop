@@ -1,4 +1,5 @@
 import math
+import re
 from contextlib import contextmanager
 
 from PyQt6.QtWidgets import QWidget
@@ -649,12 +650,10 @@ _FAN_WORDS = {
 }
 
 
-class ClimateOverlay(CardOverlay):
-    """A thermostat: the room, the target with - and +, the modes and, where it has them, the fan speeds."""
+class StepperOverlay(CardOverlay):
+    """A card for something with a value: - and + around it, beside the close button."""
 
-    value_changed = pyqtSignal(tuple)  # the target: one temperature, or the lowest and the highest
-    mode_changed = pyqtSignal(str)  # HVAC mode
-    fan_changed = pyqtSignal(str)  # Fan mode
+    value_changed = pyqtSignal(tuple)  # one value, or the lowest and the highest
 
     # After a press, Home Assistant still reports the old target for a moment.
     KEEP_OWN_TARGET = 3000  # ms
@@ -667,13 +666,243 @@ class ClimateOverlay(CardOverlay):
         self._own_target_timer.setSingleShot(True)
         self._own_target_timer.setInterval(self.KEEP_OWN_TARGET)
         self._own_target_timer.timeout.connect(self._show_reported_targets)
+        self._low, self._high, self._step = 5.0, 35.0, 0.5
+        self._btn_minus_click = QRect()
+        self._btn_plus_click = QRect()
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._btn_minus_click = QRect()
+        self._btn_plus_click = QRect()
+
+    def _start_with(self, targets: tuple):
+        self._own_target_timer.stop()
+        self._targets, self._reported_targets = tuple(targets), None
+
+    def _report_targets(self, targets: tuple):
+        self._reported_targets = tuple(targets)
+        if not self._own_target_timer.isActive():
+            self._show_reported_targets()
+
+    def _show_reported_targets(self):
+        """Home Assistant can have rounded or refused what was set."""
+        if self._reported_targets is not None:
+            self._targets, self._reported_targets = self._reported_targets, None
+            self.update()
+
+    def _set_targets(self, targets: tuple):
+        """What the user chose; it is shown until Home Assistant has had time to take it."""
+        self._targets, self._reported_targets = targets, None
+        self._own_target_timer.start()
+        self.update()
+
+    def adjust(self, delta: float):
+        """Move the target; a range moves as a whole."""
+        if not self._targets:
+            return
+        delta = max(self._low - self._targets[0], min(self._high - self._targets[-1], delta))
+        if abs(delta) > 1e-9:
+            self._set_targets(tuple(round(target + delta, 6) for target in self._targets))
+            self.value_changed.emit(self._targets)
+
+    def _on_press(self, pos: QPoint):
+        if self._btn_minus_click.contains(pos):
+            self.adjust(-self._step)
+        elif self._btn_plus_click.contains(pos):
+            self.adjust(self._step)
+
+    def _target_text(self) -> str:
+        raise NotImplementedError
+
+    def _widest_target(self) -> str:
+        """As wide as the target can get: the buttons and the name stay where they are while it changes."""
+        raise NotImplementedError
+
+    def _draw_stepper(self, painter, top: int) -> int:
+        """- target + beside the close button; returns the room it takes. Nothing while there is no target."""
+        text, size = self._target_text(), 36
+        if not text:
+            return 0
+        widest = self._widest_target()
+        font = tile_text.text_font(tile_text.fit_large((widest,), self.width() - 280, 24)[1] or 20)
+        width = 2 * size + 4 + QFontMetrics(font).horizontalAdvance(widest)
+        block = self._place(self.width() - MARGIN - 28 - 12 - width, top + 14, width, size)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._button_colors(None)[0])
+        painter.drawRoundedRect(QRectF(block), size / 2, size / 2)
+        self._btn_minus_click = QRect(block.x(), block.y(), size, size)
+        self._btn_plus_click = QRect(block.right() + 1 - size, block.y(), size, size)
+        self._draw_round(painter, self._btn_minus_click, get_icon('minus'), 20, flat=True)
+        self._draw_round(painter, self._btn_plus_click, get_icon('plus'), 20, flat=True)
+        painter.setFont(font)
+        painter.setPen(self._fg_color())
+        painter.drawText(block, Qt.AlignmentFlag.AlignCenter, text)
+        return width + 12
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class NumberOverlay(StepperOverlay):
+    """A number: its value with - and +, and a slider. Sliding only counts when the mouse is let go."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ''
+        self._icon = ''
+        self._color = QColor("#0078d4")
+        self._state_obj = {}
+        self._temperature_unit_preference = 'celsius'
+        self._slider = QRect()
+        self._sliding = False
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._slider = QRect()
+
+    def set_temperature_unit_preference(self, preference: str):
+        self._temperature_unit_preference = preference
+
+    def update_state(self, state: dict):
+        if state:
+            self._report_targets(self._read(state))
+            self.update()
+
+    def _read(self, state: dict) -> tuple:
+        """The range, and the value when it has one."""
+        self._state_obj = state
+        attrs = state.get('attributes') or {}
+        try:
+            self._low, self._high = float(attrs.get('min', 0.0)), float(attrs.get('max', 100.0))
+            self._step = float(attrs.get('step', 1.0)) or 1.0
+            value = float(state.get('state'))
+        except (TypeError, ValueError):
+            return ()
+        return (value,) if math.isfinite(value) else ()
+
+    def start_morph(
+        self,
+        start_geo: QRect,
+        target_geo: QRect,
+        state: dict,
+        text: str,
+        icon: str = '',
+        color: QColor = None,
+        base_color: QColor = None,
+    ):
+        self._sliding = False
+        self._start_with(self._read(state))
+        self._text, self._icon = text, icon
+        self._color = color or QColor("#0078d4")
+        self._base_color = base_color or QColor("#2d2d2d")
+        self._start_morph_animations(start_geo, target_geo)
+
+    def _show_reported_targets(self):
+        if not self._sliding:  # it would pull the slider out from under the mouse
+            super()._show_reported_targets()
+
+    # ── Mouse ──
+
+    def _on_press(self, pos: QPoint):
+        self._sliding = self._slider.contains(pos)
+        if self._sliding:
+            self._slide_to(pos.x())
+        else:
+            super()._on_press(pos)
+
+    def mouseMoveEvent(self, event):
+        if self._sliding:
+            self._slide_to(event.pos().x())
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._sliding:
+            self._sliding = False
+            self.value_changed.emit(self._targets)
+
+    def _slide_to(self, x: int):
+        track = self._slider
+        part = (x - track.x() - _KNOB) / max(1, track.width() - 2 * _KNOB)
+        part = max(0.0, min(1.0, 1.0 - part if is_rtl() else part))
+        steps = round(part * (self._high - self._low) / self._step)
+        # The highest value can lie between two steps.
+        value = self._high if part >= 1.0 else min(self._high, self._low + steps * self._step)
+        self._set_targets((round(value, 6),))
+
+    # ── Painting ──
+
+    def _in_words(self, value: float) -> str:
+        return tile_text.number_text(value, self._state_obj.get('attributes') or {}, self._temperature_unit_preference)
+
+    def _target_text(self) -> str:
+        # A long unit is only in the line below the name.
+        return tile_text.split_unit(self._in_words(self._targets[0]))[0] if self._targets else ''
+
+    def _widest_target(self) -> str:
+        ends = (
+            tile_text.split_unit(self._in_words(value))[0]
+            for value in (self._low, self._low + self._step, self._high - self._step, self._high)
+        )
+        return max((re.sub(r'\d', '0', end) for end in ends), key=len)
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        if self._targets:
+            low, unit = tile_text.split_unit(self._in_words(self._low))
+            states = (f"{low if unit else self._in_words(self._low)} – {self._in_words(self._high)}",)
+        else:
+            states = (tile_text.state_word(str(self._state_obj.get('state', 'unknown'))),)
+        top = 0 if self._targets else (self.height() - 64) // 2  # the header alone is in the middle
+        taken = self._draw_stepper(painter, top)
+        self._draw_header(painter, self._icon, self._text, states, end=taken, top=top)
+        if self._targets:
+            self._draw_slider(painter)
+        painter.end()
+
+    def _draw_slider(self, painter):
+        height = min(self.height() - HEADER_BOTTOM - 10 - MARGIN, 64)
+        self._slider = track = self._place(MARGIN, self.height() - MARGIN - height, self.width() - 2 * MARGIN, height)
+        self._hot.append(track)
+        span = self._high - self._low
+        part = max(0.0, min(1.0, (self._targets[0] - self._low) / span)) if span > 0 else 1.0
+        done = QRectF(track)
+        done.setWidth(2 * _KNOB + part * (track.width() - 2 * _KNOB))
+        if is_rtl():
+            done.moveRight(track.x() + track.width())
+        fill, ink = self._button_colors(self._color.name())
+        shape, filled = QPainterPath(), QPainterPath()
+        shape.addRoundedRect(QRectF(track), 10, 10)
+        filled.addRoundedRect(done, 10, 10)
+        painter.fillPath(shape, self._button_colors(None)[0])
+        painter.fillPath(filled, fill)
+        knob = QRectF(0, 0, 4, height * 0.45)
+        knob.moveCenter(QPointF(done.left() + _KNOB if is_rtl() else done.right() - _KNOB, done.center().y()))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        painter.drawRoundedRect(knob, 2, 2)
+
+
+_KNOB = 12  # from the end of the slider's filled part to the middle of its knob
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class ClimateOverlay(StepperOverlay):
+    """A thermostat: the room, the target with - and +, the modes and, where it has them, the fan speeds."""
+
+    mode_changed = pyqtSignal(str)  # HVAC mode
+    fan_changed = pyqtSignal(str)  # Fan mode
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self._text = "Climate"
         self._color = QColor("#EA4335")
         self._own_color = False  # _color for everything, instead of one for heating and one for cooling
 
-        self._min_temp = 5.0
-        self._max_temp = 35.0
-        self._step = 0.5
         self._display_temp_unit = 'C'
         self._state_obj = {}
         self._current_hvac_mode = 'off'
@@ -681,23 +910,18 @@ class ClimateOverlay(CardOverlay):
         self._hvac_modes = []
         self._fan_modes = []
 
-        self._btn_minus_click = QRect()
-        self._btn_plus_click = QRect()
         self._mode_btns = []
         self._fan_btns = []
 
     def _clear_rects(self):
         super()._clear_rects()
-        self._btn_minus_click = QRect()
-        self._btn_plus_click = QRect()
         self._mode_btns = []
         self._fan_btns = []
 
     def configure_temperature_range(
         self, min_temp: float, max_temp: float, step: float, display_unit: str | None = None
     ):
-        self._min_temp = min_temp
-        self._max_temp = max_temp
+        self._low, self._high = min_temp, max_temp
         self._step = step if step and step > 0 else 0.5
         if display_unit:
             self._display_temp_unit = display_unit
@@ -713,16 +937,8 @@ class ClimateOverlay(CardOverlay):
         self._hvac_modes = attrs.get('hvac_modes') or []
         self._fan_modes = attrs.get('fan_modes') or []
         if targets is not None:
-            self._reported_targets = tuple(targets)
-            if not self._own_target_timer.isActive():
-                self._show_reported_targets()
+            self._report_targets(targets)
         self.update()
-
-    def _show_reported_targets(self):
-        """The thermostat can have rounded or refused what was set."""
-        if self._reported_targets is not None:
-            self._targets, self._reported_targets = self._reported_targets, None
-            self.update()
 
     def start_morph(
         self,
@@ -735,10 +951,9 @@ class ClimateOverlay(CardOverlay):
         current_state: dict | None = None,
         own_color: bool = False,
     ):
-        self._own_target_timer.stop()
+        self._start_with(targets)
         self._state_obj, self._hvac_modes, self._fan_modes = {}, [], []
         self._current_hvac_mode, self._current_fan_mode = 'off', ''
-        self._targets, self._reported_targets = tuple(targets), None
         self.update_state(current_state or {})
         self._text = text
         self._color = color or QColor("#EA4335")
@@ -746,23 +961,8 @@ class ClimateOverlay(CardOverlay):
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
-    def adjust_temp(self, delta: float):
-        """Move the target; a range moves as a whole."""
-        if not self._targets:
-            return
-        delta = max(self._min_temp - self._targets[0], min(self._max_temp - self._targets[-1], delta))
-        if abs(delta) > 1e-6:
-            self._targets = tuple(round(target + delta, 2) for target in self._targets)
-            self._reported_targets = None
-            self._own_target_timer.start()
-            self.update()
-            self.value_changed.emit(self._targets)
-
     def _on_press(self, pos: QPoint):
-        if self._btn_minus_click.contains(pos):
-            self.adjust_temp(-self._step)
-        elif self._btn_plus_click.contains(pos):
-            self.adjust_temp(self._step)
+        super()._on_press(pos)
         for rect, mode in self._mode_btns:
             if rect.contains(pos):
                 self._current_hvac_mode = mode
@@ -808,28 +1008,9 @@ class ClimateOverlay(CardOverlay):
             self._fan_btns = list(zip(rects, self._fan_modes, strict=True))
         painter.end()
 
-    def _draw_stepper(self, painter, top: int) -> int:
-        """- target + beside the close button; returns the room it takes. Nothing while there is no target."""
-        text, size = self._target_text(), 36
-        if not text:
-            return 0
-        # As wide as the widest target: the buttons and the name stay where they are while it changes.
-        degrees = '0' * max(2, len(str(int(self._max_temp)))) + '.0'
-        widest = '–'.join([degrees] * len(self._targets)) + '°'
-        font = tile_text.text_font(tile_text.fit_large((widest,), self.width() - 280, 24)[1] or 20)
-        width = 2 * size + 4 + QFontMetrics(font).horizontalAdvance(widest)
-        block = self._place(self.width() - MARGIN - 28 - 12 - width, top + 14, width, size)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._button_colors(None)[0])
-        painter.drawRoundedRect(QRectF(block), size / 2, size / 2)
-        self._btn_minus_click = QRect(block.x(), block.y(), size, size)
-        self._btn_plus_click = QRect(block.right() + 1 - size, block.y(), size, size)
-        self._draw_round(painter, self._btn_minus_click, get_icon('minus'), 20, flat=True)
-        self._draw_round(painter, self._btn_plus_click, get_icon('plus'), 20, flat=True)
-        painter.setFont(font)
-        painter.setPen(self._fg_color())
-        painter.drawText(block, Qt.AlignmentFlag.AlignCenter, text)
-        return width + 12
+    def _widest_target(self) -> str:
+        degrees = '0' * max(2, len(str(int(self._high)))) + '.0'
+        return '–'.join([degrees] * len(self._targets)) + '°'
 
     def _mode_button(self, mode: str) -> tuple:
         chosen = mode == self._current_hvac_mode

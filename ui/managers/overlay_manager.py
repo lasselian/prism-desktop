@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import QWidget
 from ui.widgets.overlays import (
     DimmerOverlay,
     ClimateOverlay,
+    NumberOverlay,
     PrinterOverlay,
     WeatherOverlay,
     CameraOverlay,
@@ -13,7 +14,7 @@ from ui.widgets.overlays import (
     AlarmOverlay,
 )
 from ui.constants import BUTTON_HEIGHT, BUTTON_SPACING, BUTTON_WIDTH
-from ui.icons import get_icon, get_icon_for_type
+from ui.icons import Icons, get_icon, get_icon_for_type
 from ui.widgets import tile_text
 from core.localization_manager import t
 from core.temperature_utils import (
@@ -88,11 +89,17 @@ class OverlayManager(QObject):
         self.alarm_overlay.morph_changed.connect(self.on_morph_changed)
         self.alarm_overlay.keypad_toggled.connect(self.on_alarm_keypad_toggled)
 
+        self.number_overlay = NumberOverlay(parent)
+        self.number_overlay.value_changed.connect(self.on_number_value_changed)
+        self.number_overlay.finished.connect(self.on_number_finished)
+        self.number_overlay.morph_changed.connect(self.on_morph_changed)
+
         # Per-overlay state: siblings faded by the overlay, and the source button it morphed from
         # Every overlay, with the name of the handler that cleans up after it closes.
         self._overlay_finishers = {
             self.dimmer_overlay: 'on_dimmer_finished',
             self.climate_overlay: 'on_climate_finished',
+            self.number_overlay: 'on_number_finished',
             self.printer_overlay: 'on_printer_finished',
             self.weather_overlay: 'on_weather_finished',
             self.camera_overlay: 'on_camera_finished',
@@ -111,6 +118,9 @@ class OverlayManager(QObject):
         self._active_climate_entity = None
         self._pending_climate_val = None
 
+        self._active_number_entity = None
+        self._pending_number = None
+
         self._active_printer_entity = None
         self._active_printer_config = None
 
@@ -128,6 +138,12 @@ class OverlayManager(QObject):
         self.climate_timer = QTimer(self)
         self.climate_timer.setInterval(500)
         self.climate_timer.timeout.connect(self.process_pending_climate)
+
+        # Automations can react to every value, so a few quick presses count as one change.
+        self.number_timer = QTimer(self)
+        self.number_timer.setSingleShot(True)
+        self.number_timer.setInterval(300)
+        self.number_timer.timeout.connect(self.process_pending_number)
 
         self._border_effect = 'Rainbow'
         self._live_dimming = True
@@ -246,6 +262,9 @@ class OverlayManager(QObject):
         if self.climate_overlay.isVisible() and self._active_climate_entity == entity_id:
             self.climate_overlay.update_state(state, self._climate_targets(state.get('attributes') or {}))
 
+        if self.number_overlay.isVisible() and self._active_number_entity == entity_id:
+            self.number_overlay.update_state(state)
+
         if self.weather_overlay.isVisible() and self._active_weather_entity == entity_id:
             self.weather_overlay.update_state(state)
 
@@ -331,6 +350,7 @@ class OverlayManager(QObject):
         self._border_effect = effect
         self.dimmer_overlay.set_border_effect(effect)
         self.climate_overlay.set_border_effect(effect)
+        self.number_overlay.set_border_effect(effect)
         self.printer_overlay.set_border_effect(effect)
         self.weather_overlay.set_border_effect(effect)
         self.mower_overlay.set_border_effect(effect)
@@ -340,6 +360,7 @@ class OverlayManager(QObject):
     def set_temperature_unit_preference(self, preference: str):
         self._temperature_unit_preference = preference
         self.weather_overlay.set_temperature_unit_preference(preference)
+        self.number_overlay.set_temperature_unit_preference(preference)
         self.printer_overlay.set_temperature_unit_preference(preference)
 
     # ==========================
@@ -554,6 +575,7 @@ class OverlayManager(QObject):
         overlays = {
             'dimmer': self.dimmer_overlay,
             'climate': self.climate_overlay,
+            'number': self.number_overlay,
             'printer': self.printer_overlay,
             'weather': self.weather_overlay,
             'camera': self.camera_overlay,
@@ -802,6 +824,57 @@ class OverlayManager(QObject):
 
         self._restore_overlay_state(self.climate_overlay)
 
+        self.parent_widget.activateWindow()
+        self._check_pending_actions()
+
+    # ==========================
+    # Number Logic
+    # ==========================
+
+    def start_number(self, slot: int, global_rect: QRect, config: dict):
+        if self._queue_or_start_overlay(self.start_number, slot, global_rect, config):
+            return
+        entity_id = (config or {}).get('entity_id')
+        if not entity_id:
+            return
+        self._active_number_entity = entity_id
+        source_btn = self._button_at(slot)
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
+        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='number')
+        if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
+            self._add_covered_siblings(self.number_overlay, source_btn, target_rect)
+        self.number_overlay.set_border_effect(self._border_effect)
+        self.number_overlay.start_morph(
+            self._local_rect(global_rect),
+            target_rect,
+            self._entity_states.get(entity_id, {}),
+            config.get('label') or t('button_editor.type.input_number'),
+            icon=source_btn._icon_or(Icons.GAUGE) if source_btn else Icons.GAUGE,
+            color=accent_color,
+            base_color=base_color,
+        )
+
+    def on_number_value_changed(self, value: tuple):
+        self._pending_number = value[0]
+        self.number_timer.start()
+
+    def process_pending_number(self):
+        if self._pending_number is None or not self._active_number_entity:
+            return
+        value, self._pending_number = self._pending_number, None
+        self._emit_service(
+            {
+                "service": "input_number.set_value",
+                "entity_id": self._active_number_entity,
+                "service_data": {"value": value},
+            }
+        )
+
+    def on_number_finished(self):
+        self.number_timer.stop()
+        self.process_pending_number()  # a press just before closing
+        self._active_number_entity = None
+        self._restore_overlay_state(self.number_overlay)
         self.parent_widget.activateWindow()
         self._check_pending_actions()
 

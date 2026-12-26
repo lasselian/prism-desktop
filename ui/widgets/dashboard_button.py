@@ -89,6 +89,7 @@ _RAW_STATE_DEFAULTS = {
 # Tile type -> (signal that opens its overlay, whether the signal also carries the config)
 _OVERLAY_REQUESTS = {
     'climate': ('climate_requested', False),
+    'input_number': ('number_requested', False),
     'weather': ('weather_requested', False),
     'camera': ('camera_requested', True),
     '3d_printer': ('printer_requested', True),
@@ -297,6 +298,7 @@ class DashboardButton(QFrame):
     move_to_page_requested = pyqtSignal(int, int)  # slot, target_page
     dimmer_requested = pyqtSignal(int, QRect)  # slot, geometry
     climate_requested = pyqtSignal(int, QRect)  # slot, geometry
+    number_requested = pyqtSignal(int, QRect)  # slot, geometry
     weather_requested = pyqtSignal(int, QRect)  # slot, geometry
     printer_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
     camera_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
@@ -352,11 +354,6 @@ class DashboardButton(QFrame):
         self._is_resizing = False
         self._resize_start_span = (1, 1)
 
-        # input_number interaction state
-        self._input_changing = False
-        self._input_scrub_mode = False
-        self._input_drag_start_pos = None
-        self._input_start_val = 0.0
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
@@ -1132,22 +1129,9 @@ class DashboardButton(QFrame):
         state_obj = self._value if isinstance(self._value, dict) else {}
         val = state_obj.get('state', '--')
         attrs = state_obj.get('attributes', {})
-        unit = attrs.get('unit_of_measurement', '')
 
         try:
-            f_val = float(val)
-            step = float(attrs.get('step', 1.0))
-            precision = 0 if step.is_integer() else len(str(step).split('.')[-1])
-            if is_temperature_entity(attrs):
-                display_val = format_temperature(
-                    f_val,
-                    unit,
-                    self.temperature_unit_preference,
-                    precision=precision,
-                )
-            else:
-                formatted_num = f"{f_val:.{precision}f}"
-                display_val = tile_text.with_unit(formatted_num, unit)
+            display_val = tile_text.number_text(float(val), attrs, self.temperature_unit_preference)
         except (ValueError, TypeError):
             display_val = val if val == '--' else tile_text.state_word(val)
 
@@ -1640,8 +1624,8 @@ class DashboardButton(QFrame):
             self._ignore_release = True
             self.alarm_requested.emit(self.slot, rect)
         elif btn_type == 'input_number':
-            # Long press on input_number -> Enable value scrub mode
-            self._input_scrub_mode = True
+            self._ignore_release = True
+            self.number_requested.emit(self.slot, rect)
 
     def _lock_resolve_action(self):
         """What a tap on this lock button would do right now: 'lock', 'unlock', or None."""
@@ -1719,17 +1703,11 @@ class DashboardButton(QFrame):
         return pos.x() >= rect.width() - 28 and pos.y() >= rect.height() - 28
 
     def _press_input_number_arrow(self, pos) -> bool:
-        """Remember the value at press time, and step it if pos is on an arrow; True if it was."""
-        state_obj = self._value if isinstance(self._value, dict) else {}
-        try:
-            self._input_start_val = float(state_obj.get('state', 0.0))
-            step = self._input_arrow_step(pos)
-            if step:
-                self._step_input_number(step)
-                return True
-        except (ValueError, TypeError):
-            pass
-        return False
+        """Step the value if pos is on an arrow; True if it was."""
+        step = self._input_arrow_step(pos)
+        if step:
+            self._step_input_number(step)
+        return bool(step)
 
     def _input_arrow_step(self, pos) -> int:
         """+1/-1 on a stepper, else 0."""
@@ -1739,7 +1717,7 @@ class DashboardButton(QFrame):
         return 0
 
     def stepper_rects(self) -> tuple[QRect, ...]:
-        """Where a number tile's - and + are; a 1x1 has none, it only drags."""
+        """Where a number tile's - and + are; a 1x1 has none, only its card has."""
         size, gap = 30, 8
         if self.span_x == 1:
             y = self.height() // 2 - size + 6
@@ -1776,10 +1754,10 @@ class DashboardButton(QFrame):
             return
         if not (event.buttons() & Qt.MouseButton.LeftButton) or not self.config:
             return  # no button held, or an "Add" button, which is never dragged
+        if self._ignore_release and not self._lock_holding:
+            return  # the press opened a card or was on - or +
         global_pos = event.globalPosition().toPoint()
-        if self._scrubbing_input_number():
-            self._scrub_input_number(global_pos)
-        elif self._is_resizing:
+        if self._is_resizing:
             self._drag_resize(global_pos)
         elif (global_pos - self._drag_start_pos).manhattanLength() >= QApplication.startDragDistance():
             self._start_tile_drag(event.pos())
@@ -1793,43 +1771,6 @@ class DashboardButton(QFrame):
         else:
             self._fade_resize_handle(0.0)
             self.unsetCursor()  # back to the parent's cursor rather than forcing one
-
-    def _scrubbing_input_number(self) -> bool:
-        """An input_number in scrub mode (switched on by a long press)."""
-        return (
-            self.config.get('type') == 'input_number'
-            and getattr(self, '_input_scrub_mode', False)
-            and not self._is_resizing
-            and not self._ignore_release
-        )
-
-    def _scrub_input_number(self, global_pos):
-        dy = self._drag_start_pos.y() - global_pos.y()  # up is positive
-        dx = global_pos.x() - self._drag_start_pos.x()  # right is positive
-        if not self._input_changing and max(abs(dx), abs(dy)) > QApplication.startDragDistance():
-            self._input_changing = True
-            self._long_press_timer.stop()
-            self._snap_bounce_back()
-        if self._input_changing:
-            # Whichever direction moved more wins.
-            self._set_scrubbed_value(dy if abs(dy) > abs(dx) else dx)
-
-    def _set_scrubbed_value(self, delta: float):
-        """One step per 15 px dragged from the value at press time, kept within the entity's range."""
-        state_obj = self._value if isinstance(self._value, dict) else {}
-        attrs = state_obj.get('attributes', {})
-        try:
-            step = float(attrs.get('step', 1.0))
-            min_val = float(attrs.get('min', 0.0))
-            max_val = float(attrs.get('max', 100.0))
-            new_val = max(min_val, min(max_val, self._input_start_val + int(delta / 15.0) * step))
-            if abs(new_val - float(state_obj.get('state', 0.0))) > 0.0001:
-                self._value = {**state_obj, 'state': str(new_val)}
-                self.update_content()
-                self.input_blink_anim.stop()
-                self.input_blink_anim.start()
-        except (ValueError, TypeError):
-            pass
 
     def _spring_back(self):
         """Let go of a pressed tile."""
@@ -1911,14 +1852,10 @@ class DashboardButton(QFrame):
     def mouseReleaseEvent(self, event):
         """Handle click."""
         self._long_press_timer.stop()
-        self._input_scrub_mode = False
         self._spring_back()
 
         if self._ignore_release:
             self._finish_consumed_press()
-            return
-        if self.config and self.config.get('type') == 'input_number' and self._input_changing:
-            self._commit_input_number_scrub()
             return
         if self._is_resizing:
             self._is_resizing = False
@@ -1934,20 +1871,9 @@ class DashboardButton(QFrame):
         """A long press or an arrow click already handled this press."""
         self._ignore_release = False
         self._drag_start_pos = None
-        self._input_changing = False
         if self._lock_holding:
             # Released before the unlock hold completed — cancel, don't unlock.
             self._cancel_lock_hold()
-
-    def _commit_input_number_scrub(self):
-        self._input_changing = False
-        self._drag_start_pos = None
-        state_obj = self._value if isinstance(self._value, dict) else {}
-        try:
-            final_val = float(state_obj.get('state', 0.0))
-            self.clicked.emit({**self.config, 'action': 'set_input_number', 'value': final_val})
-        except (ValueError, TypeError):
-            pass
 
     def _handle_click(self, pos):
         if self.config:
@@ -1962,16 +1888,23 @@ class DashboardButton(QFrame):
             self.pulse_anim.stop()
             self.pulse_anim.start()
 
-        overlay = _OVERLAY_REQUESTS.get(btn_type)
-        if overlay:
-            signal_name, with_config = overlay
-            rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
-            args = (self.slot, rect, self.config) if with_config else (self.slot, rect)
-            getattr(self, signal_name).emit(*args)
-        elif btn_type == 'lock':
+        if self._open_card():
+            return
+        if btn_type == 'lock':
             self.clicked.emit({**self.config, 'action': self._lock_resolve_action()})
         else:
             self.clicked.emit(self.config)
+
+    def _open_card(self) -> bool:
+        """Ask for the card of a tile that opens one on a click; False for any other tile."""
+        overlay = _OVERLAY_REQUESTS.get(self.config.get('type') if self.config else None)
+        if overlay is None:
+            return False
+        signal_name, with_config = overlay
+        rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+        args = (self.slot, rect, self.config) if with_config else (self.slot, rect)
+        getattr(self, signal_name).emit(*args)
+        return True
 
     def _media_action_at(self, pos) -> str:
         """The media command for a click; the zones depend on the tile's shape."""
@@ -2125,30 +2058,5 @@ class DashboardButton(QFrame):
             self.pulse_anim.stop()
             self.pulse_anim.start()
 
-        # Climate widgets open overlay
-        if self.config.get('type') == 'climate':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.climate_requested.emit(self.slot, rect)
-        elif self.config.get('type') == 'weather':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.weather_requested.emit(self.slot, rect)
-        elif self.config.get('type') == '3d_printer':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.printer_requested.emit(self.slot, rect, self.config)
-        elif self.config.get('type') == 'lawn_mower':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.mower_requested.emit(self.slot, rect)
-        elif self.config.get('type') == 'vacuum':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.vacuum_requested.emit(self.slot, rect)
-        elif self.config.get('type') == 'alarm_control_panel':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.alarm_requested.emit(self.slot, rect)
-        else:
+        if not self._open_card():
             self.clicked.emit(self.config)

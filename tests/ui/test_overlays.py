@@ -2,12 +2,14 @@ import pytest
 from PyQt6.QtCore import Qt, QRect, QPoint
 from PyQt6.QtGui import QColor, QPixmap
 
+from core.localization_manager import init_localization
 from ui import motion
 from ui.visuals.dashboard_effects import BORDER_EFFECTS
 from ui.widgets import overlays as ov
 from ui.widgets.overlays import (
     BaseOverlay,
     DimmerOverlay,
+    NumberOverlay,
     ClimateOverlay,
     PrinterOverlay,
     WeatherOverlay,
@@ -122,15 +124,73 @@ def test_dimmer_release_closes(qtbot):
         qtbot.mouseRelease(o, Qt.MouseButton.LeftButton)
 
 
+def open_number(qtbot, state='5', **attrs):
+    o = add(qtbot, NumberOverlay())
+    attrs = {'min': 0, 'max': 10, 'step': 1, **attrs}
+    o.start_morph(START, TARGET, {'state': state, 'attributes': attrs}, "Level", icon='x')
+    settle(qtbot, o)
+    got = []
+    o.value_changed.connect(got.append)
+    return o, got
+
+
+@pytest.mark.parametrize("language", ['en', 'he'])
+def test_number_slider_counts_when_it_is_let_go(qtbot, language):
+    init_localization(language)
+    try:
+        o, got = open_number(qtbot, min=0.1, max=1.05, step=0.1)
+        ends = [
+            QPoint(o._slider.x() + 2, o._slider.center().y()),
+            QPoint(o._slider.right() - 2, o._slider.center().y()),
+        ]
+        low, high = reversed(ends) if language == 'he' else ends
+        qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=low)
+        assert o._targets == (0.1,) and got == []
+        qtbot.mouseMove(o, o._slider.center())
+        assert o._targets[0] in (0.5, 0.6)  # on a step, without 0.6000000000000001
+        qtbot.mouseMove(o, high)
+        o.update_state({'state': '0.3', 'attributes': {'min': 0.1, 'max': 1.05, 'step': 0.1}})
+        assert o._targets == (1.05,) and got == []  # the highest, though it is between two steps
+        qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=high)
+        assert got == [(1.05,)] and o.isVisible()
+    finally:
+        init_localization('en')
+
+
+def test_number_buttons_step_within_the_range(qtbot):
+    o, got = open_number(qtbot, state='9')
+    click(qtbot, o, o._btn_plus_click)
+    click(qtbot, o, o._btn_plus_click)
+    click(qtbot, o, o._btn_minus_click)
+    assert got == [(10.0,), (9.0,)]
+
+
+@pytest.mark.parametrize(
+    "state,attrs,text",
+    [
+        ('unavailable', {}, ''),
+        ('nan', {}, ''),
+        ('5', {'min': 5, 'max': 5}, '5'),
+        ('3680', {'max': 11000, 'unit_of_measurement': 'W'}, '3680'),
+        ('18.5', {'step': 0.5, 'unit_of_measurement': '°C'}, '18.5°C'),
+        ('5', {'unit_of_measurement': None}, '5'),
+    ],
+)
+def test_number_card_with_any_state(qtbot, state, attrs, text):
+    o, _ = open_number(qtbot, state=state, **attrs)
+    assert o._target_text() == text
+    assert o._slider.isNull() is (text == '')
+
+
 def test_climate_adjust_temp_clamps_and_emits(qtbot):
     o = add(qtbot, ClimateOverlay())
     o.configure_temperature_range(10, 12, 0.5, display_unit='F')
     o.start_morph(START, TARGET, (11.5,), "Heat")
     got = []
     o.value_changed.connect(got.append)
-    o.adjust_temp(0.5)
-    o.adjust_temp(0.5)
-    o.adjust_temp(-5)
+    o.adjust(0.5)
+    o.adjust(0.5)
+    o.adjust(-5)
     assert got == [(12.0,), (10,)]
     assert o._display_temp_unit == 'F'
 
@@ -143,7 +203,7 @@ def test_climate_range_moves_as_a_whole_and_stays_within_the_limits(qtbot):
     got = []
     o.value_changed.connect(got.append)
     for _ in range(4):
-        o.adjust_temp(0.5)
+        o.adjust(0.5)
     assert got == [(19.5, 24.5), (20.0, 25.0)]
 
 
@@ -153,13 +213,13 @@ def test_climate_keeps_what_was_just_set_until_home_assistant_has_it(qtbot):
     o.start_morph(START, TARGET, (20.0,), "Hall", current_state=state)
     o.update_state(state, (21.0,))
     assert o._targets == (21.0,)  # changed somewhere else
-    o.adjust_temp(0.5)
+    o.adjust(0.5)
     o.update_state(state, (21.0,))
     assert o._targets == (21.5,)  # that was still the old target
     o.update_state(state, (22.0,))
     o._own_target_timer.timeout.emit()
     assert o._targets == (22.0,)  # a thermostat with whole degrees rounded it
-    o.adjust_temp(0.5)
+    o.adjust(0.5)
     o._own_target_timer.timeout.emit()
     assert o._targets == (22.5,)  # nothing came in: a slow one is not set back
 
@@ -223,7 +283,7 @@ def test_climate_shows_only_what_the_thermostat_has(qtbot):
     got = []
     o.value_changed.connect(got.append)
     assert o._btn_plus_click.isNull() and o._btn_minus_click.isNull() and o._fan_btns == []
-    o.adjust_temp(0.5)
+    o.adjust(0.5)
     assert got == []
 
 
@@ -244,7 +304,7 @@ def test_climate_buttons_stay_in_place_while_the_target_changes(qtbot, targets):
     o.start_morph(START, FOUR_COLUMNS, targets, "Hall", current_state={'state': 'heat', 'attributes': THERMOSTAT})
     settle(qtbot, o)
     before = QRect(o._btn_minus_click)
-    o.adjust_temp(0.5)
+    o.adjust(0.5)
     o.grab()
     assert o._btn_minus_click == before
 

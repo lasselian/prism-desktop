@@ -263,6 +263,9 @@ def _overlay_cases():
 
         yield f"climate-{mode}", lambda: ov.ClimateOverlay(), climate
 
+    number = {'state': '3680', 'attributes': {'min': 0, 'max': 11000, 'step': 10, 'unit_of_measurement': 'W'}}
+    yield "number", lambda: ov.NumberOverlay(), lambda o: o.start_morph(START, TARGET, number, "Power", icon='x')
+
     def crowded_climate(o):
         o.configure_temperature_range(5, 35, 0.5, 'celsius')
         o.start_morph(

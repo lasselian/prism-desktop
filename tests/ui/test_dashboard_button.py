@@ -1,6 +1,6 @@
 import pytest
-from PyQt6.QtCore import Qt, QPoint, QPointF
-from PyQt6.QtGui import QFontMetricsF
+from PyQt6.QtCore import QEvent, Qt, QPoint, QPointF
+from PyQt6.QtGui import QFontMetricsF, QMouseEvent
 
 from core.localization_manager import init_localization
 from ui.icons import Icons
@@ -417,6 +417,19 @@ def test_context_menu_move_submenu_lists_other_pages(make, monkeypatch):
     assert moves == [(b.slot, 2)]
 
 
+@pytest.mark.parametrize("how", ['click', 'hold', 'shortcut'])
+def test_a_number_tile_opens_its_card(make, qtbot, how):
+    b = make_number(make)
+    got, clicked = [], []
+    b.number_requested.connect(lambda *a: got.append(a))
+    b.clicked.connect(clicked.append)
+    if how == 'click':
+        qtbot.mouseClick(b, Qt.MouseButton.LeftButton, pos=QPoint(20, 60))
+    else:
+        b._on_long_press() if how == 'hold' else b.simulate_click()
+    assert [slot for slot, _ in got] == [b.slot] and clicked == []
+
+
 def test_simulate_click_paths(make):
     b = make(cfg('switch'))
     got = []
@@ -429,6 +442,11 @@ def test_simulate_click_paths(make):
     c.climate_requested.connect(lambda *a: cl.append(a))
     c.simulate_click()
     assert len(cl) == 1
+    d = make(cfg('camera'))
+    d.camera_requested.connect(lambda *a: cl.append(a))
+    d.clicked.connect(got.append)
+    d.simulate_click()
+    assert len(cl) == 2 and len(got) == 1  # its card, like a click
 
 
 def test_resize_handle_click_in_corner_emits_resize(make, qtbot):
@@ -472,25 +490,26 @@ def test_pip_camera_entity(make_button, config, expected):
     assert btn._pip_camera_entity() == expected
 
 
-def test_input_number_scrub_steps_clamps_and_commits(make, qtbot):
-    from PyQt6.QtCore import QPoint
-
-    b = make(cfg('input_number'))
-    b._value = {'state': '5', 'attributes': {'step': 1, 'min': 0, 'max': 8}}
-    b._drag_start_pos = QPoint(100, 100)
-    b._input_start_val = 5.0
-    b._input_changing = False
-    b._scrub_input_number(QPoint(100, 100 - 45))  # 45px up: three steps
-    assert b._input_changing and float(b._value['state']) == 8.0  # 5 + 3, at the max
-    b._scrub_input_number(QPoint(100 + 200, 100))  # right is up too, but already at the max
-    assert float(b._value['state']) == 8.0
-    b._scrub_input_number(QPoint(100, 100 + 300))  # far down: clamped at the min
-    assert float(b._value['state']) == 0.0
-    got = []
-    b.clicked.connect(got.append)
-    b._commit_input_number_scrub()
-    assert got[0]['action'] == 'set_input_number' and got[0]['value'] == 0.0
-    assert b._input_changing is False and b._drag_start_pos is None
+def test_holding_a_tile_and_moving_the_mouse_does_not_drag_it_too(make, monkeypatch, qtbot):
+    b = make_number(make)
+    drags = []
+    monkeypatch.setattr(b, '_start_tile_drag', drags.append)
+    qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(20, 60))
+    b._on_long_press()  # its card is open now
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(90, 60),
+        QPointF(b.mapToGlobal(QPoint(90, 60))),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    b.mouseMoveEvent(move)
+    assert drags == []
+    qtbot.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPoint(90, 60))
+    qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(20, 60))
+    b.mouseMoveEvent(move)
+    assert len(drags) == 1  # without holding first, it moves the tile
 
 
 def test_resize_hover_shows_handle_only_on_configured_tiles(make):

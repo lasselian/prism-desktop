@@ -9,7 +9,7 @@ from PyQt6.QtCore import QLocale, Qt
 from PyQt6.QtGui import QFont, QFontMetrics, QTextLayout, QTextOption
 
 from core.localization_manager import current_language, is_rtl, t
-from core.temperature_utils import convert_temperature, format_temperature
+from core.temperature_utils import convert_temperature, format_temperature, is_temperature_entity
 from core.utils import SYSTEM_FONT
 from ui.icons import get_icon
 
@@ -253,6 +253,20 @@ def split_unit(text: str) -> tuple[str, str]:
 def with_unit(number: str, unit: str) -> str:
     """'1342 W' and '0.31 €/kWh', but '47%' and '21°C'."""
     return f"{number} {unit}" if unit[:1] != '°' and any(map(str.isalpha, unit)) else f"{number}{unit}"
+
+
+def decimals(step: float) -> int:
+    """How many a number with this step needs: 0.05 -> 2."""
+    return 0 if step.is_integer() else len(str(step).split('.')[-1])
+
+
+def number_text(value: float, attrs: dict, unit_preference) -> str:
+    """A number entity's value with its unit."""
+    unit = attrs.get('unit_of_measurement') or ''
+    precision = decimals(float(attrs.get('step', 1.0)))
+    if is_temperature_entity(attrs):
+        return format_temperature(value, unit, unit_preference, precision=precision)
+    return with_unit(f"{value:.{precision}f}", unit)
 
 
 def unit_font(pixels: int) -> QFont:

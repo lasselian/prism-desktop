@@ -51,6 +51,7 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 - **Thermostat:** **-**, the temperature and **+** are one control that stays in place while you press. Every mode and fan speed is one press away, and you only see the ones your device has. If yours has a lowest and a highest temperature, both are shown and move together.
 - **Weather:** the card opens at once and shows up to seven days, with the chance of rain and the names of the days in your language.
 - **3D printer:** the camera has the full height of the card, and the nozzle and bed temperatures are in large type when nothing is printing. **Pause** and **Stop** are there only while there is a print to pause or stop.
+- **Numbers:** click a number tile for a card with a slider and **-** and **+**. The value is sent when you let go of the slider. Before, you had to hold the tile and drag without seeing how far.
 
 ### Four new border effects
 
@@ -90,6 +91,7 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 
 ### Fixes
 
+- Quick presses on the **-** and **+** of a number tile are no longer dropped. Before, presses less than half a second apart changed the tile but not Home Assistant.
 - A keyboard shortcut or quick search can no longer unlock a door; before, one key press was enough. They still lock it. To unlock, hold the lock's tile on the dashboard.
 - An unlocked door shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
 - Tiles whose device is offline no longer look switched off: they have an outline of their own. All tiles show it while Prism can't reach Home Assistant.

@@ -836,6 +836,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         button.clear_requested.connect(self.clear_button_requested)
         button.dimmer_requested.connect(self._on_dimmer_requested)
         button.climate_requested.connect(self._on_climate_requested)
+        button.number_requested.connect(self._on_number_requested)
         button.weather_requested.connect(self._on_weather_requested)
         button.camera_requested.connect(self._on_camera_requested)
         button.pip_requested.connect(self.camera_pip_requested)
@@ -1679,6 +1680,9 @@ class Dashboard(WindowMoveMixin, QWidget):
     def _on_climate_requested(self, slot: int, rect: QRect):
         config = self._get_button_config(slot)
         self.overlay_manager.start_climate(slot, rect, config)
+
+    def _on_number_requested(self, slot: int, rect: QRect):
+        self.overlay_manager.start_number(slot, rect, self._get_button_config(slot))
 
     def _on_weather_requested(self, slot: int, rect: QRect):
         config = self._get_button_config(slot)
