@@ -241,3 +241,19 @@ def test_a_new_tile_has_nothing_from_the_one_edited_last(qtbot):
         )
 
     assert filled_in(used) == filled_in(fresh)
+
+
+def test_a_slow_light_gets_the_latest_value_after_its_answer(dash):
+    om, sent = dash.overlay_manager, []
+    om.service_request.connect(sent.append)
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    for value in (10, 20, 30):
+        om.on_dimmer_value_changed(value)
+        om.process_pending_dimmer()
+    assert [c['service_data']['brightness_pct'] for c in sent] == [10]
+    sent[0]['when_done']()
+    om.process_pending_dimmer()
+    om.on_dimmer_value_changed(40)
+    om.process_pending_dimmer()
+    om.on_dimmer_finished()  # let go while it waits
+    assert [c['service_data']['brightness_pct'] for c in sent] == [10, 30, 40]

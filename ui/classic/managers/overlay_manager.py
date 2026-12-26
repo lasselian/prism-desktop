@@ -1,3 +1,5 @@
+import time
+
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QRect, QPoint, QEvent
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QWidget
@@ -103,6 +105,8 @@ class OverlayManager(QObject):
         self._active_dimmer_entity = None
         self._active_dimmer_type = None
         self._pending_dimmer_val = None
+        self._unanswered = set()
+        self._sent_at = 0.0
         self._final_dimmer_val = None
 
         self._active_climate_entity = None
@@ -604,9 +608,17 @@ class OverlayManager(QObject):
         if not self._live_dimming:
             return
 
-        # Live update for lights
+        # Live update for lights. One slower than the mouse gets the latest value after its answer,
+        # or after a second without one.
+        if self._unanswered and time.monotonic() - self._sent_at < 1.0:
+            self._pending_dimmer_val = val
+            return
+        unanswered, call = self._unanswered, object()
+        unanswered.add(call)
+        self._sent_at = time.monotonic()
         self._emit_service(
             {
+                "when_done": lambda: unanswered.discard(call),
                 "service": "light.turn_on",
                 "entity_id": self._active_dimmer_entity,
                 "service_data": {"brightness_pct": val},
@@ -659,6 +671,7 @@ class OverlayManager(QObject):
         self._active_dimmer_type = None
         self._pending_dimmer_val = None
         self._final_dimmer_val = None
+        self._unanswered = set()
 
         self._restore_overlay_state(self.dimmer_overlay)
 

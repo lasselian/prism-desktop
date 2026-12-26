@@ -1,3 +1,5 @@
+import time
+
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QRect, QPoint, QEvent
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QWidget
@@ -26,18 +28,15 @@ from core.temperature_utils import (
 
 TWO_ROW_MIN_HEIGHT = (BUTTON_HEIGHT * 2) + BUTTON_SPACING
 
-# What a part of the light card sets: the service and the name of its value.
-_LIGHT_SERVICES = {
-    'level': ('light.turn_on', 'brightness_pct'),
-    'warmth': ('light.turn_on', 'color_temp_kelvin'),
-    'hue': ('light.turn_on', 'hs_color'),
+# What the slider card of a tile type calls, and the name each of its values has there.
+_SLIDER_SERVICES = {
+    'switch': ('light.turn_on', {'level': 'brightness_pct', 'warmth': 'color_temp_kelvin', 'hue': 'hs_color'}),
+    'curtain': ('cover.set_cover_position', {'level': 'position'}),
+    'fan': ('fan.set_percentage', {'level': 'percentage'}),
+    'media_player': ('media_player.volume_set', {'level': 'volume_level'}),
 }
+_LONGEST_WAIT = 1.0  # seconds for an answer before the next value is sent anyway
 _TYPE_NAMES = {'curtain': 'cover', 'fan': 'fan', 'media_player': 'media_player'}
-_LEVEL_SERVICES = {
-    'curtain': {'level': ('cover.set_cover_position', 'position')},
-    'fan': {'level': ('fan.set_percentage', 'percentage')},
-    'media_player': {'level': ('media_player.volume_set', 'volume_level')},
-}
 
 
 class OverlayManager(QObject):
@@ -127,6 +126,8 @@ class OverlayManager(QObject):
         self._active_dimmer_entity = None
         self._active_dimmer_type = None
         self._pending_levels = {}
+        self._unanswered = set()  # what was sent for it
+        self._sent_at = 0.0
 
         self._active_climate_entity = None
         self._pending_climate_val = None
@@ -567,13 +568,23 @@ class OverlayManager(QObject):
         target_width = min(target_width, self.parent_widget.width() - target_x)
         return max(target_x, 0), target_width
 
+    def _send_level(self, request: dict):
+        """Send it, and remember that until it is answered."""
+        unanswered, call = self._unanswered, object()
+        unanswered.add(call)
+        self._sent_at = time.monotonic()
+        self._emit_service({**request, 'when_done': lambda: unanswered.discard(call)})
+
     def on_dimmer_value_changed(self, name: str, value):
+        if name != 'level':  # a light is either white or coloured, and both turn it on
+            level = self._pending_levels.get('level')
+            self._pending_levels = {'level': level} if level else {}
         self._pending_levels[name] = value
 
     def on_dimmer_power_changed(self, on: bool):
         if self._active_dimmer_entity:
             self._pending_levels = {}
-            self._emit_service(
+            self._send_level(
                 {
                     "service": f"{entity_domain(self._active_dimmer_entity)}.turn_{'on' if on else 'off'}",
                     "entity_id": self._active_dimmer_entity,
@@ -582,19 +593,20 @@ class OverlayManager(QObject):
 
     def process_pending_dimmer(self):
         """Lights follow the slider; the others get the value where it is let go."""
-        services = _LEVEL_SERVICES.get(self._active_dimmer_type)
-        if not self._active_dimmer_entity or (services and self.dimmer_overlay.sliding):
+        live = self._active_dimmer_type == 'switch'
+        if not self._active_dimmer_entity or not self._pending_levels or (self.dimmer_overlay.sliding and not live):
             return
+        if self._unanswered and time.monotonic() - self._sent_at < _LONGEST_WAIT:
+            return  # the light is slower than the mouse: it gets the latest value next
         levels, self._pending_levels = self._pending_levels, {}
-        for name, value in levels.items():
-            service, key = (services or _LIGHT_SERVICES)[name]
-            self._emit_service(
-                {"service": service, "entity_id": self._active_dimmer_entity, "service_data": {key: value}}
-            )
+        service, names = _SLIDER_SERVICES[self._active_dimmer_type]
+        data = {names[name]: value for name, value in levels.items()}
+        self._send_level({"service": service, "entity_id": self._active_dimmer_entity, "service_data": data})
 
     def on_dimmer_finished(self):
         self.dimmer_timer.stop()
         self.dimmer_overlay.sliding = ''
+        self._unanswered = set()
         self.process_pending_dimmer()  # set after the timer's last tick
         self._reset_dimmer_state()
         self.parent_widget.activateWindow()

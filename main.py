@@ -1444,7 +1444,14 @@ class PrismDesktopApp(QObject):
 
     @pyqtSlot(dict)
     def on_button_clicked(self, config):
-        _create_task_safe(self._handle_button_click(config))
+        _create_task_safe(self._click(config))
+
+    async def _click(self, config):
+        try:
+            await self._handle_button_click(config)
+        finally:
+            if 'when_done' in config:  # a slider waits for the answer before it sends the next value
+                config['when_done']()
 
     async def _handle_button_click(self, config):
         if config.get('type') == 'pin_window':

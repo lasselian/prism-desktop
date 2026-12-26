@@ -283,6 +283,41 @@ def test_slider_closed_before_the_timer_ran_still_sends(om, emitted, kind):
     assert len(emitted) == 1  # no card is open
 
 
+def test_a_slow_light_gets_the_latest_value_after_its_answer(om, emitted):
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    om.dimmer_overlay.sliding = 'level'
+    for value in (10, 20, 30, 40):
+        om.on_dimmer_value_changed('level', value)
+        om.process_pending_dimmer()
+    assert [c['service_data'] for c in emitted] == [{'brightness_pct': 10}]
+    emitted[0]['when_done']()
+    om.process_pending_dimmer()
+    assert emitted[-1]['service_data'] == {'brightness_pct': 40}
+    om._sent_at -= 2  # it never answers
+    om.on_dimmer_value_changed('level', 50)
+    om.process_pending_dimmer()
+    om.on_dimmer_value_changed('level', 60)
+    om.on_dimmer_finished()  # closed while it waits
+    assert [c['service_data']['brightness_pct'] for c in emitted] == [10, 40, 50, 60]
+
+
+@pytest.mark.parametrize(
+    "changes,data",
+    [
+        ([('level', 40), ('hue', [9, 100])], {'brightness_pct': 40, 'hs_color': [9, 100]}),
+        ([('warmth', 3000), ('hue', [9, 100]), ('warmth', 4000)], {'color_temp_kelvin': 4000}),
+        ([('level', 0), ('warmth', 3000)], {'color_temp_kelvin': 3000}),
+        ([('warmth', 3000), ('level', 0)], {'color_temp_kelvin': 3000, 'brightness_pct': 0}),
+    ],
+)
+def test_what_waited_is_sent_as_one_command(om, emitted, changes, data):
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    for change in changes:
+        om.on_dimmer_value_changed(*change)
+    om.process_pending_dimmer()
+    assert [c['service_data'] for c in emitted] == [data]
+
+
 def test_power_button_switches_the_light_and_drops_what_was_waiting(om, emitted):
     om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
     om.on_dimmer_value_changed('level', 44)

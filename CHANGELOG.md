@@ -96,6 +96,7 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 ### Fixes
 
 - Quick presses on the **-** and **+** of a number tile are no longer dropped. Before, presses less than half a second apart changed the tile but not Home Assistant.
+- Dragging a light's slider no longer floods a slow light with commands. Prism waits for its answer, for at most a second, and then sends the latest value.
 - A keyboard shortcut or quick search can no longer unlock a door; before, one key press was enough. They still lock it. To unlock, hold the lock's tile on the dashboard.
 - An unlocked door shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
 - Tiles whose device is offline no longer look switched off: they have an outline of their own. All tiles show it while Prism can't reach Home Assistant.

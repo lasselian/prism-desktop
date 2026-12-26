@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import runpy
 import sys
@@ -387,6 +388,21 @@ def test_click_blocked_for_unavailable_entities(clickable, entity, state, blocke
     run(clickable._handle_button_click(cfg))
     assert bool(clickable.toasts) is blocked
     assert (clickable.service_dispatcher.clicks == []) is blocked
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_slider_hears_when_its_command_is_answered(clickable, monkeypatch, fails):
+    heard = []
+
+    async def handle(config):
+        assert heard == []
+        if fails:
+            raise RuntimeError
+
+    monkeypatch.setattr(clickable, '_handle_button_click', handle)
+    with contextlib.suppress(RuntimeError):
+        run(clickable._click({'when_done': lambda: heard.append(1)}))
+    assert heard == [1]
 
 
 def test_blocked_label_falls_back_to_the_entity_name(clickable):
