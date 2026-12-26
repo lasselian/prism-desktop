@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QPoint, QRect
+from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtWidgets import QLabel, QPushButton
 
 from ui.dashboard import Dashboard
 from ui.settings_widget import SettingsWidget
@@ -69,6 +71,17 @@ def test_connect_screen_takes_the_place_of_the_grid(dash):
     assert dash.connect_screen.isVisible() and not dash.grid_widget.isVisible()
     dash.show_connect_screen(False)
     assert dash.grid_widget.isVisible() and not dash.connect_screen.isVisible()
+
+
+@pytest.mark.parametrize('theme', ['dark', 'light'])
+def test_connect_screen_is_readable(dash, theme):
+    dash.theme_manager.set_theme(theme)
+    dash.show_connect_screen(True)
+    page, colors = dash.connect_screen, dash.theme_manager.get_colors()
+    hint = next(w for w in page.findChildren(QLabel) if w.isVisible() and w.text())
+    assert hint.palette().color(QPalette.ColorRole.WindowText) == QColor(colors['text'])
+    button = next(b for b in page.findChildren(QPushButton) if b.isVisible())
+    assert button.grab().toImage().pixelColor(12, button.height() // 2).name() == colors['accent'].lower()
 
 
 def test_settings_can_switch_to_the_new_design(qtbot, dash):

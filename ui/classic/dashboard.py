@@ -1456,6 +1456,7 @@ class Dashboard(WindowMoveMixin, QWidget):
 
         if self.theme_manager:
             colors = self.theme_manager.get_colors()
+            self.connect_screen.apply_theme(colors)
         else:
             colors = {
                 'window': '#1e1e1e',
