@@ -119,6 +119,9 @@ def test_climate_card_text_from_long_to_short():
     assert tile_text.climate_card_text(climate('off', current=17), '', 'C') == ('17° · Off', '17°')
     assert tile_text.climate_card_text(climate('heat', current=20), '', 'F') == ('68° · Heat', '68°')
     assert tile_text.climate_card_text(climate('off'), '', 'C') == ('Off',)
+    # The card shows the target large: it is only said again on the way to it.
+    assert tile_text.climate_card_text(climate('heat', current=23, action='idle'), '22°', 'C') == ('23° · Idle', '23°')
+    assert tile_text.climate_card_text(climate('dry', current=23, action='drying'), '22°', 'C') == ('23° · Dry', '23°')
 
 
 @pytest.mark.parametrize(

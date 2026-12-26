@@ -33,6 +33,7 @@
 ### New cards
 
 - The cards that open from a tile (thermostat, weather, light, volume, 3D printer, camera, vacuum, mower and alarm) have the same look as the tiles: icon, name and what the device is doing at the top, and buttons with words on them. They are readable in the light theme and mirrored in Hebrew and Arabic.
+- On the thermostat card, **-**, the temperature and **+** are one control that stays in place while you press, and every mode and fan speed is one press away.
 - The thermostat card shows the temperature in the room next to the one you set, and has only the modes and fan speeds your device has. Before, it showed fan speeds on radiators too.
 - A thermostat with a lowest and a highest temperature shows both, and **-** and **+** move them together. Before, the card showed 20° and sent a single temperature.
 - The weather card opens at once instead of after the forecast has been fetched. It shows up to seven days with the chance of rain, and the names of the days are in your language.

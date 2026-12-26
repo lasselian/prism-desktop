@@ -472,9 +472,12 @@ class CardOverlay(BaseOverlay):
             return QColor(hover_fill(shade)) if hovered else shade, QColor('#1e1e1e' if dark_text else '#ffffff')
         return self._fg_color((62 if strong else 26) + (18 if hovered else 0)), self._fg_color()
 
-    def _draw_round(self, painter, rect: QRect, icon: str, pixels: int):
+    def _draw_round(self, painter, rect: QRect, icon: str, pixels: int, flat=False):
+        """A round button; a flat one lies on something that is grey already, and gets its circle under the mouse."""
         self._hot.append(rect)
         fill, ink = self._button_colors(None, hovered=rect == self._hovered)
+        if flat and rect != self._hovered:
+            fill = Qt.BrushStyle.NoBrush
         with self._press_feedback(painter, rect):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(fill)
@@ -482,14 +485,18 @@ class CardOverlay(BaseOverlay):
             self._draw_icon(painter, rect, icon, pixels, ink)
 
     def _draw_button(self, painter, rect: QRect, icon: str, label: str, color: str | None = None, strong=False):
-        """An icon with a label. A label that doesn't fit beside the icon is left out, without an icon it is cut."""
+        """An icon with a label, which is below it in a tall button.
+
+        A label that doesn't fit is left out; without an icon it is cut.
+        """
         self._hot.append(rect)
         fill, ink = self._button_colors(color, strong, rect == self._hovered)
         with self._press_feedback(painter, rect):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(fill)
             painter.drawRoundedRect(QRectF(rect), 10, 10)
-            icon_w = _ICON_W if icon else 0
+            tall = rect.height() > _ONE_LINE
+            icon_w = _ICON_W if icon and not tall else 0
             room = rect.width() - 8 - icon_w
             for pixels in (13, 12, 11):
                 font = tile_text.text_font(pixels, QFont.Weight.DemiBold)
@@ -502,6 +509,10 @@ class CardOverlay(BaseOverlay):
             if not label:
                 self._draw_icon(painter, rect, icon, 20, ink)
                 return
+            if icon and tall:
+                middle = rect.center().y()
+                self._draw_icon(painter, QRect(rect.x(), middle - 23, rect.width(), 24), icon, 22, ink)
+                icon, rect = '', QRect(rect.x(), middle + 4, rect.width(), 18)
             start = rect.x() + (rect.width() - icon_w - width) / 2
             text_x, icon_x = (start, start + width + _ICON_W - 18) if is_rtl() else (start + icon_w, start)
             if icon:
@@ -517,17 +528,21 @@ class CardOverlay(BaseOverlay):
     def _draw_row(self, painter, y: float, height: float, buttons, x: float = MARGIN) -> list[QRect]:
         """Buttons that fill the width from x on; each is (icon, label, colour, chosen). Returns their rects.
 
-        Wider labels get wider buttons. Where the labels don't all fit, only the chosen button keeps its own.
+        The buttons are equally wide, or wider for wider labels where that doesn't fit. Where the labels don't all
+        fit, only the chosen button keeps its own.
         """
         gap = 6 if len(buttons) > 4 else 8
         avail = self.width() - x - MARGIN - gap * (len(buttons) - 1)
         metrics = QFontMetrics(tile_text.text_font(12, QFont.Weight.DemiBold))
-        widths = [metrics.horizontalAdvance(label) + 14 + (_ICON_W if icon else 0) for icon, label, *_ in buttons]
+        icon_w = 0 if height > _ONE_LINE else _ICON_W
+        widths = [metrics.horizontalAdvance(label) + 14 + (icon_w if icon else 0) for icon, label, *_ in buttons]
         if sum(widths) > avail and all(icon for icon, *_ in buttons):
             buttons = [(icon, label if chosen else '', color, chosen) for icon, label, color, chosen in buttons]
             widths = [width if chosen else 34 for width, (*_, chosen) in zip(widths, buttons, strict=True)]
         if sum(widths) > avail:
             widths = [width * avail / sum(widths) for width in widths]
+        elif max(widths) * len(widths) <= avail:
+            widths = [max(widths)] * len(widths)
         extra = (avail - sum(widths)) / len(widths)
         rects = []
         for width, (icon, label, color, chosen) in zip(widths, buttons, strict=True):
@@ -538,6 +553,7 @@ class CardOverlay(BaseOverlay):
 
 
 _ICON_W = 18 + 6  # an icon in a button and the gap to its label
+_ONE_LINE = 50  # a button higher than this has its label below the icon
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -807,17 +823,20 @@ class ClimateOverlay(CardOverlay):
         state = {**self._state_obj, 'state': self._current_hvac_mode}
         activity = tile_text.climate_activity(state)
         icon = {'heating': Icons.FIRE, 'cooling': Icons.SNOWFLAKE}.get(activity, Icons.THERMOMETER)
-        taken = self._draw_stepper(painter)
-        states = tile_text.climate_card_text(state, self._target_text(), self._display_temp_unit)
-        self._draw_header(painter, icon, self._text, states, TONE_COLOURS.get(activity), end=taken)
-
         modes = [self._mode_button(mode) for mode in self._hvac_modes]
+        if self._hvac_modes == [self._current_hvac_mode]:
+            modes = []  # nothing to choose from
         fans = [self._fan_button(mode) for mode in self._fan_modes]
         rows = [row for row in (modes, fans) if row]
+        top = 0 if rows else (self.height() - 64) // 2  # the header alone is in the middle
+        taken = self._draw_stepper(painter, top)
+        states = tile_text.climate_card_text(state, self._target_text(), self._display_temp_unit)
+        self._draw_header(painter, icon, self._text, states, TONE_COLOURS.get(activity), end=taken, top=top)
+
         gap = 8
-        room = self.height() - HEADER_BOTTOM - MARGIN
-        height = min((room - gap * (len(rows) - 1)) / len(rows), 44) if rows else 0
-        y = HEADER_BOTTOM + max(0, room - len(rows) * height - gap * (len(rows) - 1)) / 2
+        room = self.height() - HEADER_BOTTOM - 10 - MARGIN - gap * (len(rows) - 1)
+        height = min(room / len(rows), 64 if rows == [modes] else 44) if rows else 0
+        y = self.height() - MARGIN - len(rows) * height - gap * (len(rows) - 1)
         if modes:
             self._mode_btns = list(zip(self._draw_row(painter, y, height, modes), self._hvac_modes, strict=True))
             y += height + gap
@@ -827,23 +846,28 @@ class ClimateOverlay(CardOverlay):
             self._fan_btns = list(zip(rects, self._fan_modes, strict=True))
         painter.end()
 
-    def _draw_stepper(self, painter) -> int:
+    def _draw_stepper(self, painter, top: int) -> int:
         """- target + beside the close button; returns the room it takes. Nothing while there is no target."""
-        text, size = self._target_text(), 34
+        text, size = self._target_text(), 36
         if not text:
             return 0
-        font = tile_text.text_font(24)
-        value_w = max(58, QFontMetrics(font).horizontalAdvance(text)) + 12
-        width = 2 * size + value_w
-        block = self._place(self.width() - MARGIN - 28 - 14 - width, 15, width, size)
+        # As wide as the widest target: the buttons and the name stay where they are while it changes.
+        degrees = '0' * max(2, len(str(int(self._max_temp)))) + '.0'
+        widest = '–'.join([degrees] * len(self._targets)) + '°'
+        font = tile_text.text_font(tile_text.fit_large((widest,), self.width() - 280, 24)[1] or 20)
+        width = 2 * size + 4 + QFontMetrics(font).horizontalAdvance(widest)
+        block = self._place(self.width() - MARGIN - 28 - 12 - width, top + 14, width, size)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._button_colors(None)[0])
+        painter.drawRoundedRect(QRectF(block), size / 2, size / 2)
         self._btn_minus_click = QRect(block.x(), block.y(), size, size)
         self._btn_plus_click = QRect(block.right() + 1 - size, block.y(), size, size)
-        self._draw_round(painter, self._btn_minus_click, get_icon('minus'), 20)
-        self._draw_round(painter, self._btn_plus_click, get_icon('plus'), 20)
+        self._draw_round(painter, self._btn_minus_click, get_icon('minus'), 20, flat=True)
+        self._draw_round(painter, self._btn_plus_click, get_icon('plus'), 20, flat=True)
         painter.setFont(font)
         painter.setPen(self._fg_color())
         painter.drawText(block, Qt.AlignmentFlag.AlignCenter, text)
-        return width + 14 + 8
+        return width + 12
 
     def _mode_button(self, mode: str) -> tuple:
         chosen = mode == self._current_hvac_mode
@@ -856,8 +880,9 @@ class ClimateOverlay(CardOverlay):
         return icon, t(key) if known else tile_text.state_word(mode), color if chosen else None, chosen
 
     def _fan_button(self, mode: str) -> tuple:
-        key = _FAN_WORDS.get(mode.lower())
-        return '', t(key) if key else tile_text.state_word(mode), None, mode == self._current_fan_mode
+        key, chosen = _FAN_WORDS.get(mode.lower()), mode == self._current_fan_mode
+        color = self._mode_button(self._current_hvac_mode)[2] if chosen else None  # one colour for all that is chosen
+        return '', t(key) if key else tile_text.state_word(mode), color, chosen
 
 
 # ─────────────────────────────────────────────────────────────────────────────

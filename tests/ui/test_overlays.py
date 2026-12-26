@@ -217,6 +217,40 @@ def test_climate_shows_only_what_the_thermostat_has(qtbot):
     assert got == []
 
 
+def test_climate_with_one_mode_shows_a_button_only_to_get_there(qtbot):
+    o = add(qtbot, ClimateOverlay())
+    state = {'state': 'heat', 'attributes': {'hvac_modes': ['heat']}}
+    o.start_morph(START, FOUR_COLUMNS, (20.0,), "Heater", current_state=state)
+    settle(qtbot, o)
+    assert o._mode_btns == [] and not o._btn_plus_click.isNull()
+    o.update_state({**state, 'state': 'off'})
+    o.grab()
+    assert [mode for _, mode in o._mode_btns] == ['heat']
+
+
+@pytest.mark.parametrize("targets", [(22.0,), (19.0, 24.0)])
+def test_climate_buttons_stay_in_place_while_the_target_changes(qtbot, targets):
+    o = add(qtbot, ClimateOverlay())
+    o.start_morph(START, FOUR_COLUMNS, targets, "Hall", current_state={'state': 'heat', 'attributes': THERMOSTAT})
+    settle(qtbot, o)
+    before = QRect(o._btn_minus_click)
+    o.adjust_temp(0.5)
+    o.grab()
+    assert o._btn_minus_click == before
+
+
+def test_climate_makes_room_for_three_digits(qtbot):
+    def minus(max_temp):
+        o = add(qtbot, ClimateOverlay())
+        o.configure_temperature_range(5, max_temp, 0.5)
+        state = {'state': 'heat', 'attributes': THERMOSTAT}
+        o.start_morph(START, FOUR_COLUMNS, (22.0,), "Tub", current_state=state)
+        settle(qtbot, o)
+        return o._btn_minus_click.x()
+
+    assert minus(104) < minus(35)
+
+
 def test_climate_close_button_closes(qtbot):
     o = add(qtbot, ClimateOverlay())
     o.start_morph(START, TARGET, (20.0,), "Heat")

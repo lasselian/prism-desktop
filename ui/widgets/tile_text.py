@@ -181,10 +181,16 @@ def climate_text(state_obj: dict, unit_preference) -> tuple[str, tuple, tuple]:
 
 
 def climate_card_text(state_obj: dict, target: str, unit: str) -> tuple:
-    """('16° · Heating to 21.5°', '16 → 21.5°', '16°'); target is the one on the card, which can be newer."""
+    """('16° · Heating to 21.5°', '16 → 21.5°', '16°'); target is the one on the card, which can be newer.
+
+    The card shows the target in large type: it isn't said again when nothing is on its way to it.
+    """
     attrs = state_obj.get('attributes') or {}
     room = convert_temperature(attrs.get('current_temperature'), attrs.get('temperature_unit'), unit)
-    states = _climate_state(state_obj, target)
+    if climate_activity(state_obj) == 'on':
+        states = (state_word('idle' if attrs.get('hvac_action') == 'idle' else state_obj['state']),)
+    else:
+        states = _climate_state(state_obj, target)
     return _with_room('' if room is None else f"{room:.1f}".removesuffix('.0') + '°', states, target)
 
 
