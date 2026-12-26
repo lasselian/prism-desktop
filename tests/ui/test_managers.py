@@ -104,6 +104,89 @@ def test_set_buttons_resets_button_when_entity_changes(dash):
     assert btn(dash, 'light.z')._state == 'off'
 
 
+@pytest.fixture
+def restyled(monkeypatch):
+    """The entity of every tile that gets a new stylesheet: the slow part of a rebuild."""
+    from ui.widgets.dashboard_button import DashboardButton
+
+    seen, real = [], DashboardButton.setStyleSheet
+
+    def spy(button, sheet):
+        seen.append(button.config.get('entity_id'))
+        real(button, sheet)
+
+    monkeypatch.setattr(DashboardButton, 'setStyleSheet', spy)
+    return seen
+
+
+def test_rebuilding_an_unchanged_grid_restyles_nothing(dash, restyled):
+    dash.grid_manager.set_buttons(copy.deepcopy(CFGS))
+    assert restyled == []
+
+
+def test_a_new_tile_is_styled_once(dash, restyled):
+    dash.update_entity_state('light.new', {'state': 'on', 'attributes': {'brightness': 90}})
+    dash.grid_manager.set_buttons([*copy.deepcopy(CFGS), {**CFGS[0], 'entity_id': 'light.new', 'row': 1, 'col': 3}])
+    assert restyled == ['light.new'] and btn(dash, 'light.new')._state == 'on'
+
+
+def test_editing_a_tile_leaves_the_others_alone(dash):
+    before = {b.config['entity_id']: b for b in dash.buttons if b.config}
+    # As the editor saves it: taken out, and added again at the end.
+    dash.grid_manager.set_buttons([*copy.deepcopy(CFGS[1:]), {**CFGS[0], 'label': 'New name'}])
+    assert {b.config['entity_id']: b for b in dash.buttons if b.config} == before
+    assert before['light.a'].name_label.text() == 'New name'
+    # Empty tiles stay last: those are the ones a shrinking grid takes away.
+    assert [bool(b.config) for b in dash.buttons] == [True] * 4 + [False] * 4
+
+
+def test_tiles_of_the_same_entity_each_get_a_button(dash):
+    twins = [{**CFGS[0], 'label': f'Twin {col}', 'col': col} for col in range(3)]
+    dash.grid_manager.set_buttons(twins)
+    assert [(b.slot, b.name_label.text()) for b in dash.buttons if b.config] == [
+        (0, 'Twin 0'),
+        (1, 'Twin 1'),
+        (2, 'Twin 2'),
+    ]
+
+
+def test_another_type_for_the_same_entity_starts_afresh(dash):
+    dash.update_entity_state('light.a', {'state': 'on', 'attributes': {}})
+    dash.grid_manager.set_buttons([{**CFGS[0], 'type': 'widget'}])
+    assert btn(dash, 'light.a')._value == 'on' and btn(dash, 'light.a')._state == 'off'
+
+
+def test_an_automation_that_only_gets_triggered_loses_its_colour(dash):
+    automation = {'type': 'automation', 'entity_id': 'automation.x', 'row': 0, 'col': 0, 'action': 'toggle'}
+    dash.grid_manager.set_buttons([automation])
+    dash.update_entity_state('automation.x', {'state': 'on', 'attributes': {}})
+    coloured = btn(dash, 'automation.x').styleSheet()
+    dash.grid_manager.set_buttons([{**automation, 'action': 'trigger'}])
+    assert btn(dash, 'automation.x').styleSheet() != coloured
+
+
+def test_a_rebuild_shows_whether_the_window_is_pinned(dash):
+    pin = {'type': 'pin_window', 'row': 0, 'col': 0}
+    dash.grid_manager.set_buttons([dict(pin)])
+    dash.config['appearance']['pin_window'] = True
+    dash.grid_manager.set_buttons([dict(pin)])
+    assert next(b for b in dash.buttons if b.config)._state == 'on'
+
+
+def test_icons_appear_when_their_list_arrives_late(dash, monkeypatch):
+    from types import SimpleNamespace
+
+    import main
+    from ui.widgets import dashboard_button
+
+    monkeypatch.setattr(dashboard_button, 'get_icon', lambda name: '?')
+    dash.set_buttons([{**CFGS[0], 'icon': 'mdi:rocket'}], {'pages': 1})
+    assert btn(dash, 'light.a').value_label.text() == '?'
+    monkeypatch.setattr(dashboard_button, 'get_icon', lambda name: 'R')
+    main.PrismDesktopApp._on_mdi_mapping_loaded(SimpleNamespace(dashboard=dash))
+    assert btn(dash, 'light.a').value_label.text() == 'R'
+
+
 def test_set_buttons_grows_button_pool_with_rows(dash):
     dash._rows = 3
     dash.grid_manager.set_buttons(copy.deepcopy(CFGS))

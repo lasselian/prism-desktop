@@ -79,6 +79,8 @@
 - The forecast shows the right day when Home Assistant sends its times in UTC. Before, every day could be one off.
 - A temperature you set just before closing the thermostat card is no longer lost.
 - A notice that appears no longer closes the card you have open.
+- Editing a tile no longer clears the album art and camera pictures on the other tiles.
+- Switching pages and saving a tile are faster, most of all on a large grid. Only tiles that changed are drawn again.
 
 ## 1.9.2
 
