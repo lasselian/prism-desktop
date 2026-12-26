@@ -360,3 +360,9 @@ def test_machine_seed_windows_registry_failure_uses_fallback(monkeypatch):
     monkeypatch.setattr(ts.platform, "node", lambda: "pc")
     monkeypatch.setattr(ts.os, "getlogin", lambda: "bob")
     assert ts._get_machine_seed() == b"pc:bob"
+
+
+@pytest.mark.skipif(ts.keyring is None, reason="keyring is not used on macOS")
+def test_the_suite_cannot_reach_the_real_sign_in(tmp_path):
+    assert type(ts.keyring.get_keyring()).__module__ == "keyring.backends.null"
+    assert ts._get_enc_dir() == tmp_path
