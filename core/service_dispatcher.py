@@ -43,7 +43,9 @@ class ServiceDispatcher:
         """True if this click follows the previous one on the same entity too closely."""
         now = time.time()
         last = self._last_click_time.get(entity_id, 0)
-        if not config.get('skip_debounce', False) and now - last < self._click_cooldown:
+        # A second toggle undoes the first, but a second value is meant: it is the next step.
+        wanted = config.get('skip_debounce', False) or config.get('action') == 'set_input_number'
+        if not wanted and now - last < self._click_cooldown:
             return True
         self._last_click_time[entity_id] = now
         return False

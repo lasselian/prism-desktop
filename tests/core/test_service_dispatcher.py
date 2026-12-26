@@ -198,6 +198,14 @@ async def test_skip_debounce_bypasses_cooldown(dispatcher, ha):
     assert ha.call_service.await_count == 2
 
 
+async def test_quick_steps_of_a_number_all_arrive(dispatcher, ha):
+    for value in (6.0, 7.0, 8.0):
+        await dispatcher.handle_button_click(
+            {"type": "input_number", "entity_id": "input_number.a", "action": "set_input_number", "value": value}
+        )
+    assert [call.args[-1] for call in ha.call_service.await_args_list] == [{"value": v} for v in (6.0, 7.0, 8.0)]
+
+
 async def test_debounced_click_does_not_query_state(dispatcher, ha):
     config = {"type": "lock", "entity_id": "lock.a"}
     ha.get_state.return_value = {"state": "locked"}
