@@ -10,6 +10,7 @@ CHANGE = 180  # leaving, switches, small changes
 OPEN = 260  # opening, and anything that gets another size or value
 SWEEP = 800  # dials that fill when the window opens
 GLOW = 1300  # the coloured border and a script's pulse
+SKY = 6000  # the weather on a large tile after the window opens; only if decorate
 
 decorate = True  # whether things may move that carry no information
 
