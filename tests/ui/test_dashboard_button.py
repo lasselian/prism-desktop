@@ -4,8 +4,10 @@ from PyQt6.QtGui import QFontMetricsF, QImage, QMouseEvent
 from PyQt6.QtWidgets import QWidget
 
 from core.localization_manager import init_localization
+from ui import motion
 from ui.icons import Icons
 from ui.theme_manager import ThemeManager
+from ui.visuals.weather_sky import SKIES
 from ui.widgets import dashboard_button as db
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager
 from ui.widgets.dashboard_button import (
@@ -626,6 +628,65 @@ def test_the_dial_waits_empty_until_the_window_has_faded_in(make):
     assert b.meter_fraction == 0 and b.meter_anim.state() == b.meter_anim.State.Paused
     b.play_entry_animation()
     assert b.meter_anim.state() == b.meter_anim.State.Running
+
+
+def weather(make, condition='rainy', span=(2, 2)):
+    b = make(cfg('weather'))
+    b.set_spans(*span)
+    b.apply_ha_state({'state': condition, 'attributes': {'temperature': 17}})
+    b.show()
+    return b
+
+
+def moves(b) -> bool:
+    return b.sky_motion.state() == b.sky_motion.State.Running
+
+
+@pytest.mark.parametrize("condition", SKIES)
+def test_weather_moves_a_while_and_ends_as_the_still_picture(make, condition):
+    b = weather(make, condition)
+    still = b.grab().toImage()
+    b.play_entry_animation(hold=True)
+    assert not moves(b)
+    b.play_entry_animation()
+    assert moves(b) and b.grab().toImage() == still  # it starts from there too
+    b.sky_motion.setCurrentTime(motion.SKY * 2 // 5)
+    assert b.grab().toImage() != still
+    b.sky_motion.setCurrentTime(motion.SKY)
+    assert b.grab().toImage() == still
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        lambda b: b.hide(),
+        lambda b: b.set_connection_lost(True),
+        lambda b: b.apply_ha_state({'state': 'unavailable', 'attributes': {}}),
+        lambda b: b.apply_ha_state({'state': 'exceptional', 'attributes': {}}),
+        lambda b: b.set_spans(2, 1),
+        lambda b: b.set_opacity(0.4),  # partly behind an open card
+        lambda b: b.reset_state(),
+        lambda b: (setattr(b, 'config', {}), b.update_content()),  # the page has nothing here
+    ],
+)
+def test_weather_stops_when_its_picture_is_not_to_be_seen(make, stop):
+    b = weather(make)
+    b.play_entry_animation()
+    b.sky_motion.setCurrentTime(motion.SKY * 2 // 5)
+    b.apply_ha_state({'state': 'snowy', 'attributes': {'temperature': 1}})
+    assert moves(b) and not b.grab().isNull()  # other weather doesn't stop it
+    stop(b)
+    assert not moves(b) and b.sky_motion.currentValue() == 0
+    assert not b.grab().isNull()
+
+
+@pytest.mark.parametrize("decorate,span,opacity", [(False, (2, 2), 1), (True, (2, 1), 1), (True, (2, 2), 0)])
+def test_weather_that_never_starts_to_move(make, monkeypatch, decorate, span, opacity):
+    monkeypatch.setattr(motion, 'decorate', decorate)
+    b = weather(make, span=span)
+    b.set_opacity(opacity)
+    b.play_entry_animation()
+    assert not moves(b)
 
 
 @pytest.mark.parametrize(

@@ -21,6 +21,7 @@ from PyQt6.QtCore import (
     QIODevice,
     pyqtProperty,
     QRectF,
+    QTimeLine,
     QTimer,
     QRect,
     QSize,
@@ -404,6 +405,12 @@ class DashboardButton(QFrame):
         self.sun_entry_anim = QPropertyAnimation(self, b"sun_entry_fraction")
         self.sun_entry_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
+        # The weather on a large tile. It plays once and doesn't loop: the window's shadow makes Qt draw every tile
+        # again for each frame.
+        self.sky_motion = QTimeLine(motion.SKY, self)
+        self.sky_motion.setUpdateInterval(50)
+        self.sky_motion.valueChanged.connect(lambda _: self.update())
+
         # Bounce animation on click
         self._bounce_offset = 0.0
         self.bounce_anim = QPropertyAnimation(self, b"bounce_offset")
@@ -482,6 +489,8 @@ class DashboardButton(QFrame):
         # making the fade look stepped/janky.
         self._morph_eff.set_opacity_prop(max(0.0, min(1.0, opacity)))
         self._morph_eff._refresh_enabled()
+        if opacity < 1:
+            self._rest_sky()  # behind an open card
 
     def set_opacity(self, opacity: float):
         """Standard public method for setting overall button opacity."""
@@ -726,13 +735,20 @@ class DashboardButton(QFrame):
         self.update_content()
 
     def play_entry_animation(self, hold: bool = False):
-        """Sweep gauge/perimeter/sun from zero to their current value; hold only empties them."""
+        """Sweep gauge/perimeter/sun from zero to their current value; hold only empties them. Weather moves a while."""
         if not self.config.get('entry_animation', True):
             return
         if self.config.get('type') == 'sun':
             self._sweep(self.sun_entry_anim, 1.0, hold)
         elif self.config.get('display_style') in ('gauge', 'perimeter') and self._sensor_fraction is not None:
             self._sweep(self.meter_anim, self._sensor_fraction, hold)
+        elif self.sky and motion.decorate and not hold and self._morph_eff.get_opacity() == 1:
+            if self.sky_motion.state() == QTimeLine.State.NotRunning:
+                self.sky_motion.start()
+
+    def _rest_sky(self):
+        self.sky_motion.stop()
+        self.sky_motion.setCurrentTime(0)
 
     @staticmethod
     def _sweep(anim, target: float, hold: bool):
@@ -752,6 +768,8 @@ class DashboardButton(QFrame):
         if fp == self._content_fp:
             return
         self._content_fp = fp
+        if not self.sky:
+            self._rest_sky()
         self._reset_layout_overrides()
 
         btn_type = self.config.get('type', 'switch') if self.config else None
@@ -1025,6 +1043,7 @@ class DashboardButton(QFrame):
     def hideEvent(self, event):
         super().hideEvent(event)
         self._anim_bg_timer.stop()
+        self._rest_sky()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
