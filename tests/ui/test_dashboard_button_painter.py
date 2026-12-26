@@ -218,9 +218,27 @@ def test_every_kind_of_weather_has_its_own_sky(make):
         b.set_weather_state({'state': condition, 'attributes': WARM})
         image = b.grab().toImage()
         pictures.add(bytes(image.constBits().asstring(image.sizeInBytes())))
-        assert styles_mod._white_contrast(SKIES[condition][1]) >= 4.5, condition  # the name stands on this colour
     assert len(pictures) == len(SKIES)
     assert set(_WEATHER_ICONS) - set(SKIES) == {'exceptional'}
+
+
+@pytest.mark.parametrize("theme", ['dark', 'light'])
+def test_weather_picture_is_on_an_ordinary_tile(make, theme):
+    """A tile that is all coloured is one that is on."""
+    themes = ThemeManager()
+    themes.set_theme(theme)
+    weather, sensor = (make(cfg(kind), theme_manager=themes) for kind in ('weather', 'widget'))
+    weather.set_spans(2, 2)
+    sensor.set_spans(2, 2)
+    for condition in SKIES:
+        weather.set_weather_state({'state': condition, 'attributes': WARM})
+        assert weather.styleSheet() == sensor.styleSheet()
+        image = weather.grab().toImage()
+        # The part that is drawn on: the upper right, inside the tile's edge
+        area = [image.pixelColor(x, y) for x in range(60, image.width() - 8) for y in range(8, 110)]
+        background = image.pixelColor(30, 60)
+        drawn = sum(abs(c.lightness() - background.lightness()) > 60 or c.saturation() > 100 for c in area)
+        assert 100 < drawn < len(area) / 2, condition
 
 
 @pytest.mark.parametrize("condition", ['exceptional', 'unknown'])

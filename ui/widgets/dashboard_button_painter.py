@@ -204,7 +204,7 @@ class DashboardButtonPainter:
         if button.picture is not None:
             _draw_picture(painter, button)
         if button.sky:
-            draw_sky(painter, QRectF(button.rect()), button.sky)
+            draw_sky(painter, QRectF(button.rect()), button.sky, _ink(button.value_label))
         if btn_type == 'media_player':
             _draw_media(painter, button)
         elif btn_type == 'sun':

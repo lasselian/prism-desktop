@@ -1523,7 +1523,7 @@ class DashboardButton(QFrame):
             bool(self.config.get('entity_id')),
             self._state,
             self.offline,
-            self.picture is not None or self.sky is not None,
+            self.picture is not None,
             self._brightness,
             self._show_dimming,
             getattr(self, 'button_style', 'Gradient'),
