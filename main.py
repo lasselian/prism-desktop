@@ -1974,6 +1974,8 @@ class PrismDesktopApp(QObject):
     @pyqtSlot()
     def _on_mdi_mapping_loaded(self):
         if self.dashboard and self.dashboard.all_button_configs:
+            for button in self.dashboard.buttons:
+                button.invalidate_style_cache()  # it knows the icon's name, not that its picture has come
             self.dashboard.set_buttons(
                 self.dashboard.all_button_configs,
                 self.dashboard.config.get('appearance', {}),

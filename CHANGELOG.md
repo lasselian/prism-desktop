@@ -107,6 +107,8 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 - Leaving Settings with **Cancel** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
 - A shortcut recorded in Settings is saved right away, without pressing **Save**.
 - The tile editor says "Edit tile" when you edit one, and its switches can be read in the light theme.
+- Editing a tile no longer clears the album art and camera pictures on the other tiles.
+- Switching pages and saving a tile are faster, most of all on a large grid. Only tiles that changed are drawn again.
 
 ## 1.9.2
 

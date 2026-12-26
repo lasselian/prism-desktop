@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import (
     Qt,
+    QEvent,
     QPoint,
     pyqtSignal,
     QPropertyAnimation,
@@ -2092,8 +2093,6 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def changeEvent(self, event):
         """Handle window activation changes."""
-        from PyQt6.QtCore import QEvent
-
         if event.type() == QEvent.Type.ActivationChange:
             if not self.isActiveWindow():
                 # Window lost focus? Close it.
@@ -2857,10 +2856,11 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def eventFilter(self, obj, event):
         """App-level event filter to reset resize cursor when mouse moves over child widgets."""
-        from PyQt6.QtCore import QEvent
-
+        kind = event.type()
+        if kind != QEvent.Type.MouseMove and kind != QEvent.Type.Wheel:
+            return False  # every event in the app comes through here, so be quick
         if (
-            event.type() == QEvent.Type.Wheel
+            kind == QEvent.Type.Wheel
             and isinstance(obj, (QComboBox, QAbstractSpinBox))
             and isinstance(form := self.stack_widget.currentWidget(), FormScrollArea)
             and form.can_scroll()
@@ -2869,7 +2869,7 @@ class Dashboard(WindowMoveMixin, QWidget):
             event.ignore()  # on to the scroll area, instead of changing the value under the cursor
             return True
         if (
-            event.type() == QEvent.Type.MouseMove
+            kind == QEvent.Type.MouseMove
             and not self._is_resizing_window
             and self._current_view == 'grid'
             and not self._assist_active

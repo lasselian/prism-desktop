@@ -230,6 +230,8 @@ class DashboardButton(QFrame):
     resize_finished = pyqtSignal()
     drag_active_changed = pyqtSignal(bool)  # True while this tile is being dragged
 
+    updates_held = False  # True while several things change at once: draw the result, not every step
+
     def __init__(self, slot: int, config: dict | None = None, theme_manager=None, parent=None):
         super().__init__(parent)
         self.slot = slot
@@ -703,6 +705,8 @@ class DashboardButton(QFrame):
 
     def update_content(self):
         """Update button content from config."""
+        if self.updates_held:
+            return
         fp = self._content_fingerprint()
         if fp == self._content_fp:
             return
@@ -1488,6 +1492,8 @@ class DashboardButton(QFrame):
 
     def update_style(self):
         """Update visual style based on state and theme."""
+        if self.updates_held:
+            return
         effective_theme = self.theme_manager.get_effective_theme() if self.theme_manager else 'dark'
         fp = (
             self.config.get('type'),

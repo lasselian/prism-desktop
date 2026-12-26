@@ -45,6 +45,19 @@ def test_the_old_files_are_used():
     assert SettingsWidget.__module__ == 'ui.classic.settings_widget'
 
 
+def test_a_rebuild_only_restyles_new_tiles_and_only_once(dash, monkeypatch):
+    from ui.widgets.dashboard_button import DashboardButton
+
+    styled, real = [], DashboardButton.setStyleSheet
+    monkeypatch.setattr(
+        DashboardButton, 'setStyleSheet', lambda b, sheet: (styled.append(b.config.get('entity_id')), real(b, sheet))
+    )
+    dash.update_entity_state('light.new', {'state': 'on', 'attributes': {}})
+    configs = [dict(b.config) for b in dash.buttons if b.config]
+    dash.set_buttons([*configs, {'entity_id': 'light.new', 'type': 'switch', 'row': 0, 'col': 3}], {'pages': 1})
+    assert styled == ['light.new']
+
+
 def test_weather_card_waits_for_its_first_forecast(dash):
     asked = []
     dash.weather_forecast_requested.connect(asked.append)
