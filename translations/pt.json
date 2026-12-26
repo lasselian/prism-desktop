@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Medidor",
   "button_editor.display_style_bar": "Barra",
   "button_editor.display_style_perimeter": "Perímetro",
+  "button_editor.display_style_history": "Linha de 24 horas",
   "button_editor.display_style_tooltip": "Como o valor do sensor é apresentado",
   "button_editor.min_label": "Mín:",
   "button_editor.min_tooltip": "Valor mínimo para o medidor/barra",

@@ -127,6 +127,7 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj._pin_lock = asyncio.Lock()
     obj._media_art_cache = {}
     obj._forecast_times = {}
+    obj._history_times = {}
     obj._camera_cache = {}
     obj._image_pic_paths = {}
     obj._welcome_banner = None
@@ -528,6 +529,40 @@ def test_state_change_routes_media_art_and_images(app, monkeypatch, main_mod):
     assert len(tasks) == 3
     assert app.dashboard.media == [('media_player.tv2', None)]
     assert app.dashboard.updates[-1] == ('sensor.t', False) and app.dashboard.updates[0][1] is True
+
+
+async def test_history_is_fetched_every_hour_for_the_tiles_that_show_it(app, monkeypatch, main_mod):
+    asked, shown, clock, answer = [], [], [1000.0], ([1.0, 2.0], False)
+
+    async def get_last_day(entity_id):
+        asked.append(entity_id)
+        return answer
+
+    app.ha_client = SimpleNamespace(get_last_day=get_last_day)
+    app.dashboard.set_history = lambda entity_id, history: shown.append((entity_id, history))
+    app.config['buttons'] = [
+        {'type': 'widget', 'entity_id': 'sensor.power', 'display_style': 'history'},
+        {'type': 'widget', 'entity_id': 'sensor.plain', 'display_style': 'bar'},
+    ]
+    tasks = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', tasks.append)
+    monkeypatch.setattr(main_mod.time, 'monotonic', lambda: clock[0])
+
+    async def update(after=0, entity_id='sensor.power'):
+        clock[0] += after
+        app.on_state_changed(entity_id, {'state': '5', 'attributes': {}})
+        while tasks:
+            await tasks.pop()
+        return len(asked)
+
+    assert await update(entity_id='sensor.plain') == 0
+    assert await update() == 1 and shown == [('sensor.power', answer)]
+    assert await update(after=main_mod.HISTORY_MAX_AGE - 1) == 1
+    answer = None  # the request fails: once more in a minute, not at every reading
+    assert await update(after=2) == 2 and await update(after=30) == 2 and len(shown) == 1
+    assert await update(after=31) == 3
+    monkeypatch.setattr(main_mod.ui, 'CLASSIC', True)
+    assert await update(after=2 * main_mod.HISTORY_MAX_AGE) == 3
 
 
 async def test_forecast_is_fetched_once_in_a_while(app, monkeypatch, main_mod):

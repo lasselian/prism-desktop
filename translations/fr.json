@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Jauge",
   "button_editor.display_style_bar": "Barre",
   "button_editor.display_style_perimeter": "Périmètre",
+  "button_editor.display_style_history": "Courbe sur 24 h",
   "button_editor.display_style_tooltip": "Mode d'affichage de la valeur du capteur",
   "button_editor.min_label": "Min :",
   "button_editor.min_tooltip": "Valeur minimale pour la jauge/barre",

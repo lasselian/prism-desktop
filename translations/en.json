@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Gauge",
   "button_editor.display_style_bar": "Bar",
   "button_editor.display_style_perimeter": "Perimeter",
+  "button_editor.display_style_history": "24-hour line",
   "button_editor.display_style_tooltip": "How the sensor's value is shown",
   "button_editor.min_label": "Min:",
   "button_editor.min_tooltip": "Minimum value for the gauge/bar",

@@ -33,6 +33,8 @@ RECORD_ICON_IDLE_STYLE = 'background-color: white; border-radius: 6px;'
 
 SHORTCUT_RECORDING_KEY = 'settings.shortcut.recording'
 
+_STYLES = ('normal', 'gauge', 'bar', 'perimeter', 'history')  # how a sensor is shown
+
 DEFAULT_COLOR = ThemeManager.DARK_COLORS['accent']  # what a tile without a colour of its own shows
 
 
@@ -340,7 +342,7 @@ class ButtonEditWidget(QWidget):
         self.precision_spin.setVisible(False)
         self.form.addRow(t("button_editor.decimals_label"), self.precision_spin)
 
-        # Display Style (Widget/Sensor Only) — Normal / Gauge / Bar
+        # Display Style (Widget/Sensor Only) — in the order of _STYLES
         self.display_style_combo = ComboBox()
         self.display_style_combo.addItems(
             [
@@ -348,6 +350,7 @@ class ButtonEditWidget(QWidget):
                 t("button_editor.display_style_gauge"),
                 t("button_editor.display_style_bar"),
                 t("button_editor.display_style_perimeter"),
+                t("button_editor.display_style_history"),
             ]
         )
         self.display_style_combo.setToolTip(t("button_editor.display_style_tooltip"))
@@ -1215,7 +1218,7 @@ class ButtonEditWidget(QWidget):
 
         # Display style (sensor)
         style = config.get('display_style', 'normal')
-        idx = {'normal': 0, 'gauge': 1, 'bar': 2, 'perimeter': 3}.get(style, 0)
+        idx = _STYLES.index(style) if style in _STYLES else 0
         self.display_style_combo.setCurrentIndex(idx)
         self.sensor_min_spin.setValue(float(config.get('sensor_min', 0.0)))
         self.sensor_max_spin.setValue(float(config.get('sensor_max', 100.0)))
@@ -1308,7 +1311,7 @@ class ButtonEditWidget(QWidget):
 
     def _collect_widget(self, cfg: dict):
         cfg['precision'] = self.precision_spin.value()
-        cfg['display_style'] = ['normal', 'gauge', 'bar', 'perimeter'][self.display_style_combo.currentIndex()]
+        cfg['display_style'] = _STYLES[self.display_style_combo.currentIndex()]
         cfg['sensor_min'] = self.sensor_min_spin.value()
         cfg['sensor_max'] = self.sensor_max_spin.value()
         cfg['entry_animation'] = self.entry_animation_toggle.isChecked()

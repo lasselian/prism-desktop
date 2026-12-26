@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "مقياس",
   "button_editor.display_style_bar": "شريط",
   "button_editor.display_style_perimeter": "محيطي",
+  "button_editor.display_style_history": "خط آخر 24 ساعة",
   "button_editor.display_style_tooltip": "طريقة عرض قيمة المستشعر",
   "button_editor.min_label": "الأدنى:",
   "button_editor.min_tooltip": "الحد الأدنى للقيمة في المقياس/الشريط",

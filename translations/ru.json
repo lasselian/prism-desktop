@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Шкала",
   "button_editor.display_style_bar": "Полоса",
   "button_editor.display_style_perimeter": "Периметр",
+  "button_editor.display_style_history": "Линия за 24 часа",
   "button_editor.display_style_tooltip": "Как отображается значение сенсора",
   "button_editor.min_label": "Мин:",
   "button_editor.min_tooltip": "Минимальное значение для шкалы/полосы",

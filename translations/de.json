@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Messgerät",
   "button_editor.display_style_bar": "Balken",
   "button_editor.display_style_perimeter": "Umrandung",
+  "button_editor.display_style_history": "24-Stunden-Linie",
   "button_editor.display_style_tooltip": "Wie der Wert des Sensors angezeigt wird",
   "button_editor.min_label": "Min:",
   "button_editor.min_tooltip": "Mindestwert für Messgerät/Balken",

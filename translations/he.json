@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "מד",
   "button_editor.display_style_bar": "פס",
   "button_editor.display_style_perimeter": "היקף",
+  "button_editor.display_style_history": "קו של 24 שעות",
   "button_editor.display_style_tooltip": "כיצד מוצג ערך החיישן",
   "button_editor.min_label": "מינימום:",
   "button_editor.min_tooltip": "הערך המינימלי עבור המד/הפס",

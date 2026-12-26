@@ -201,6 +201,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         self._page_count: int = 1
         self._entity_states: dict = {}  # Map entity_id -> full state dict
         self._forecasts: dict = {}  # Map weather entity_id -> its daily forecast
+        self._histories: dict = {}  # Map sensor entity_id -> HAClient.get_last_day()
         self._connection_lost = False
         self._settings_editor_target: tuple | None = None  # (page, row, col) stashed for the editor
 
@@ -1741,6 +1742,13 @@ class Dashboard(WindowMoveMixin, QWidget):
             return  # a request that failed: keep the last good one
         self._forecasts[entity_id] = forecasts
         self.overlay_manager.update_forecast(entity_id, forecasts)
+
+    def set_history(self, entity_id: str, history: tuple):
+        """The last 24 hours of a sensor, for the line on its tile."""
+        self._histories[entity_id] = history
+        for button in self.buttons:
+            if button.config.get('entity_id') == entity_id:
+                button.update_content()
 
     def set_connection_lost(self, lost: bool):
         """Show every tile as offline while Home Assistant can't be reached."""

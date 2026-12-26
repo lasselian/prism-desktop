@@ -238,11 +238,35 @@ def text_font(pixels: int, weight=QFont.Weight.Normal) -> QFont:
     return font
 
 
+def split_unit(text: str) -> tuple[str, str]:
+    """'742 W' -> ('742', 'W'); '48%', '21°C' and '6:01 PM' stay together."""
+    number, _, unit = text.partition(' ')
+    return (number, unit) if number.lstrip('-').replace('.', '', 1).isdigit() else (text, '')
+
+
+def with_unit(number: str, unit: str) -> str:
+    """'1342 W' and '0.31 €/kWh', but '47%' and '21°C'."""
+    return f"{number} {unit}" if unit[:1] != '°' and any(map(str.isalpha, unit)) else f"{number}{unit}"
+
+
+def unit_font(pixels: int) -> QFont:
+    """For the unit next to a number in large type of this size."""
+    return text_font(round(pixels * 0.6))
+
+
+def large_width(text: str, pixels: int) -> int:
+    number, unit = split_unit(text)
+    width = QFontMetrics(text_font(pixels)).horizontalAdvance(number)
+    if unit:
+        width += pixels // 6 + QFontMetrics(unit_font(pixels)).horizontalAdvance(unit)
+    return width
+
+
 def fit_large(candidates, width: float, largest: int = 34) -> tuple[str, int]:
     """(text, pixels): a value in large type; the first candidate that fits, as large as it can be."""
     for text in filter(None, candidates):
         for pixels in (34, 28, 24, 20):
-            if pixels <= largest and QFontMetrics(text_font(pixels)).horizontalAdvance(text) <= width:
+            if pixels <= largest and large_width(text, pixels) <= width:
                 return text, pixels
     return '', 0
 

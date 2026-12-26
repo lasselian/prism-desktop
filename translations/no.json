@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Måler",
   "button_editor.display_style_bar": "Stolpe",
   "button_editor.display_style_perimeter": "Omkrets",
+  "button_editor.display_style_history": "24-timers linje",
   "button_editor.display_style_tooltip": "Hvordan sensorverdien vises",
   "button_editor.min_label": "Min:",
   "button_editor.min_tooltip": "Minimumsverdi for måler/stolpe",

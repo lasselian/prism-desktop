@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Måler",
   "button_editor.display_style_bar": "Søjle",
   "button_editor.display_style_perimeter": "Omkreds",
+  "button_editor.display_style_history": "24-timers linje",
   "button_editor.display_style_tooltip": "Hvordan sensorværdien vises",
   "button_editor.min_label": "Min:",
   "button_editor.min_tooltip": "Minimumsværdi for måler/søjle",

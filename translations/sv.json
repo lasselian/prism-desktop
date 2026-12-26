@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Mätare",
   "button_editor.display_style_bar": "Stapel",
   "button_editor.display_style_perimeter": "Omkrets",
+  "button_editor.display_style_history": "24-timmarslinje",
   "button_editor.display_style_tooltip": "Hur sensorvärdet visas",
   "button_editor.min_label": "Min:",
   "button_editor.min_tooltip": "Minimivärde för mätaren/stapeln",

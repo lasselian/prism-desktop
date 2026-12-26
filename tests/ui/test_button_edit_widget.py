@@ -248,8 +248,15 @@ def test_display_style_controls_range_rows(make):
     assert w.form.isRowVisible(w.sensor_min_spin) and not w.form.isRowVisible(w.entry_animation_toggle)
     w.display_style_combo.setCurrentIndex(1)
     assert w.form.isRowVisible(w.entry_animation_toggle)
-    w.display_style_combo.setCurrentIndex(0)
-    assert not w.form.isRowVisible(w.sensor_min_spin)
+    for style in (0, 4):  # normal, and a line of the last 24 hours
+        w.display_style_combo.setCurrentIndex(style)
+        assert not w.form.isRowVisible(w.sensor_min_spin) and not w.form.isRowVisible(w.entry_animation_toggle)
+
+
+@pytest.mark.parametrize("style", ['normal', 'gauge', 'bar', 'perimeter', 'history'])
+def test_display_style_round_trip(make, qtbot, style):
+    w = make({'type': 'widget', 'entity_id': 'sensor.temp', 'display_style': style})
+    assert saved_of(w, qtbot)['display_style'] == style
 
 
 def test_icon_can_be_chosen_for_every_sensor_style(make):

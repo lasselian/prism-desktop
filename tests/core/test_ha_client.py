@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 import pytest
@@ -536,3 +537,35 @@ async def test_config_flow_rejects_unsafe_flow_ids(bad_id):
     assert await client.abort_config_flow(bad_id) is False
     assert (await client.continue_options_flow(bad_id, {}))[0] == 0
     assert await client.abort_options_flow(bad_id) is False
+
+
+@pytest.mark.parametrize(
+    "ok,result,expected",
+    [
+        (
+            True,
+            {'sensor.x': [{'start': 1, 'mean': 20.5}, {'start': 2, 'mean': None}, {'start': 3, 'mean': 21}]},
+            ([20.5, 21], False),
+        ),
+        (True, {'sensor.x': [{'start': 1, 'change': 0.2}, {'start': 2, 'change': 0}]}, ([0.2, 0], True)),
+        (True, {}, ([], False)),  # Home Assistant keeps no statistics for it
+        (False, 'Unknown command', None),
+        (True, None, None),
+    ],
+)
+async def test_the_last_day_of_a_sensor(monkeypatch, ok, result, expected):
+    client, sent = HAClient("http://h", TOKEN), []
+
+    async def ws_command(command):
+        sent.append(command)
+        return ok, result
+
+    monkeypatch.setattr(client, 'ws_command', ws_command)
+    assert await client.get_last_day('sensor.x') == expected
+    assert (sent[0]['type'], sent[0]['statistic_ids'], sent[0]['period']) == (
+        'recorder/statistics_during_period',
+        ['sensor.x'],
+        'hour',
+    )
+    start = datetime.fromisoformat(sent[0]['start_time'])
+    assert timedelta(hours=23, minutes=59) < datetime.now(timezone.utc) - start < timedelta(hours=24, minutes=1)

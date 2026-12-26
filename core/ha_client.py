@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator, Optional, Tuple
 
 import aiohttp
@@ -291,6 +292,30 @@ class HAClient:
         except Exception as e:
             self.logger.error(f"Error fetching HA config: {e}")
             return None
+
+    async def get_last_day(self, entity_id: str) -> Optional[tuple[list[float], bool]]:
+        """The last 24 hours of a sensor, one number per finished hour; None if the request failed.
+
+        With True beside them, the numbers are what a meter counted in each hour, otherwise they are averages.
+
+        shortcut: empty for a sensor without a state class, as Home Assistant keeps no statistics for it. For those,
+        history/history_during_period has every single change.
+        """
+        ok, result = await self.ws_command(
+            {
+                "type": "recorder/statistics_during_period",
+                "start_time": (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(),
+                "statistic_ids": [entity_id],
+                "period": "hour",
+                "types": ["mean", "change"],
+            }
+        )
+        if not ok or not isinstance(result, dict):
+            return None
+        rows = result.get(entity_id) or []
+        means = [row["mean"] for row in rows if row.get("mean") is not None]
+        counted = [row["change"] for row in rows if row.get("change") is not None]
+        return (means, False) if means else (counted, bool(counted))
 
     async def get_state(self, entity_id: str) -> Optional[dict]:
         """Get state of a specific entity."""

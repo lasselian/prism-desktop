@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "Mittari",
   "button_editor.display_style_bar": "Palkki",
   "button_editor.display_style_perimeter": "Kehä",
+  "button_editor.display_style_history": "24 tunnin viiva",
   "button_editor.display_style_tooltip": "Miten sensorin arvo näytetään",
   "button_editor.min_label": "Min:",
   "button_editor.min_tooltip": "Minimiarvo mittarille/palkille",

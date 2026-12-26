@@ -99,6 +99,7 @@ _RESUME_WATCH = 120  # seconds
 _RESUME_GAP = 10  # seconds
 
 FORECAST_MAX_AGE = 15 * 60  # seconds
+HISTORY_MAX_AGE = 60 * 60  # seconds; Home Assistant adds a number every hour
 # After a remote shutdown/restart: if Prism is still running this long after the
 # command succeeded, something (an app with unsaved work, say) stopped it.
 _SHUTDOWN_GRACE = 180  # seconds
@@ -252,6 +253,7 @@ class PrismDesktopApp(QObject):
         # Media player album art cache (entity_id -> last entity_picture URL)
         self._media_art_cache = {}
         self._forecast_times = {}  # weather entity_id -> when its forecast was fetched
+        self._history_times = {}  # sensor entity_id -> when its last 24 hours were fetched
         # Camera image cache (entity_id -> (timestamp, QPixmap))
         self._camera_cache = {}
         # image.* entity_picture path cache (change detection)
@@ -1527,6 +1529,20 @@ class PrismDesktopApp(QObject):
         if self.dashboard:
             self.dashboard.set_forecast(entity_id, forecasts)
 
+    def _shows_history(self, entity_id: str) -> bool:
+        return not ui.CLASSIC and any(
+            b.get('entity_id') == entity_id and b.get('display_style') == 'history'
+            for b in self.config.get('buttons', [])
+        )
+
+    async def _fetch_history(self, entity_id: str):
+        self._history_times[entity_id] = time.monotonic()
+        history = await self.ha_client.get_last_day(entity_id)
+        if history is None:
+            self._history_times[entity_id] -= HISTORY_MAX_AGE - 60  # try again in a minute, not at every reading
+        elif self.dashboard:
+            self.dashboard.set_history(entity_id, history)
+
     @pyqtSlot(str, dict)
     def on_state_changed(self, entity_id, new_state, live=True):
         """Handle a state update for a subscribed entity.
@@ -1544,6 +1560,11 @@ class PrismDesktopApp(QObject):
                 fetched = self._forecast_times.get(entity_id)
                 if fetched is None or time.monotonic() - fetched > FORECAST_MAX_AGE:
                     _create_task_safe(self._fetch_forecast(entity_id))
+            elif entity_id.startswith('sensor.'):
+                fetched = self._history_times.get(entity_id)
+                old = fetched is None or time.monotonic() - fetched > HISTORY_MAX_AGE
+                if old and self._shows_history(entity_id):
+                    _create_task_safe(self._fetch_history(entity_id))
             elif entity_id.startswith('camera.'):
                 _create_task_safe(self._fetch_camera_image(entity_id))
             elif entity_id.startswith('image.'):

@@ -166,7 +166,7 @@ def test_apply_ha_state_sun_updates_attributes(make):
 def test_apply_ha_state_input_number_shows_formatted_value(make):
     b = make(cfg('input_number'))
     b.apply_ha_state({'state': '5', 'attributes': {'step': 0.5, 'unit_of_measurement': 'x'}})
-    assert b.state_label.text() == "5.0x"
+    assert b.state_label.text() == "5.0 x"
 
 
 def test_input_number_non_numeric_state_shown_raw(make):
@@ -297,11 +297,11 @@ def test_large_climate_tile_is_a_dial(make):
     b.set_spans(2, 2)
     attrs = {'min_temp': 10, 'max_temp': 30, 'current_temperature': 20, 'temperature': 25, 'temperature_unit': '°C'}
     b.apply_ha_state({'state': 'heat', 'attributes': attrs})
-    assert b.arc == (0.5, (0.75,)) and b.arc_text == ('20°',) and b.name_label.text() == 'Thing'
+    assert b.dial == (0.5, (0.75,)) and b.headline[0] == '20°' and b.name_label.text() == 'Thing'
     b.apply_ha_state({'state': 'off', 'attributes': attrs})
-    assert b.arc == (0.5, ())
+    assert b.dial == (0.5, ())
     b.apply_ha_state({'state': 'heat', 'attributes': {'temperature': 25, 'temperature_unit': '°C'}})
-    assert b.arc is None  # it doesn't say how warm the room is
+    assert b.dial is None  # it doesn't say how warm the room is
     assert not b.grab().isNull()
 
 
@@ -697,12 +697,32 @@ def test_song_and_controls_are_readable_on_a_white_cover(make, monkeypatch, span
         assert contrast_at(b, behind, circle.center().x(), circle.center().y()) >= 3  # an icon, not text
 
 
-def test_a_gauge_beside_the_text_leaves_room_for_it(make):
-    b = make(cfg('widget', display_style='gauge', span_x=2, label='A sensor with a rather long name'))
-    b.set_value('47')
+@pytest.mark.parametrize("style", ['gauge', 'history'])
+def test_a_drawing_beside_the_text_leaves_room_for_it(make, style):
+    b = make(cfg('widget', display_style=style, span_x=2, label='A sensor with a rather long name'))
+    b._histories = {'widget.x': ([20.0] * 24, False)}
+    b.apply_ha_state({'state': '47', 'attributes': {}})
     b.grab()
     text = QFontMetrics(b.name_label.font()).horizontalAdvance(max(b.name_label.text().split('\n'), key=len))
-    assert b.name_label.x() + text <= painter_mod._arc_square(b).left()
+    size = painter_mod.drawing_size(b) if style == 'gauge' else painter_mod.WIDE_DRAWING
+    assert b.name_label.x() + text <= painter_mod._corner(b, size, size).left()
+
+
+@pytest.mark.parametrize("span", [(1, 1), (2, 1), (1, 2), (2, 2), (3, 2)])
+def test_a_display_style_moves_nothing_on_the_tile(make, span):
+    """The style adds a drawing; the icon, the value and the name stay where they are on a normal tile."""
+
+    def shown(style, value):
+        b = make(cfg('widget', display_style=style, span_x=span[0], span_y=span[1]))
+        b.set_value(value)
+        b.grab()
+        texts = b.value_label.text(), b.name_label.text(), b.state_label.text(), b.headline
+        return b, (*texts, b.value_label.geometry(), b.name_label.geometry())
+
+    for style, drawing in (('gauge', 'dial'), ('bar', 'level'), ('perimeter', 'edge')):
+        b, tile = shown(style, '47')
+        assert tile == shown('normal', '47')[1] and getattr(b, drawing) is not None
+        assert getattr(shown(style, 'Rinsing')[0], drawing) is None  # a word is not a level
 
 
 @pytest.mark.parametrize("span", [(2, 1), (1, 2), (2, 2), (4, 3)])
@@ -788,3 +808,60 @@ def test_progress_line_stays_clear_of_the_temperatures(make, monkeypatch, langua
         assert b.state_label.height() >= b.state_label.sizeHint().height()  # nothing of the word is cut off
     finally:
         init_localization('en')
+
+
+def test_the_line_of_a_day_ends_with_the_reading_of_now(make):
+    b = make(cfg('widget', display_style='history', span_x=2, span_y=2))
+    b._histories = {'widget.x': ([20.0] * 24, False)}  # a tile on its own is its own window
+    b.apply_ha_state({'state': '68', 'attributes': {'unit_of_measurement': '°F', 'device_class': 'temperature'}})
+    assert b.day == [20.0] * 24 + [68.0] and b.headline[0]
+    b._histories = {'widget.x': ([0.5] * 24, True)}  # what a meter counted is not its reading
+    assert b.day == [0.5] * 24
+    b._histories = {'widget.x': ([20.0] * 5, False)}
+    assert b.day == []
+    b._histories = {'widget.x': ([20.0] * 24, False)}
+    b.apply_ha_state({'state': 'unknown', 'attributes': {}})
+    assert b.day == []
+
+
+@pytest.mark.parametrize("span", [(1, 1), (2, 1), (1, 2), (2, 2), (4, 3)])
+@pytest.mark.parametrize("hours", [[5.0] * 24, [0.0] * 24, [-4.0, 9.0] * 12, [0.0, 2000.0, 3.0] * 5])
+def test_the_line_of_a_day_is_drawn_inside_every_tile(make, span, hours):
+    b = make(cfg('widget', display_style='history', span_x=span[0], span_y=span[1], label='Four words of name'))
+    b.apply_ha_state({'state': '5', 'attributes': {'unit_of_measurement': 'W'}})
+    without = b.grab().toImage()
+    b._histories = {'widget.x': (hours, False)}
+    b.update_content()
+    b.grab()  # the new text is laid out
+    with_line = b.grab().toImage()
+    assert with_line != without
+    edge = [(x, y) for x in range(2, b.width() - 2, 3) for y in (3, b.height() - 4)]
+    assert all(with_line.pixelColor(x, y) == without.pixelColor(x, y) for x, y in edge)
+
+
+@pytest.mark.parametrize("color,lighter", [('', True), ('#8b0000', False)])
+def test_only_the_standard_blue_is_lighter_on_a_dark_tile(make, color, lighter):
+    b = make(cfg('widget', display_style='bar', color=color))
+    b.theme_manager = ThemeManager()
+    b.theme_manager.set_theme('dark')
+    b.set_value('47')
+    b.update_style()
+    accent = b.theme_manager.get_colors()['accent']
+    assert painter_mod._drawing_colors(b)[0] == (QColor(accent).lighter(115) if lighter else QColor(color))
+
+
+def test_a_bar_makes_way_for_the_temperatures_of_a_printer(make):
+    b = make(cfg('widget', display_style='bar', span_x=2))
+    b.set_value('47')
+    b.grab()
+    lines = []
+    for readings in ((), (('x', '215°C'),)):
+        b.readings = readings
+        image = QImage(b.size(), QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        painter_mod._draw_level(painter, b)
+        painter.end()
+        lines.append(next(y for y in range(b.height()) if image.pixelColor(b.width() // 2, y).alpha()))
+    beside, above = lines
+    assert beside < painter_mod._ICON_Y + 2 < above < b.name_label.y()

@@ -23,7 +23,10 @@
 ### Larger tiles show more
 
 - A weather tile of 2x2 or larger has a picture of the weather outside next to the temperature: sun, clouds, rain, snow, fog, wind, lightning or a clear night. Click it for the coming days.
-- A thermostat tile of 2x2 or larger is a dial with the temperature in the room and a dot at the temperature you set. Gauges have their value inside the arc, and the sun tile the time of the next sunset or sunrise.
+- A thermostat tile of 2x2 or larger has a dial in the corner, filled to the temperature in the room and with a dot at the temperature you set. The sun tile shows the time of the next sunset or sunrise.
+- A sensor's icon, value and name are in the same place whatever its display style is. The style adds one drawing: a dial in the corner, a line above the value, or the tile's own edge, lit up to the level. A sensor without a number has no drawing.
+- New display style **24-hour line**: how the sensor went since yesterday, with a dot for now. For a meter, such as one in kWh, it shows the use in each hour. It needs a sensor that Home Assistant keeps statistics for.
+- The unit after a large number is small and grey: 742 W, 12.8 kWh.
 - Sensors, number tiles, 3D printers, lights, blinds and fans have their value in large type on tiles that are two rows tall. A light also says how bright it is, a blind how far it is open and a fan how fast it runs, from 2x1 up.
 - Robot vacuums and lawn mowers show their battery on wide tiles, if Home Assistant still reports it with the vacuum or mower itself. Newer versions often have a separate battery sensor instead, which can be a tile of its own.
 

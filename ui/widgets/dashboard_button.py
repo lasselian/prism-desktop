@@ -33,8 +33,9 @@ from ui import motion
 from ui.styles import round_menu
 from ui.theme_manager import ThemeManager
 from ui.widgets.dashboard_button_painter import (
-    WIDE_ARC,
+    WIDE_DRAWING,
     DashboardButtonPainter,
+    drawing_size,
     printer_values,
     sun_clock,
     sun_time_remaining,
@@ -186,12 +187,11 @@ def _parse_sensor_value(raw, precision=1):
         num = float(parts[0])
     except (ValueError, TypeError):
         return None, '', text
-    unit = parts[1]
+    unit = parts[1].strip()
     # Never more decimals than Home Assistant sent: "1342", not "1342.0".
     sent = 5 if 'e' in parts[0].lower() else len(parts[0].partition('.')[2])
     formatted_num = f"{num:.{min(precision, sent)}f}"
-    gap = ' ' if unit[:1].isalpha() else ''  # "1342 W", but "47%" and "21°C"
-    return num, unit, f"{formatted_num}{gap}{unit}"
+    return num, unit, tile_text.with_unit(formatted_num, unit)
 
 
 def _number(value) -> float | None:
@@ -402,6 +402,7 @@ class DashboardButton(QFrame):
             QEasingCurve.Type.OutCubic
         )  # shape of the fade over time: OutCubic = fast at first, then eases out gently (not a constant/linear fade)
 
+        self._reading = None  # a sensor's number as Home Assistant sent it, in the unit of its history
         # A sensor's gauge, perimeter or bar: how full it is drawn, on its way to _sensor_fraction
         self._meter_fraction = 0.0
         self._meter_sensor = None  # the entity it was last drawn for
@@ -558,8 +559,8 @@ class DashboardButton(QFrame):
 
     def set_meter_fraction(self, val):
         self._meter_fraction = val
-        if self.config.get('display_style') == 'bar' and self.level is not None:
-            self.level = val
+        if self.config.get('type') == 'widget':
+            self._place_meter()
         self.update()
 
     meter_fraction = pyqtProperty(float, get_meter_fraction, set_meter_fraction)
@@ -804,6 +805,7 @@ class DashboardButton(QFrame):
             self.temperature_unit_preference,
             self.picture is not None,
             self._details(),
+            tuple(self.day),
         )
 
     def _details(self):
@@ -838,6 +840,16 @@ class DashboardButton(QFrame):
         shown = self.config.get('type') == 'weather' and self.large and not self.offline
         return condition if shown and condition in SKIES else None
 
+    @property
+    def day(self) -> list[float]:
+        """The last 24 hours of a sensor in the "history" style, up to and including now; empty if not known."""
+        if self.config.get('display_style') != 'history' or self._reading is None or self.offline:
+            return []
+        hours, counted = getattr(self.window(), '_histories', {}).get(self.config.get('entity_id'), ((), False))
+        if self.config.get('type') != 'widget' or len(hours) < 12:
+            return []  # of a new sensor there is only a stub to see
+        return [*hours] if counted else [*hours, self._reading]
+
     def _set_stretches(self, top: int, middle: int, bottom: int):
         """The space above the icon or value, between it and the name, and below everything."""
         for index, stretch in ((0, top), (2, middle), (5, bottom)):
@@ -856,11 +868,10 @@ class DashboardButton(QFrame):
         """
         self._set_stretches(1, 0, 1)
         # Drawn by the painter around the labels
-        self.level = None  # 0 to 1: the line above the name
+        self.level = None  # 0 to 1: the line above the text, or beside the icon
         self.readings = ()  # (icon, text) pairs in the corner across from the icon
-        self.arc = None  # (how far it is filled, dots on it), for a thermostat
-        self.arc_icon = ''  # the icon, when it is inside an arc
-        self.arc_text = ()  # the value, when it is inside an arc, from long to short
+        self.dial = None  # (how far it is filled, dots on it): in the corner across from the icon
+        self.edge = None  # 0 to 1: along the tile's edge
         self.headline = ('', 0)  # (text, pixels): the value in large type, above the name
         self._set_margins(8, 8, 8, 8)
         self.layout().setSpacing(4)
@@ -880,8 +891,8 @@ class DashboardButton(QFrame):
         states = (state,) if isinstance(state, str) else tuple(state)
         states = tuple(filter(None, states))
         width = self.width_for_text
-        if self._wide_arc():
-            width -= WIDE_ARC + 12
+        if self.span_y == 1 and self.span_x >= 2:
+            width -= self._room_for_drawing()
         tall = self.span_y >= 2
         if tall and headline:
             self.headline = tile_text.fit_large(headline, width, 34 if self.large else 28)
@@ -895,7 +906,11 @@ class DashboardButton(QFrame):
         self.layout().setSpacing(0)
         self.value_label.setAlignment(leading)
         self.value_label.setTextFormat(Qt.TextFormat.PlainText)
-        lines = 4 if tall else 1 if self.level is not None or self.readings else 2
+        lines = 4 if tall else 1 if self.readings else 2
+        if self.large and self.dial:
+            lines = 3  # else a long value is lifted into the drawing
+        elif self.day:
+            lines = 2
         lines = min(lines, max_lines or lines)
         # Sizes follow the tile's size only, so that tiles next to each other match whatever they show.
         icon_font, before, after = tile_icon(icon)
@@ -934,10 +949,11 @@ class DashboardButton(QFrame):
         """Two rows and two columns or more: room for more than the name and the state."""
         return self.span_x >= 2 and self.span_y >= 2
 
-    def _wide_arc(self) -> bool:
-        """A gauge or sun tile with room for its arc beside the text; on other sizes the arc is in the icon's place."""
-        arc = self.config.get('type') == 'sun' or self.config.get('display_style') == 'gauge'
-        return arc and self.span_x >= 2 and self.span_y == 1 and not self.offline
+    def _room_for_drawing(self) -> int:
+        """What the sun's arc, a dial or the line of a day takes from the text beside it."""
+        if (self.config.get('type') == 'sun' and not self.offline) or self.day:
+            return WIDE_DRAWING + 13
+        return drawing_size(self) + 13 if self.dial is not None else 0
 
     def _set_name(self, name: str, pixels: int, width: int, max_lines: int = 2):
         # A little smaller before a second line, and smaller again before one long word ("Wohnzimmer") is cut.
@@ -1066,7 +1082,6 @@ class DashboardButton(QFrame):
 
     def _update_widget_view(self):
         """Update generic sensor widget."""
-        style = self.config.get('display_style', 'normal')
         num, _unit, formatted = _parse_sensor_value(self._value, self.config.get('precision', 1))
         vmin = self.config.get('sensor_min', 0.0)
         vmax = self.config.get('sensor_max', 100.0)
@@ -1077,15 +1092,17 @@ class DashboardButton(QFrame):
         text, headline = '--' if self._value is None else tile_text.state_word(self._value), ()
         if num is not None:  # a long number loses its decimals, then its unit, before it would be cut
             text = (self._sensor_text, _parse_sensor_value(self._value, 0)[2], f"{num:.0f}")
-            if self.span_y >= 2 and (style != 'gauge' or self.large):
+            if self.span_y >= 2:
                 text, headline = '', text
-        icon = self._icon_or(Icons.GAUGE)
-        if style == 'bar':
-            self.level = self._meter_fraction if self._sensor_fraction is not None else 0.0
-        elif style == 'gauge' and not self._wide_arc():
-            icon, self.arc_icon = '', icon
-            self.arc_text, headline = headline, ()
-        self._show_tile('widget', icon, text, headline=headline)
+        self._place_meter()
+        self._show_tile('widget', self._icon_or(Icons.GAUGE), text, headline=headline)
+
+    def _place_meter(self):
+        """The style only says where a reading is drawn; without one (a word, or nothing yet) nothing is."""
+        style = self.config.get('display_style') if self._sensor_fraction is not None else None
+        self.dial = (self._meter_fraction, ()) if style == 'gauge' else None
+        self.level = self._meter_fraction if style == 'bar' else None
+        self.edge = self._meter_fraction if style == 'perimeter' else None
 
     def _show_meter(self):
         """Glide to a new reading; a tile that can't be seen, or just got this sensor, shows it at once."""
@@ -1123,7 +1140,7 @@ class DashboardButton(QFrame):
                 )
             else:
                 formatted_num = f"{f_val:.{precision}f}"
-                display_val = f"{formatted_num}{unit}"
+                display_val = tile_text.with_unit(formatted_num, unit)
         except (ValueError, TypeError):
             display_val = val if val == '--' else tile_text.state_word(val)
 
@@ -1147,10 +1164,8 @@ class DashboardButton(QFrame):
             # A thermostat dial: filled up to the room's temperature, with a dot at the target.
             targets = () if self._state == 'off' else ('temperature', 'target_temp_low', 'target_temp_high')
             marks = (_compute_fraction(_number(attrs.get(key)), low, high) for key in targets)
-            self.arc = (room, tuple(mark for mark in marks if mark is not None))
-            self.arc_text = (degrees,)
-            icon, self.arc_icon = '', icon
-        elif self.span_y >= 2 and degrees:
+            self.dial = (room, tuple(mark for mark in marks if mark is not None))
+        if self.span_y >= 2 and degrees:
             headline = (degrees,)
         else:
             states = both
@@ -1206,14 +1221,13 @@ class DashboardButton(QFrame):
     def _update_sun_view(self):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         above = self.sun_state == 'above_horizon'
-        icon = ''
-        if self._wide_arc() or self.large:
+        icon = headline = ''
+        if self.span_x >= 2:
             icon = get_icon('weather-sunset-down' if above else 'weather-sunset-up')
         if self.large:
-            icon, self.arc_icon = '', icon
-            self.arc_text = (sun_clock(self.sun_next_setting if above else self.sun_next_rising),)
+            headline = sun_clock(self.sun_next_setting if above else self.sun_next_rising)
         what = t('sun.until_sunset') if above else t('sun.until_sunrise')
-        self._show_tile('sun', icon, what, name=self._sun_countdown())
+        self._show_tile('sun', icon, what, name=self._sun_countdown(), headline=(headline,))
 
     def _update_pin_window_view(self):
         """Pin Window button — icon and state reflect current app pin setting."""
@@ -1334,6 +1348,7 @@ class DashboardButton(QFrame):
         self._value = None
         self._brightness = 255
         self._attributes = {}
+        self._reading = None
         self._ha_icon = None
         self._media_state = {}
         self._album_art = None
@@ -1394,6 +1409,7 @@ class DashboardButton(QFrame):
     def _apply_widget_state(self, state: dict, attributes: dict):
         value = state.get('state', '--')
         unit = attributes.get('unit_of_measurement', '')
+        self._reading = _number(value)
         if is_temperature_entity(attributes):
             self.set_value(
                 format_temperature(

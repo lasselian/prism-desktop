@@ -164,10 +164,27 @@ def test_battery_reading(level, text):
 
 
 def test_large_text_shrinks_before_it_is_replaced(qapp):
-    def width(text, pixels):
-        return QFontMetrics(tile_text.text_font(pixels)).horizontalAdvance(text)
-
+    width = tile_text.large_width
     long, short = '1342.55 kWh', '1343'
     assert tile_text.fit_large((long, short), width(long, 24)) == (long, 24)
     assert tile_text.fit_large((long, short), width(long, 20) - 1)[0] == short
     assert tile_text.fit_large((long,), width(long, 20) - 1) == ('', 0)
+
+
+@pytest.mark.parametrize(
+    "number,unit,text,parts",
+    [
+        ('742', 'W', '742 W', ('742', 'W')),
+        ('-0.31', '€/kWh', '-0.31 €/kWh', ('-0.31', '€/kWh')),
+        ('48', '%', '48%', ('48%', '')),
+        ('21.5', '°C', '21.5°C', ('21.5°C', '')),
+        ('12', '', '12', ('12', '')),
+    ],
+)
+def test_a_unit_of_letters_is_apart_from_its_number(number, unit, text, parts):
+    assert tile_text.with_unit(number, unit) == text
+    assert tile_text.split_unit(text) == parts
+
+
+def test_a_time_is_not_a_number_with_a_unit():
+    assert tile_text.split_unit('6:01 PM') == ('6:01 PM', '')

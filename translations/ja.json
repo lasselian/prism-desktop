@@ -180,6 +180,7 @@
   "button_editor.display_style_gauge": "ゲージ",
   "button_editor.display_style_bar": "バー",
   "button_editor.display_style_perimeter": "外周",
+  "button_editor.display_style_history": "24時間の線",
   "button_editor.display_style_tooltip": "センサーの値の表示方法",
   "button_editor.min_label": "最小値：",
   "button_editor.min_tooltip": "ゲージ/バーの最小値",
