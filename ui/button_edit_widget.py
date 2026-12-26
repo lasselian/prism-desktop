@@ -1303,7 +1303,9 @@ class ButtonEditWidget(QWidget):
         self.shortcut_display.setEnabled(shortcut.get('enabled', False))
 
     def get_content_height(self):
-        # Force layout update to get accurate size after content changes
+        # Hidden, the form keeps the height it had for the last tile.
+        self.form.invalidate()
+        self.form.activate()
         self.adjustSize()
         return self.sizeHint().height()
 

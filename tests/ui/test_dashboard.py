@@ -1137,6 +1137,18 @@ def test_switching_type_on_a_short_screen_gives_the_new_fields_room(forms, qtbot
     assert e.height() >= e.sizeHint().height()
 
 
+def test_editor_has_room_for_a_tile_with_more_fields_than_the_last_one(forms):
+    d = forms.dash
+    e = d.edit_widget
+    forms(lambda: d.show_edit_button(0, {'type': 'switch', 'entity_id': 'light.a'}), 3000)
+    before = e.height()
+    forms(lambda: d.transition_to('grid'), 3000)
+    gauge = {'type': 'widget', 'entity_id': 'sensor.a', 'display_style': 'gauge'}
+    forms(lambda: d.show_edit_button(0, gauge), 3000)
+    assert e.height() > before
+    assert e.height() >= e.sizeHint().height()
+
+
 def test_back_drops_unsaved_settings(forms):
     d = forms.dash
     w = d.settings_widget
