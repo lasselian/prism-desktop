@@ -234,11 +234,20 @@ START = QRect(0, 0, 90, 80)
 
 def _overlay_cases():
     printer_state = {'state': 'printing', 'attributes': {}}
-    yield (
-        "dimmer",
-        lambda: ov.DimmerOverlay(),
-        lambda o: o.start_morph(START, TARGET, 40, "Lamp", color=QColor('#ffd700')),
-    )
+    modes = {'supported_color_modes': ['color_temp', 'hs'], 'color_mode': 'color_temp', 'color_temp_kelvin': 3000}
+    for name, tile_type, state in (
+        ("dimmer", 'switch', {'state': 'on', 'attributes': {'brightness': 102}}),
+        ("dimmer-colour", 'switch', {'state': 'on', 'attributes': {'brightness': 102, **modes}}),
+        ("dimmer-off", 'switch', {'state': 'off', 'attributes': {'supported_color_modes': ['rgb']}}),
+        ("dimmer-cover", 'curtain', {'state': 'open', 'attributes': {'current_position': 40}}),
+    ):
+        yield (
+            name,
+            lambda: ov.DimmerOverlay(),
+            lambda o, tile_type=tile_type, state=state: o.start_morph(
+                START, TARGET, state, "Lamp", tile_type=tile_type, color=QColor('#ffd700')
+            ),
+        )
     for mode in ('heat', 'cool', 'off'):
 
         def climate(o, mode=mode):

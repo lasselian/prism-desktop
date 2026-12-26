@@ -1,6 +1,6 @@
 import pytest
-from PyQt6.QtCore import Qt, QRect, QPoint
-from PyQt6.QtGui import QColor, QPixmap
+from PyQt6.QtCore import QEvent, Qt, QRect, QPoint, QPointF
+from PyQt6.QtGui import QColor, QMouseEvent, QPixmap
 
 from core.localization_manager import init_localization
 from ui import motion
@@ -67,7 +67,7 @@ def test_morph_progress_interpolates_geometry_and_emits(qtbot):
 
 def test_open_then_close_cycle_emits_finished_and_hides(qtbot):
     o = add(qtbot, DimmerOverlay())
-    o.start_morph(START, TARGET, 40, "Lamp")
+    o.start_morph(START, TARGET, {'state': 'on'}, "Lamp")
     assert o.isVisible()
     settle(qtbot, o)
     assert o.geometry() == TARGET
@@ -98,30 +98,283 @@ def test_close_fade_applies_only_while_closing_near_start(qtbot):
 def test_border_effects_render_while_opening(qtbot, effect):
     o = add(qtbot, DimmerOverlay())
     o.set_border_effect(effect)
-    o.start_morph(START, TARGET, 10, "x")
+    o.start_morph(START, TARGET, {'state': 'on'}, "x")
     o.set_border_progress(0.9)
     assert not o.grab().isNull()
     assert o.get_border_progress() == 0.9
 
 
-def test_dimmer_value_follows_horizontal_position(qtbot):
+FULL_LIGHT = {
+    'supported_color_modes': ['color_temp', 'hs'],
+    'min_color_temp_kelvin': 2000,
+    'max_color_temp_kelvin': 6000,
+}
+
+
+def open_light(qtbot, state='on', tile_type='switch', **attrs):
     o = add(qtbot, DimmerOverlay())
-    o.start_morph(START, TARGET, 0, "Lamp", color=QColor("red"), base_color=QColor("#222222"))
+    o.start_morph(START, TARGET, {'state': state, 'attributes': attrs}, "Lamp", tile_type=tile_type)
     settle(qtbot, o)
     got = []
-    o.value_changed.connect(got.append)
-    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=QPoint(160, 50))
-    assert got == [50]
-    qtbot.mouseMove(o, QPoint(320, 50))
-    assert got[-1] == 99 or got[-1] == 100
+    o.value_changed.connect(lambda name, value: got.append((name, value)))
+    return o, got
 
 
-def test_dimmer_release_closes(qtbot):
-    o = add(qtbot, DimmerOverlay())
-    o.start_morph(START, TARGET, 50, "Lamp")
-    settle(qtbot, o)
-    with qtbot.waitSignal(o.finished, timeout=5000):
-        qtbot.mouseRelease(o, Qt.MouseButton.LeftButton)
+def slide(qtbot, o, name, part):
+    """Press on a slider at 0 to 1 and let go."""
+    track = o._tracks[name]
+    x = round(track.x() + ov._KNOB + part * (track.width() - 2 * ov._KNOB))
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=QPoint(x, track.center().y()))
+    qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=QPoint(x, track.center().y()))
+    assert not o.grab().isNull()
+
+
+@pytest.mark.parametrize(
+    "state,attrs,parts",
+    [
+        ('on', {'supported_color_modes': ['onoff'], 'color_mode': 'onoff'}, {}),
+        ('on', {'brightness': 51, 'supported_color_modes': ['brightness']}, {'level': 0.2}),
+        ('off', FULL_LIGHT, {'level': 0.0, 'warmth': None, 'hue': None}),
+        (
+            'on',  # Home Assistant gives the nearest colour of a white too
+            {
+                **FULL_LIGHT,
+                'brightness': 255,
+                'color_mode': 'color_temp',
+                'color_temp_kelvin': 3000,
+                'hs_color': [28, 60],
+            },
+            {'level': 1.0, 'warmth': 0.25, 'hue': None},
+        ),
+        (
+            'on',
+            {**FULL_LIGHT, 'brightness': 255, 'color_mode': 'hs', 'color_temp_kelvin': None, 'hs_color': [180, 100]},
+            {'level': 1.0, 'warmth': None, 'hue': 0.5},
+        ),
+        ('on', {'supported_color_modes': ['rgb'], 'color_mode': 'rgb', 'hs_color': [0, 0]}, {'level': 1.0, 'hue': 0.0}),
+        ('on', {'supported_color_modes': None}, {'level': 1.0}),
+        ('unavailable', {}, {}),
+    ],
+)
+def test_a_light_shows_only_what_it_can_do(qtbot, state, attrs, parts):
+    o, _ = open_light(qtbot, state, **attrs)
+    assert o._parts == parts and list(o._tracks) == list(parts)
+    assert o._btn_power.isNull() is (state == 'unavailable')
+
+
+@pytest.mark.parametrize("language", ['en', 'he'])
+def test_light_sliders_give_home_assistant_its_own_units(qtbot, language):
+    init_localization(language)
+    try:
+        o, got = open_light(qtbot, **FULL_LIGHT, brightness=255, color_mode='color_temp', color_temp_kelvin=2000)
+        near, far = (1.0, 0.0) if language == 'he' else (0.0, 1.0)
+        slide(qtbot, o, 'level', near)
+        assert got.pop() == ('level', 0) and not o._on
+        slide(qtbot, o, 'level', far)
+        assert got.pop() == ('level', 100) and o._on
+        slide(qtbot, o, 'warmth', far)
+        assert got.pop() == ('warmth', 6000)
+        slide(qtbot, o, 'hue', near)
+        assert got.pop() == ('hue', [0, 100])
+        assert (o._parts['warmth'], o._parts['hue']) == (None, 0.0)  # white or a colour, not both
+        assert o.isVisible() and not o._is_closing  # it can be set once more
+    finally:
+        init_localization('en')
+
+
+def test_a_light_without_warmth_can_go_back_to_white(qtbot):
+    o, got = open_light(qtbot, supported_color_modes=['rgb'], color_mode='rgb', hs_color=[120, 100])
+    slide(qtbot, o, 'hue', 0.02)
+    slide(qtbot, o, 'hue', 1.0)
+    assert got == [('hue', [0, 0]), ('hue', [360, 100])]
+
+
+def test_light_keeps_what_was_just_set_until_home_assistant_has_it(qtbot):
+    o, _ = open_light(qtbot, brightness=255)
+    slide(qtbot, o, 'level', 0.5)
+    level = o._parts['level']
+    o._own_timer.timeout.emit()
+    assert o._parts['level'] == level  # nothing came in: a slow one is not set back
+    slide(qtbot, o, 'level', 0.5)
+    o.update_state({'state': 'on', 'attributes': {'brightness': 230}})
+    assert o._parts['level'] == level  # on the way
+    o._own_timer.timeout.emit()
+    assert o._parts['level'] == 0.9
+
+
+@pytest.mark.parametrize("tile_type,state", [('switch', 'on'), ('curtain', 'open')])
+def test_device_that_goes_offline_under_the_mouse(qtbot, tile_type, state):
+    o, got = open_light(qtbot, state, tile_type, **FULL_LIGHT, brightness=255)
+    pos = o._tracks['level'].center()
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=pos)
+    o.update_state({'state': 'unavailable', 'attributes': {}})
+    assert not o.grab().isNull() and o._parts == {}
+    got.clear()
+    o.mouseMoveEvent(
+        QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(pos),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=pos)
+    o._own_timer.timeout.emit()
+    assert got == []
+    o.update_state({'state': state, 'attributes': {'brightness': 51, 'current_position': 20}})
+    assert o._parts == {'level': 0.2}
+
+
+def still(qtbot, o):
+    anims = (o._glide_anim, o._grip_anim)
+    qtbot.waitUntil(lambda: all(a.state() == a.State.Stopped for a in anims), timeout=5000)
+
+
+def move(o, x, y):
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    pos = QPointF(x, y)
+    o.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, pos, none, left, Qt.KeyboardModifier.NoModifier))
+
+
+@pytest.mark.parametrize("language", ['en', 'he'])
+def test_knob_glides_to_a_click_and_then_keeps_up_with_the_mouse(qtbot, language):
+    init_localization(language)
+    try:
+        o, _ = open_light(qtbot, brightness=0)
+        track = QRect(o._tracks['level'])
+        assert o._shown_part('level') == 0.0
+        far = track.x() if language == 'he' else track.right()
+        qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=QPoint(far, track.center().y()))
+        assert o._parts['level'] == 1.0 and o._shown_part('level') < 0.5  # on its way
+        still(qtbot, o)
+        assert o._grip_of('level') == 1.0
+        for x in range(track.x(), track.right(), 25):
+            move(o, x, track.center().y())
+            assert o._shown_part('level') == o._parts['level'] == o._part_at(track, x)
+        assert not o.grab().isNull() and o._tracks['level'] == track  # what reacts to the mouse doesn't grow
+        qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=track.center())
+        still(qtbot, o)
+        assert o._grip_of('level') == 0.0
+    finally:
+        init_localization('en')
+
+
+def test_closing_a_card_lets_go_of_its_slider(qtbot):
+    left = Qt.MouseButton.LeftButton
+    for o, got, track in (
+        (light := open_light(qtbot, brightness=128)) + (light[0]._tracks['level'],),
+        (number := open_number(qtbot)) + (number[0]._slider,),
+    ):
+        pos = track.center()
+        qtbot.mousePress(o, left, pos=pos)
+        targets = getattr(o, '_targets', None)
+        got.clear()
+        o.close_morph()  # Escape
+        for painted in (False, True):
+            if painted:
+                o.grab()
+            move(o, pos.x() + 40, pos.y())
+            qtbot.mouseRelease(o, left, pos=pos)
+            qtbot.mousePress(o, left, pos=pos)
+        assert got == [] and not o.sliding and getattr(o, '_targets', None) == targets
+
+
+def test_next_light_opens_at_rest(qtbot):
+    o, _ = open_light(qtbot, brightness=255)
+    pos = o._tracks['level'].center() - QPoint(100, 0)
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=pos)
+    o.start_morph(START, TARGET, {'state': 'on', 'attributes': {'brightness': 51}}, "Other")
+    assert o._shown_part('level') == 0.2 and o._grip_of('level') == 0.0 and not o.sliding
+
+
+def test_slider_glides_to_what_home_assistant_reports(qtbot):
+    o, _ = open_light(qtbot, brightness=255)
+    o.update_state({'state': 'on', 'attributes': {'brightness': 51}})
+    assert o._parts['level'] == 0.2 and o._shown_part('level') > 0.5
+    still(qtbot, o)
+    assert o._shown_part('level') == 0.2
+
+
+def test_number_knob_is_under_the_mouse_and_settles_on_a_step(qtbot):
+    o, got = open_number(qtbot, max=4)
+    track = o._slider
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=track.center() + QPoint(20, 0))
+    still(qtbot, o)
+    held = o._shown_part('value')
+    assert held > 0.5 and o._targets == (2.0,)
+    qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=track.center() + QPoint(20, 0))
+    still(qtbot, o)
+    assert o._shown_part('value') == 0.5 and got == [(2.0,)]
+
+
+def pixel_at_knob(o, name):
+    track = o._tracks[name]
+    x = track.x() + ov._KNOB + o._shown_part(name) * (track.width() - 2 * ov._KNOB)
+    return o.grab().toImage().pixelColor(round(x), track.center().y())
+
+
+def test_held_knob_has_the_colour_that_is_sent(qtbot):
+    o, got = open_light(qtbot, supported_color_modes=['hs'], color_mode='hs', hs_color=[0, 100])
+    track = o._tracks['hue']
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=track.center())
+    still(qtbot, o)
+    hue, saturation = got[-1][1]
+    shown = pixel_at_knob(o, 'hue')
+    assert saturation == 100 and abs(shown.hue() - hue) <= 1 and shown.saturation() == 255 and shown.value() == 255
+    image = o.grab().toImage()
+    quiet = image.pixelColor(track.right() - 30, track.center().y())
+    assert quiet.saturation() < 130  # far from the knob nothing changes
+    move(o, track.x(), track.center().y())
+    assert got[-1] == ('hue', [0, 0]) and pixel_at_knob(o, 'hue').name() == '#ffffff'
+
+
+def test_colour_of_white_light():
+    whites = [ov._white_of(kelvin) for kelvin in range(1500, 10001, 250)]
+    assert all(a.blue() <= b.blue() for a, b in zip(whites, whites[1:], strict=False))
+    candle, day = ov._white_of(2000), ov._white_of(6500)
+    assert candle.red() == 255 and candle.red() > candle.green() > candle.blue()
+    assert min(day.getRgb()) >= 245
+
+
+def test_a_number_that_goes_offline_under_the_mouse(qtbot):
+    o, got = open_number(qtbot)
+    pos = o._slider.center()
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=pos)
+    o.update_state({'state': 'unavailable', 'attributes': {}})
+    assert not o.grab().isNull()
+    qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=pos)
+    o._own_target_timer.timeout.emit()
+    assert not o.grab().isNull() and all(len(value) == 1 for value in got)
+
+
+def test_power_button(qtbot):
+    o, _ = open_light(qtbot, brightness=255)
+    got = []
+    o.power_changed.connect(got.append)
+    slide(qtbot, o, 'level', 0.5)
+    click(qtbot, o, o._btn_power)
+    o.update_state({'state': 'off', 'attributes': {}})
+    assert not o._on and o._states() == ('Off',)
+    click(qtbot, o, o._btn_power)
+    o.update_state({'state': 'on', 'attributes': {'brightness': 128}})
+    assert got == [False, True] and o._states()[0] == 'On · 50%'
+
+
+@pytest.mark.parametrize(
+    "tile_type,state,attrs,text,value",
+    [
+        ('curtain', 'open', {'current_position': 70}, 'Open · 70%', 100),
+        ('curtain', 'closed', {}, 'Closed', 100),
+        ('media_player', 'playing', {'volume_level': 0.35}, '35%', 1.0),
+        ('media_player', 'off', {}, '0%', 1.0),
+    ],
+)
+def test_cover_and_volume_have_one_slider(qtbot, tile_type, state, attrs, text, value):
+    o, got = open_light(qtbot, state, tile_type, **attrs)
+    assert o._states()[0] == text and list(o._tracks) == ['level'] and o._btn_power.isNull()
+    slide(qtbot, o, 'level', 1.0)
+    assert got == [('level', value)]
 
 
 def open_number(qtbot, state='5', **attrs):

@@ -14,8 +14,7 @@ from ui.widgets.overlays import (
     AlarmOverlay,
 )
 from ui.constants import BUTTON_HEIGHT, BUTTON_SPACING, BUTTON_WIDTH
-from ui.icons import Icons, get_icon, get_icon_for_type
-from ui.widgets import tile_text
+from ui.icons import Icons, get_icon
 from core.localization_manager import t
 from core.temperature_utils import (
     convert_temperature,
@@ -25,6 +24,18 @@ from core.temperature_utils import (
 )
 
 TWO_ROW_MIN_HEIGHT = (BUTTON_HEIGHT * 2) + BUTTON_SPACING
+
+# What a part of the light card sets: the service and the name of its value.
+_LIGHT_SERVICES = {
+    'level': ('light.turn_on', 'brightness_pct'),
+    'warmth': ('light.turn_on', 'color_temp_kelvin'),
+    'hue': ('light.turn_on', 'hs_color'),
+}
+_TYPE_NAMES = {'curtain': 'cover', 'media_player': 'media_player'}
+_LEVEL_SERVICES = {
+    'curtain': {'level': ('cover.set_cover_position', 'position')},
+    'media_player': {'level': ('media_player.volume_set', 'volume_level')},
+}
 
 
 class OverlayManager(QObject):
@@ -49,6 +60,7 @@ class OverlayManager(QObject):
         # Overlays
         self.dimmer_overlay = DimmerOverlay(parent)
         self.dimmer_overlay.value_changed.connect(self.on_dimmer_value_changed)
+        self.dimmer_overlay.power_changed.connect(self.on_dimmer_power_changed)
         self.dimmer_overlay.finished.connect(self.on_dimmer_finished)
         self.dimmer_overlay.morph_changed.connect(self.on_morph_changed)
 
@@ -112,8 +124,7 @@ class OverlayManager(QObject):
         # State Tracking
         self._active_dimmer_entity = None
         self._active_dimmer_type = None
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = None
+        self._pending_levels = {}
 
         self._active_climate_entity = None
         self._pending_climate_val = None
@@ -146,7 +157,6 @@ class OverlayManager(QObject):
         self.number_timer.timeout.connect(self.process_pending_number)
 
         self._border_effect = 'Rainbow'
-        self._live_dimming = True
         self._pending_open_action = None
         self._temperature_unit_preference = "celsius"
 
@@ -258,6 +268,9 @@ class OverlayManager(QObject):
             ]
             if entity_id in relevant_entities:
                 self._push_printer_state()
+
+        if self.dimmer_overlay.isVisible() and self._active_dimmer_entity == entity_id:
+            self.dimmer_overlay.update_state(state)
 
         if self.climate_overlay.isVisible() and self._active_climate_entity == entity_id:
             self.climate_overlay.update_state(state, self._climate_targets(state.get('attributes') or {}))
@@ -406,103 +419,36 @@ class OverlayManager(QObject):
         return True
 
     def start_dimmer(self, slot: int, global_rect: QRect, config: dict):
-        """Start the dimmer morph sequence."""
+        """The card of a light, a cover or a speaker."""
         if self._queue_or_start_overlay(self.start_dimmer, slot, global_rect, config):
             return
-
-        if not config:
-            return
-
-        entity_id = config.get('entity_id')
+        entity_id = (config or {}).get('entity_id')
         if not entity_id:
             return
-
         self._active_dimmer_entity = entity_id
-        self._active_dimmer_type = config.get('type', 'switch')
-
+        self._active_dimmer_type = tile_type = config.get('type', 'switch')
+        self._pending_levels = {}
         source_btn = self._button_at(slot)
-        current_val = self._dimmer_start_value(self._active_dimmer_type, entity_id, source_btn)
-
-        # Colors
-        base_color, accent_color = self._overlay_colors(config, "#FFD700")
-
-        # Geometries
-        start_rect = self._local_rect(global_rect)
-
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
         target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='dimmer')
-
-        # Start
+        if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
+            self._add_covered_siblings(self.dimmer_overlay, source_btn, target_rect)
+        if tile_type == 'media_player':
+            icon = get_icon('volume-high')
+        else:
+            icon = source_btn._icon_or('') if source_btn else ''
         self.dimmer_overlay.set_border_effect(self._border_effect)
-
-        label = config.get('label', 'Dimmer')
-
-        icon = get_icon_for_type(self._active_dimmer_type, getattr(source_btn, '_state', 'on'))
         self.dimmer_overlay.start_morph(
-            start_rect,
+            self._local_rect(global_rect),
             target_rect,
-            current_val,
-            label,
+            self._entity_states.get(entity_id, {}),
+            config.get('label') or t(f"button_editor.type.{_TYPE_NAMES.get(tile_type, 'light_switch')}"),
+            tile_type=tile_type,
             color=accent_color,
             base_color=base_color,
-            icon=source_btn._icon_or(icon) if source_btn else icon,
+            icon=icon,
         )
         self.dimmer_timer.start()
-
-    def _dimmer_start_value(self, dimmer_type: str, entity_id: str, source_btn) -> int:
-        """0-100: a cover's position or a light's brightness, else the tile's on/off state."""
-        percent = tile_text.percent(dimmer_type, self._entity_states.get(entity_id, {}).get('attributes', {}))
-        if percent is not None:
-            return percent
-        on_state = 'open' if dimmer_type == 'curtain' else 'on'
-        return 100 if getattr(source_btn, '_state', None) == on_state else 0
-
-    def start_volume(self, slot: int, global_rect: QRect, config: dict):
-        """Start volume slider using dimmer overlay."""
-        if self._queue_or_start_overlay(self.start_volume, slot, global_rect, config):
-            return
-
-        if not config:
-            return
-        entity_id = config.get('entity_id')
-        if not entity_id:
-            return
-
-        source_btn = self._button_at(slot)
-        if not source_btn:
-            return
-
-        current_vol = source_btn._media_state.get('attributes', {}).get('volume_level')
-        start_pct = 50 if current_vol is None else round(current_vol * 100)
-
-        self._active_dimmer_entity = entity_id
-        self._active_dimmer_type = 'media_player'
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = None
-
-        # Geometries
-        local_rect = self.parent_widget.mapFromGlobal(global_rect.topLeft())
-        start_rect = QRect(local_rect, global_rect.size())
-
-        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='dimmer')
-
-        # Color
-        accent = config.get('color')
-        color = QColor(accent) if accent else QColor("#0078d4")
-
-        self.dimmer_overlay.set_border_effect(self._border_effect)
-        self.dimmer_overlay.start_morph(
-            start_rect,
-            target_rect,
-            start_pct,
-            config.get('label') or t('button_editor.type.media_player'),
-            color=color,
-            icon=get_icon('volume-high'),
-            base_color=QColor(self.theme_manager.get_colors().get('base', '#2d2d2d'))
-            if self.theme_manager
-            else QColor("#2d2d2d"),
-        )
-        if not self.dimmer_timer.isActive():
-            self.dimmer_timer.start()
 
     def _add_covered_siblings(self, overlay, source_btn, target_rect):
         """Append any buttons covered by target_rect to the overlay's sibling list and fade them.
@@ -619,83 +565,39 @@ class OverlayManager(QObject):
         target_width = min(target_width, self.parent_widget.width() - target_x)
         return max(target_x, 0), target_width
 
-    def on_dimmer_value_changed(self, value):
-        self._pending_dimmer_val = value
+    def on_dimmer_value_changed(self, name: str, value):
+        self._pending_levels[name] = value
+
+    def on_dimmer_power_changed(self, on: bool):
+        if self._active_dimmer_entity:
+            self._pending_levels = {}
+            self._emit_service(
+                {"service": f"light.turn_{'on' if on else 'off'}", "entity_id": self._active_dimmer_entity}
+            )
 
     def process_pending_dimmer(self):
-        if self._pending_dimmer_val is None or not self._active_dimmer_entity:
+        """Lights follow the slider; covers and speakers get the value where it is let go."""
+        services = _LEVEL_SERVICES.get(self._active_dimmer_type)
+        if not self._active_dimmer_entity or (services and self.dimmer_overlay.sliding):
             return
-
-        val = self._pending_dimmer_val
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = val
-
-        dimmer_type = getattr(self, '_active_dimmer_type', 'switch')
-
-        if dimmer_type in ['curtain', 'media_player']:
-            # Send only on release
-            return
-
-        if not self._live_dimming:
-            return
-
-        # Live update for lights
-        self._emit_service(
-            {
-                "service": "light.turn_on",
-                "entity_id": self._active_dimmer_entity,
-                "service_data": {"brightness_pct": val},
-                "skip_debounce": True,
-            }
-        )
+        levels, self._pending_levels = self._pending_levels, {}
+        for name, value in levels.items():
+            service, key = (services or _LIGHT_SERVICES)[name]
+            self._emit_service(
+                {"service": service, "entity_id": self._active_dimmer_entity, "service_data": {key: value}}
+            )
 
     def on_dimmer_finished(self):
         self.dimmer_timer.stop()
-
-        final_val = self._final_dimmer_val
-        if self._pending_dimmer_val is not None:  # set after the timer's last tick
-            final_val = self._pending_dimmer_val
-        dimmer_type = getattr(self, '_active_dimmer_type', 'switch')
-        entity_id = self._active_dimmer_entity
-
-        if final_val is not None and entity_id:
-            if dimmer_type == 'curtain':
-                self._emit_service(
-                    {
-                        "service": "cover.set_cover_position",
-                        "entity_id": entity_id,
-                        "service_data": {"position": final_val},
-                    }
-                )
-            elif dimmer_type == 'media_player':
-                self._emit_service(
-                    {
-                        "service": "media_player.volume_set",
-                        "entity_id": entity_id,
-                        "service_data": {"volume_level": final_val / 100.0},
-                        "skip_debounce": True,
-                    }
-                )
-            # Lights are usually handled by live update, but send one final to be sure?
-            # Or if live dimming was off.
-            elif dimmer_type != 'curtain' and (not self._live_dimming or final_val is not None):
-                self._emit_service(
-                    {
-                        "service": "light.turn_on",
-                        "entity_id": entity_id,
-                        "service_data": {"brightness_pct": final_val},
-                        "skip_debounce": True,
-                    }
-                )
-
+        self.dimmer_overlay.sliding = ''
+        self.process_pending_dimmer()  # set after the timer's last tick
         self._reset_dimmer_state()
         self.parent_widget.activateWindow()
 
     def _reset_dimmer_state(self):
         self._active_dimmer_entity = None
         self._active_dimmer_type = None
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = None
+        self._pending_levels = {}
 
         self._restore_overlay_state(self.dimmer_overlay)
 

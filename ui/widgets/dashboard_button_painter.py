@@ -204,7 +204,10 @@ class DashboardButtonPainter:
         elif btn_type == 'sun':
             _draw_sun(painter, button)
         elif btn_type == 'input_number':
-            _draw_steppers(painter, button)
+            _draw_round_buttons(painter, button, button.stepper_rects(), (get_icon('minus'), Icons.PLUS))
+        elif btn_type in ('switch', 'curtain'):
+            card = button.card_button_rect()
+            _draw_round_buttons(painter, button, () if card.isNull() else (card,), (get_icon('tune-variant'),))
         elif button.dial is not None:
             _draw_dial(painter, button, *button.dial)
         elif button.edge is not None:
@@ -763,15 +766,15 @@ def draw_readings(painter, readings, rect: QRectF, room: float, color: QColor) -
     return across
 
 
-def _draw_steppers(painter, button):
-    """The - and + of a number tile."""
+def _draw_round_buttons(painter, button, rects, icons):
+    """The - and + of a number, or what opens the card of a light."""
     ink = _ink(button.name_label)
     circle = QColor(ink)
     circle.setAlpha(28)
     font = get_mdi_font()
     font.setPixelSize(18)
     painter.setFont(font)
-    for rect, icon in zip(button.stepper_rects(), (get_icon('minus'), Icons.PLUS), strict=False):
+    for rect, icon in zip(rects, icons, strict=False):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(circle)
         painter.drawEllipse(rect)

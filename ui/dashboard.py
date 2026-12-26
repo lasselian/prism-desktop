@@ -844,7 +844,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         button.mower_requested.connect(self._on_mower_requested)
         button.vacuum_requested.connect(self._on_vacuum_requested)
         button.alarm_requested.connect(self._on_alarm_requested)
-        button.volume_requested.connect(self._on_volume_requested)
+        button.volume_requested.connect(self._on_dimmer_requested)
         button.volume_scroll.connect(self.volume_scroll_requested.emit)
         button.media_command_requested.connect(self.media_command_requested.emit)
         button.resize_requested.connect(self.handle_button_resize)
@@ -1691,10 +1691,6 @@ class Dashboard(WindowMoveMixin, QWidget):
             self.overlay_manager.start_weather(slot, rect, config, self._forecasts.get(entity_id))
             self.weather_forecast_requested.emit(entity_id)  # the app has the connection to Home Assistant
 
-    def _on_volume_requested(self, slot: int, rect: QRect):
-        config = self._get_button_config(slot)
-        self.overlay_manager.start_volume(slot, rect, config)
-
     def _on_printer_requested(self, slot: int, rect: QRect, config: dict):
         self.overlay_manager.start_printer(slot, rect, config)
 
@@ -2227,8 +2223,6 @@ class Dashboard(WindowMoveMixin, QWidget):
             self._glass_bg_pixmap = None
         self._button_style = app.get('button_style', 'Gradient').capitalize()
         self._temperature_unit = app.get('temperature_unit', 'celsius')
-
-        self._live_dimming = True
 
         # Propagate to buttons
         for btn in self.buttons:

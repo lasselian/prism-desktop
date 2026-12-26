@@ -43,7 +43,7 @@ Built on Home Assistant's WebSocket API, it keeps your dashboard in **real-time 
  
 - **System Tray Integration** — The app lives in your tray until you need it; never gets in your way.
 - **PC Notifications** — Receive Home Assistant alerts directly as desktop notifications.
-- **Morphing Controls** — Click and hold a widget to expand it into granular controls like dimmers or thermostats.
+- **Morphing Controls** — Expand a tile into granular controls, like a light's brightness and color or a thermostat.
 - **Drag & Drop Dashboard** — Rearrange tiles freely by dragging them around the grid.
 - **Resizable Dashboard** — Adjust the dashboard size to fit your screen and workflow.
 - **Real-time Sync** — Powered by Home Assistant's WebSocket API for instant state updates.

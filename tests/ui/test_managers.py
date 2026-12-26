@@ -230,12 +230,14 @@ def test_emit_service_adds_skip_debounce_once(om, emitted):
     assert emitted[0]["skip_debounce"] is True and emitted[1]["skip_debounce"] is False
 
 
-def test_dimmer_open_sets_initial_value_from_brightness(dash, om, qtbot):
+def test_dimmer_open_shows_the_brightness_and_follows_it(dash, om, qtbot):
     dash.update_entity_state('light.a', {'state': 'on', 'attributes': {'brightness': 127}})
     om.start_dimmer(btn(dash, 'light.a').slot, rect_of(dash, 'light.a'), btn(dash, 'light.a').config)
     assert om.dimmer_overlay.isVisible() and om.any_overlay_open()
-    assert om.dimmer_overlay._value == 50
+    assert om.dimmer_overlay._parts == {'level': 0.5}
     assert om._active_dimmer_entity == 'light.a'
+    dash.update_entity_state('light.a', {'state': 'on', 'attributes': {'brightness': 255}})
+    assert om.dimmer_overlay._parts == {'level': 1.0}
 
 
 def test_dimmer_ignores_missing_config_or_entity(dash, om):
@@ -244,78 +246,52 @@ def test_dimmer_ignores_missing_config_or_entity(dash, om):
     assert not om.dimmer_overlay.isVisible()
 
 
-def test_dimmer_live_updates_and_final_value(dash, om, emitted):
-    om._active_dimmer_entity = 'light.a'
-    om._active_dimmer_type = 'switch'
-    om._live_dimming = True
-    om.on_dimmer_value_changed(40)
+@pytest.mark.parametrize(
+    "kind,name,value,service,data",
+    [
+        ('switch', 'level', 40, 'light.turn_on', {'brightness_pct': 40}),
+        ('switch', 'warmth', 2700, 'light.turn_on', {'color_temp_kelvin': 2700}),
+        ('switch', 'hue', [120, 100], 'light.turn_on', {'hs_color': [120, 100]}),
+        ('curtain', 'level', 30, 'cover.set_cover_position', {'position': 30}),
+        ('media_player', 'level', 0.25, 'media_player.volume_set', {'volume_level': 0.25}),
+    ],
+)
+def test_only_lights_follow_the_slider_while_it_moves(om, emitted, kind, name, value, service, data):
+    om._active_dimmer_entity, om._active_dimmer_type = 'any.thing', kind
+    om.dimmer_overlay.sliding = name
+    om.on_dimmer_value_changed(name, value)
     om.process_pending_dimmer()
-    assert emitted[-1]["service"] == "light.turn_on"
-    assert emitted[-1]["service_data"] == {"brightness_pct": 40}
-    om.on_dimmer_value_changed(60)
+    assert len(emitted) == (kind == 'switch')
+    om.dimmer_overlay.sliding = ''  # let go
     om.process_pending_dimmer()
+    om.process_pending_dimmer()
+    assert [(c['service'], c['entity_id'], c['service_data']) for c in emitted] == [(service, 'any.thing', data)]
+
+
+@pytest.mark.parametrize("kind", ['switch', 'curtain'])
+def test_slider_closed_before_the_timer_ran_still_sends(om, emitted, kind):
+    om._active_dimmer_entity, om._active_dimmer_type = 'any.thing', kind
+    om.dimmer_overlay.sliding = 'level'
+    om.on_dimmer_value_changed('level', 44)
     om.on_dimmer_finished()
-    assert emitted[-1]["service_data"] == {"brightness_pct": 60}
+    assert [list(c["service_data"].values()) for c in emitted] == [[44]]
     assert om._active_dimmer_entity is None
-
-
-def test_dimmer_pending_without_active_entity_is_dropped(om, emitted):
-    om.on_dimmer_value_changed(10)
+    om.on_dimmer_value_changed('level', 10)
     om.process_pending_dimmer()
-    assert emitted == []
+    om.on_dimmer_power_changed(True)
+    assert len(emitted) == 1  # no card is open
 
 
-def test_curtain_sends_only_on_release(om, emitted):
-    om._active_dimmer_entity = 'cover.k'
-    om._active_dimmer_type = 'curtain'
-    om._live_dimming = True
-    om.on_dimmer_value_changed(30)
+def test_power_button_switches_the_light_and_drops_what_was_waiting(om, emitted):
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    om.on_dimmer_value_changed('level', 44)
+    om.on_dimmer_power_changed(False)
     om.process_pending_dimmer()
-    assert emitted == []
-    om.on_dimmer_finished()
-    assert emitted[0]["service"] == "cover.set_cover_position"
-    assert emitted[0]["service_data"] == {"position": 30}
-
-
-def test_slider_closed_before_the_timer_ran_still_sends(om, emitted):
-    for kind, sent in (('curtain', {"position": 44}), ('switch', {"brightness_pct": 44})):
-        om._active_dimmer_entity, om._active_dimmer_type = 'any.thing', kind
-        om._final_dimmer_val = 90  # from an earlier tick
-        om.on_dimmer_value_changed(44)
-        om.on_dimmer_finished()
-        assert [c["service_data"] for c in emitted] == [sent]
-        emitted.clear()
-
-
-def test_volume_release_sends_fraction(om, emitted):
-    om._active_dimmer_entity = 'media_player.tv'
-    om._active_dimmer_type = 'media_player'
-    om.on_dimmer_value_changed(25)
-    om.process_pending_dimmer()
-    om.on_dimmer_finished()
-    assert emitted[0]["service"] == "media_player.volume_set"
-    assert emitted[0]["service_data"] == {"volume_level": 0.25}
-
-
-def test_number_presses_are_sent_once_and_the_last_one_before_closing_too(dash, om, emitted, qtbot):
-    om._active_number_entity = 'input_number.n'
-    for value in (6.0, 7.0, 8.0):
-        om.on_number_value_changed((value,))
-    qtbot.waitUntil(lambda: bool(emitted), timeout=2000)
-    om.on_number_value_changed((8.5,))
-    om.on_number_finished()
-    assert [c["service_data"] for c in emitted] == [{"value": 8.0}, {"value": 8.5}]
-    assert {(c["service"], c["entity_id"]) for c in emitted} == {("input_number.set_value", "input_number.n")}
-
-
-def test_number_card_opens_and_follows_home_assistant(dash, om):
-    number = {'state': '5', 'attributes': {'min': 0, 'max': 10, 'step': 1}}
-    dash.update_entity_state('light.a', number)
-    b = btn(dash, 'light.a')
-    om.start_number(b.slot, rect_of(dash, 'light.a'), b.config)
-    assert om.number_overlay.isVisible() and om.number_overlay._targets == (5.0,)
-    dash.update_entity_state('light.a', {**number, 'state': '7'})
-    assert om.number_overlay._targets == (7.0,)
+    om.on_dimmer_power_changed(True)
+    assert [(c['service'], c['entity_id']) for c in emitted] == [
+        ('light.turn_off', 'light.a'),
+        ('light.turn_on', 'light.a'),
+    ]
 
 
 def test_climate_actions_require_active_entity(om, emitted):

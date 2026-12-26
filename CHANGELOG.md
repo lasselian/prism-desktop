@@ -49,6 +49,8 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 
 - The card that opens from a tile looks like the tile: the icon, the name and what the device is doing at the top, and clear buttons below. Cards are readable in the light theme, and mirrored in Hebrew and Arabic.
 - **Thermostat:** **-**, the temperature and **+** are one control that stays in place while you press. Every mode and fan speed is one press away, and you only see the ones your device has. If yours has a lowest and a highest temperature, both are shown and move together.
+- **Lights:** the card has a power button and sliders for brightness, warmth and colour, and shows only what your light can do. While you hold a slider, the colour under your mouse is the real one. Open it with the round button on tiles larger than 1x1, or hold the tile.
+- **Curtains and volume:** the slider stays open until you close it, so you can adjust it again. Before, it closed as soon as you let go.
 - **Weather:** the card opens at once and shows up to seven days, with the chance of rain and the names of the days in your language.
 - **3D printer:** the camera has the full height of the card, and the nozzle and bed temperatures are in large type when nothing is printing. **Pause** and **Stop** are there only while there is a print to pause or stop.
 - **Numbers:** click a number tile for a card with a slider and **-** and **+**. The value is sent when you let go of the slider. Before, you had to hold the tile and drag without seeing how far.

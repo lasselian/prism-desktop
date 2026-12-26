@@ -822,7 +822,11 @@ class DashboardButton(QFrame):
             return str(printer_values(self))
         if btn_type == 'sun':
             return self.sun_state, self._sun_countdown()
-        return tile_text.percent(btn_type, self._attributes), self._attributes.get('battery_level')
+        return (
+            tile_text.percent(btn_type, self._attributes),
+            self._attributes.get('battery_level'),
+            self.card_button_rect().isNull(),
+        )
 
     @property
     def picture(self) -> QPixmap | None:
@@ -1246,7 +1250,8 @@ class DashboardButton(QFrame):
             headline, self.level = (f"{percent}%",), percent / 100
         elif percent and self.span_x >= 2:
             word = (f"{word} · {percent}%", word)
-        self._show_tile(btn_type, icon, word, headline=headline)
+        lines = 1 if self.span_y == 1 and not self.card_button_rect().isNull() else 0  # the button is above it
+        self._show_tile(btn_type, icon, word, max_lines=lines, headline=headline)
 
     def _state_word(self, btn_type: str) -> str:
         if self.config.get('entity_id', '').startswith(('button.', 'input_button.')):
@@ -1668,11 +1673,11 @@ class DashboardButton(QFrame):
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton and self._start_press(event):
-            return  # an input_number arrow took the press
+            return  # a round button took the press
         super().mousePressEvent(event)
 
     def _start_press(self, event) -> bool:
-        """Begin a left press; True when an input_number arrow handled it completely."""
+        """Begin a left press; True when a round button on the tile handled it completely."""
         # Global position, so resizing survives the widget moving during reflow
         self._drag_start_pos = event.globalPosition().toPoint()
         if self._in_resize_corner(event.pos()) and self._resize_handle_opacity > 0.0:
@@ -1682,7 +1687,7 @@ class DashboardButton(QFrame):
 
         self._is_resizing = False
         self._ignore_release = False
-        if self.config and self.config.get('type') == 'input_number' and self._press_input_number_arrow(event.pos()):
+        if self.config and self._press_round_button(event.pos()):
             self._ignore_release = True
             return True
         if self.config and self._lock_resolve_action() == 'unlock':
@@ -1702,12 +1707,32 @@ class DashboardButton(QFrame):
         rect = self.rect()
         return pos.x() >= rect.width() - 28 and pos.y() >= rect.height() - 28
 
-    def _press_input_number_arrow(self, pos) -> bool:
-        """Step the value if pos is on an arrow; True if it was."""
-        step = self._input_arrow_step(pos)
-        if step:
-            self._step_input_number(step)
-        return bool(step)
+    def _press_round_button(self, pos) -> bool:
+        """True if pos was on a round button of this tile: a number's - or +, or what opens a light's card."""
+        if self.config.get('type') == 'input_number':
+            step = self._input_arrow_step(pos)
+            if step:
+                self._step_input_number(step)
+            return bool(step)
+        if not self.card_button_rect().adjusted(-4, -9, 4, 9).contains(pos):
+            return False
+        self.dimmer_requested.emit(self.slot, QRect(self.mapToGlobal(QPoint(0, 0)), self.size()))
+        return True
+
+    def card_button_rect(self) -> QRect:
+        """Where the button for a light's or a cover's card is: a click on the rest of the tile switches it.
+
+        A 1x1 has no room for one; there the card opens when the tile is held.
+        """
+        size, btn_type = 30, self.config.get('type', 'switch')
+        if btn_type == 'curtain':
+            adjustable = 'current_position' in self._attributes
+        else:
+            adjustable = btn_type == 'switch' and self.config.get('entity_id', '').startswith('light.')
+            adjustable = adjustable and self._attributes.get('supported_color_modes') != ['onoff']
+        if not adjustable or self.offline or (self.span_x, self.span_y) == (1, 1):
+            return QRect()
+        return QRect(_TILE_MARGIN if is_rtl() else self.width() - _TILE_MARGIN - size, 9, size, size)
 
     def _input_arrow_step(self, pos) -> int:
         """+1/-1 on a stepper, else 0."""

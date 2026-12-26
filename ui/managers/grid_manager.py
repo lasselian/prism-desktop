@@ -120,7 +120,6 @@ class GridManager:
 
     def _apply_appearance(self, appearance: dict):
         dash = self.dashboard
-        dash._live_dimming = True
         dash._border_effect = chosen_border(appearance)
         dash._show_dimming = appearance.get('show_dimming', False)
         dash._refresh_indicators_enabled = appearance.get('refresh_indicators', False)

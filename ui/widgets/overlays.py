@@ -252,6 +252,13 @@ class CardOverlay(BaseOverlay):
         self._press_scale = 1.0
         self._press_anim = QPropertyAnimation(self, b"press_scale_prop")
         self._press_anim.finished.connect(self._on_press_anim_finished)
+        self.sliding = ''  # the slider under the mouse
+        self._behind = {}  # how far each slider was from its value when that changed
+        self._glide = 0.0  # how much of that is left
+        self._glide_anim = QPropertyAnimation(self, b"glide")
+        self._gripped = ''  # the slider that is held, or was last
+        self._grip = 0.0
+        self._grip_anim = QPropertyAnimation(self, b"grip")
 
     # ── Mouse ──
 
@@ -263,6 +270,24 @@ class CardOverlay(BaseOverlay):
         self.update()
 
     press_scale_prop = pyqtProperty(float, get_press_scale, set_press_scale)
+
+    def get_glide(self):
+        return self._glide
+
+    def set_glide(self, v):
+        self._glide = v
+        self.update()
+
+    glide = pyqtProperty(float, get_glide, set_glide)
+
+    def get_grip(self):
+        return self._grip
+
+    def set_grip(self, v):
+        self._grip = v
+        self.update()
+
+    grip = pyqtProperty(float, get_grip, set_grip)
 
     def _on_press_anim_finished(self):
         if self._press_scale < 1.0:
@@ -300,6 +325,8 @@ class CardOverlay(BaseOverlay):
             painter.restore()
 
     def mousePressEvent(self, event):
+        if self._is_closing:
+            return
         pos = event.pos()
         pressed = next((rect for rect in self._hot if rect.contains(pos)), None)
         if pressed is not None:
@@ -431,10 +458,10 @@ class CardOverlay(BaseOverlay):
             return QColor(hover_fill(shade)) if hovered else shade, QColor('#1e1e1e' if dark_text else '#ffffff')
         return self._fg_color((62 if strong else 26) + (18 if hovered else 0)), self._fg_color()
 
-    def _draw_round(self, painter, rect: QRect, icon: str, pixels: int, flat=False):
+    def _draw_round(self, painter, rect: QRect, icon: str, pixels: int, flat=False, color: str | None = None):
         """A round button; a flat one lies on something that is grey already, and gets its circle under the mouse."""
         self._hot.append(rect)
-        fill, ink = self._button_colors(None, hovered=rect == self._hovered)
+        fill, ink = self._button_colors(color, hovered=rect == self._hovered)
         if flat and rect != self._hovered:
             fill = Qt.BrushStyle.NoBrush
         with self._press_feedback(painter, rect):
@@ -484,6 +511,125 @@ class CardOverlay(BaseOverlay):
                 label,
             )
 
+    # ── Sliders ──
+
+    def _slider_parts(self) -> dict:
+        """The value of each slider by name, 0 to 1, or None for one without a value."""
+        return {}
+
+    def _rest_sliders(self):
+        """The card opens for something else: nothing of the last one is still moving."""
+        self._glide_anim.stop()
+        self._grip_anim.stop()
+        self._behind, self._glide, self._gripped, self._grip, self.sliding = {}, 0.0, '', 0.0, ''
+
+    @contextmanager
+    def _gliding(self):
+        """Sliders move to the values that the with-block sets. Under the mouse they are set without it, to keep up."""
+        old = dict(self._slider_parts())
+        shown = {name: self._shown_part(name) for name, part in old.items() if part is not None}
+        yield
+        new = self._slider_parts()
+        if new == old:
+            return
+        self._glide_anim.stop()
+        self._behind = {name: shown[name] - part for name, part in new.items() if part is not None and name in shown}
+        self._glide = 1.0
+        self._animate(self._glide_anim, 1.0, 0.0, motion.OPEN)
+
+    def _hold_slider(self, name: str):
+        start = self._grip_of(name)
+        self.sliding = self._gripped = name
+        self._animate(self._grip_anim, start, 1.0, motion.CHANGE)
+
+    def _let_go(self):
+        if self.sliding:
+            with self._gliding():
+                self.sliding = ''
+            self._animate(self._grip_anim, self._grip, 0.0, motion.OPEN, QEasingCurve.Type.OutBack)
+
+    def close_morph(self):
+        self._let_go()  # Escape, with the mouse still down
+        super().close_morph()
+
+    @staticmethod
+    def _animate(anim, start: float, end: float, duration: int, curve=QEasingCurve.Type.OutCubic):
+        anim.stop()
+        anim.setDuration(duration)
+        anim.setEasingCurve(curve)
+        anim.setStartValue(start)
+        anim.setEndValue(end)
+        anim.start()
+
+    def _shown_part(self, name: str) -> float:
+        return max(0.0, min(1.0, self._slider_parts()[name] + self._behind.get(name, 0.0) * self._glide))
+
+    def _grip_of(self, name: str) -> float:
+        """0 to 1 while a slider is taken hold of; it springs back a little below 0."""
+        return self._grip if name == self._gripped else 0.0
+
+    @staticmethod
+    def _part_at(track: QRect, x: int) -> float:
+        """0 to 1: how far along a slider this is, from the side where reading starts."""
+        part = (x - track.x() - _KNOB) / max(1, track.width() - 2 * _KNOB)
+        return max(0.0, min(1.0, 1.0 - part if is_rtl() else part))
+
+    def _held_track(self, name: str, track: QRect) -> tuple[QRectF, float]:
+        """The slider as it is drawn, and how much its knob has grown; what reacts to the mouse keeps its size."""
+        grip = self._grip_of(name)
+        hover = 0.0 if self._hovered.isNull() or not self._hovered.contains(track) else 0.2
+        more = 2 * max(0.0, grip)
+        return QRectF(track).adjusted(-more, -more, more, more), hover + (1 - hover) * grip
+
+    def _draw_filled_slider(self, painter, name: str, track: QRect, color: str | None):
+        shape, grown = self._held_track(name, track)
+        done = QRectF(shape)
+        done.setWidth(2 * _KNOB + self._shown_part(name) * (shape.width() - 2 * _KNOB))
+        if is_rtl():
+            done.moveRight(shape.right())
+        fill, ink = self._button_colors(color, strong=True)
+        whole, filled = QPainterPath(), QPainterPath()
+        whole.addRoundedRect(shape, 10, 10)
+        filled.addRoundedRect(done, 10, 10)
+        painter.fillPath(whole, self._button_colors(None)[0])
+        painter.fillPath(filled, fill)
+        knob = QRectF(0, 0, 4 + 2 * grown, track.height() * (0.45 + 0.2 * grown))
+        knob.moveCenter(QPointF(done.left() + _KNOB if is_rtl() else done.right() - _KNOB, done.center().y()))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        painter.drawRoundedRect(knob, knob.width() / 2, knob.width() / 2)
+
+    def _draw_colour_slider(self, painter, name: str, track: QRect, colour_at, knob=True):
+        """A bar of quiet colours. Around the knob they are as the light will be, for as long as it is held."""
+        shape, grown = self._held_track(name, track)
+        first, last = QPointF(track.x() + _KNOB, 0), QPointF(track.right() - _KNOB, 0)
+        if is_rtl():
+            first, last = last, first
+        part = self._shown_part(name) if knob else None
+        true = max(0.0, min(1.0, self._grip_of(name))) if knob else 0.0
+        gradient = QLinearGradient(first, last)
+        for place in sorted({step / _COLOUR_STEPS for step in range(_COLOUR_STEPS + 1)} | {part or 0.0}):
+            near = max(0.0, 1 - abs(place - part) / _NEAR) if knob else 0.0
+            colour = colour_at(place)
+            gradient.setColorAt(place, _mix(_quiet(colour), colour, true * near * near * (3 - 2 * near)))
+        # A white end would melt into a white card.
+        painter.setPen(QColor(0, 0, 0, round(45 * true)) if self._is_light_bg() else Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        radius = min(10.0, shape.height() / 2)
+        painter.drawRoundedRect(shape, radius, radius)
+        if not knob:
+            return
+        handle = QRectF(0, 0, 6 + 16 * grown, track.height() - 6 + 14 * grown)
+        handle.moveCenter(QPointF(first.x() + part * (last.x() - first.x()), QRectF(track).center().y()))
+        painter.setPen(QColor(0, 0, 0, 110))
+        painter.setBrush(QColor('#ffffff'))
+        painter.drawRoundedRect(handle, handle.width() / 2, handle.width() / 2)
+        inside = handle.adjusted(3, 3, -3, -3)
+        if inside.width() > 1:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(colour_at(part))
+            painter.drawRoundedRect(inside, inside.width() / 2, inside.width() / 2)
+
     def _draw_row(self, painter, y: float, height: float, buttons, x: float = MARGIN) -> list[QRect]:
         """Buttons that fill the width from x on; each is (icon, label, colour, chosen). Returns their rects.
 
@@ -513,119 +659,281 @@ class CardOverlay(BaseOverlay):
 
 _ICON_W = 18 + 6  # an icon in a button and the gap to its label
 _ONE_LINE = 50  # a button higher than this has its label below the icon
+_KNOB = 12  # from the end of a slider to the middle of its knob there
+_NEAR = 0.35  # of a colour slider's length, on each side of the held knob, turns to the true colours
+_COLOUR_STEPS = 48  # colours in a bar; what is between them is mixed
+
+
+def _mix(one: QColor, other: QColor, part: float) -> QColor:
+    return QColor(*(round(a + (b - a) * part) for a, b in zip(one.getRgb()[:3], other.getRgb()[:3], strict=True)))
+
+
+def _quiet(colour: QColor) -> QColor:
+    """The true colours of a light would outshine the rest of the card."""
+    saturation = colour.hsvSaturationF()
+    return QColor.fromHsvF(max(0.0, colour.hsvHueF()), saturation * 0.4, 0.84 - 0.1 * saturation)
+
+
+def _white_of(kelvin: float) -> QColor:
+    """The colour of white light, by Tanner Helland's formula."""
+    heat = kelvin / 100
+    if heat <= 66:
+        red, green = 255, 99.4708 * math.log(heat) - 161.1196
+    else:
+        red, green = 329.6987 * (heat - 60) ** -0.13320, 288.1222 * (heat - 60) ** -0.07551
+    blue = 255 if heat >= 66 else 0 if heat <= 19 else 138.5177 * math.log(heat - 10) - 305.0448
+    return QColor(*(max(0, min(255, round(value))) for value in (red, green, blue)))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class DimmerOverlay(BaseOverlay):
-    """A slider as large as a row of tiles: a light's brightness, a cover's position or a speaker's volume."""
+# A light says which it has in supported_color_modes; the others are 'onoff', 'brightness', 'color_temp' and 'white'.
+_COLOUR_MODES = frozenset({'hs', 'xy', 'rgb', 'rgbw', 'rgbww'})
+_WHITE = 0.08  # of the colours is white, for a light that has no warmth to go back to
 
-    value_changed = pyqtSignal(int)  # 0-100
+
+class DimmerOverlay(CardOverlay):
+    """A light's brightness, warmth and colour, a cover's position or a speaker's volume.
+
+    Only what the device can do is shown.
+    """
+
+    value_changed = pyqtSignal(str, object)  # 'level', 'warmth' or 'hue', and the value as Home Assistant wants it
+    power_changed = pyqtSignal(bool)
+
+    # Home Assistant still reports the old value for a moment, or those on the way to the new one.
+    KEEP_OWN = 3000  # ms
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._value = 0
         self._text = "Dimmer"
         self._icon = ''
+        self._type = 'switch'
         self._color = QColor("#FFD700")
-        self._base_color = QColor("#2d2d2d")
+        self._state_obj = {}
+        self._on = False
+        self._parts = {}  # what it can do: 0 to 1, or None when that isn't what it shows now
+        self._kelvins = (2000, 6500)
+        self._own = set()  # the parts the user has just set
+        self._newer_state = False
+        self._own_timer = QTimer(self)
+        self._own_timer.setSingleShot(True)
+        self._own_timer.setInterval(self.KEEP_OWN)
+        self._own_timer.timeout.connect(self._release_own)
+        self._tracks = {}
+        self._btn_power = QRect()
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._tracks = {}
+        self._btn_power = QRect()
 
     def start_morph(
         self,
         start_geo: QRect,
         target_geo: QRect,
-        initial_value: int,
+        state: dict,
         text: str,
+        tile_type: str = 'switch',
         color: QColor = None,
         base_color: QColor = None,
         icon: str = '',
     ):
-        self._value = initial_value
+        self._own_timer.stop()
+        self._own = set()
+        self._type = tile_type
         self._text = text
         self._icon = icon
         self._color = color or QColor("#FFD700")
         self._base_color = base_color or QColor("#2d2d2d")
+        self._parts = {}
+        self._state_obj = state
+        self._show_state()
+        self._rest_sliders()
         self._start_morph_animations(start_geo, target_geo)
-        self.grabMouse()
 
-    def close_morph(self):
-        self.releaseMouse()
-        super().close_morph()
+    def _slider_parts(self) -> dict:
+        return self._parts
 
-    def mousePressEvent(self, event):
-        event.accept()
-        self.grabMouse()
-        self.mouseMoveEvent(event)
+    @property
+    def _is_light(self) -> bool:
+        return self._type not in ('curtain', 'media_player')
+
+    # ── State ──
+
+    def update_state(self, state: dict):
+        if state:
+            self._state_obj, self._newer_state = state, True
+            self._show_state()
+
+    def _show_state(self):
+        """What Home Assistant reports, except for what the user has just set."""
+        parts = self._read(self._state_obj)
+        self._own &= parts.keys()  # a device that went offline has none
+        if self.sliding not in parts:
+            self._let_go()
+        with self._gliding():
+            self._parts = {name: self._parts.get(name) if name in self._own else part for name, part in parts.items()}
+        self._on = self._parts['level'] > 0 if 'level' in self._own else self._state_obj.get('state') == 'on'
+        self.update()
+
+    def _release_own(self):
+        self._own = {self.sliding} - {''}
+        if self._newer_state:  # else a slow device would be set back
+            self._show_state()
+
+    def _read(self, state_obj: dict) -> dict:
+        state, attrs = state_obj.get('state'), state_obj.get('attributes') or {}
+        if state in (None, 'unknown', 'unavailable'):
+            return {}
+        if self._type == 'media_player':
+            return {'level': attrs.get('volume_level') or 0.0}
+        percent = tile_text.percent(self._type, attrs)
+        if self._type == 'curtain':
+            return {'level': float(state == 'open') if percent is None else percent / 100}
+        modes = set(attrs.get('supported_color_modes') or ('brightness',))
+        parts = {}
+        if modes != {'onoff'}:
+            parts['level'] = (1.0 if percent is None else percent / 100) if state == 'on' else 0.0
+        if 'color_temp' in modes:
+            low, high = attrs.get('min_color_temp_kelvin') or 2000, attrs.get('max_color_temp_kelvin') or 6500
+            self._kelvins = low, max(high, low + 1)
+            kelvin = attrs.get('color_temp_kelvin')
+            parts['warmth'] = kelvin and max(0.0, min(1.0, (kelvin - low) / (self._kelvins[1] - low)))
+        if modes & _COLOUR_MODES:
+            hue, saturation = attrs.get('hs_color') or (0, 0)
+            white = self._white_part(parts)
+            parts['hue'] = (
+                (white + hue / 360 * (1 - white) if saturation > 5 else 0.0)
+                if (attrs.get('color_mode') in _COLOUR_MODES)
+                else None
+            )
+        return parts
+
+    @staticmethod
+    def _white_part(parts: dict) -> float:
+        return 0.0 if 'warmth' in parts else _WHITE
+
+    def _value(self, name: str):
+        part = self._parts[name]
+        if name == 'level':
+            return round(part, 2) if self._type == 'media_player' else round(part * 100)
+        if name == 'warmth':
+            low, high = self._kelvins
+            return round(low + part * (high - low))
+        return self._hue_at(part)
+
+    def _hue_at(self, part: float) -> list:
+        """[hue, saturation] as Home Assistant has them."""
+        white = self._white_part(self._parts)
+        return [round((part - white) / (1 - white) * 360), 100] if part >= white else [0, 0]
+
+    def _hue_colour(self, part: float) -> QColor:
+        hue, saturation = self._hue_at(part)
+        return QColor.fromHsvF(hue / 360, saturation / 100, 1.0)
+
+    def _warmth_colour(self, part: float) -> QColor:
+        low, high = self._kelvins
+        return _white_of(low + part * (high - low))
+
+    # ── Mouse ──
+
+    def _on_press(self, pos: QPoint):
+        if self._btn_power.contains(pos):
+            self._own_timer.stop()
+            self._own = set()
+            self._on = not self._on
+            if not self._on and 'level' in self._parts:
+                with self._gliding():
+                    self._parts = {**self._parts, 'level': 0.0}
+            self.update()
+            self.power_changed.emit(self._on)
+            return
+        name = next((name for name, track in self._tracks.items() if track.contains(pos)), None)
+        if name:
+            self._hold_slider(name)
+            with self._gliding():
+                self._slide_to(pos.x())
 
     def mouseMoveEvent(self, event):
-        # Against where the slider will be, not where it is: it grows under the mouse while it opens.
-        track = self._target_geom
-        if track.width() == 0:
-            return
-        x = self.mapToParent(event.position().toPoint()).x() - track.x()
-        pct = max(0.0, min(1.0, x / track.width()))
-        if is_rtl():
-            pct = 1.0 - pct
-        new_val = int(pct * 100)
-        if new_val != self._value:
-            self._value = new_val
-            self.update()
-            self.value_changed.emit(self._value)
+        if self.sliding:
+            self._slide_to(event.pos().x())
+        else:
+            super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        self.close_morph()
+        if self.sliding:
+            self._let_go()
+            self._hover_at(event.pos())
+
+    def _slide_to(self, x: int):
+        name = self.sliding
+        self._parts[name] = self._part_at(self._tracks[name], x)
+        self._own.add(name)
+        other = {'warmth': 'hue', 'hue': 'warmth'}.get(name)
+        if other in self._parts:  # a light is either white or coloured
+            self._parts[other] = None
+            self._own.add(other)
+        self._on = self._parts[name] > 0 if name == 'level' else True
+        self._newer_state = False
+        self._own_timer.start()
+        self.update()
+        self.value_changed.emit(name, self._value(name))
+
+    # ── Painting ──
+
+    def _states(self) -> tuple:
+        """('On · 62%', 'On')"""
+        state = self._state_obj.get('state')
+        if self._type == 'curtain' and state in ('open', 'closed') and self._parts:
+            state = 'open' if self._parts['level'] > 0 else 'closed'
+        elif self._is_light and state in ('on', 'off'):
+            state = 'on' if self._on else 'off'
+        word = tile_text.state_word(state)
+        percent = round(self._parts.get('level', 0) * 100)
+        if self._type == 'media_player' and self._parts:
+            return (f"{percent}%",)
+        return (f"{word} · {percent}%", word) if percent else (word,)
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
-        self._draw_close_fade(painter)
-        rect = self.rect()
-        self._draw_background(painter, rect)
-        DashboardButtonPainter.draw_button_bevel_edge(painter, QRectF(rect), 0.6, is_light=self._is_light_bg())
-
-        shade, dark_text = readable(self._color.name())
-        done = QRect(rect)
-        done.setWidth(int(rect.width() * self._value / 100))
-        if is_rtl():
-            done.moveRight(rect.right())
-        shape, filled = QPainterPath(), QPainterPath()
-        shape.addRoundedRect(QRectF(rect), OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
-        filled.addRect(QRectF(done))
-        grad = QLinearGradient(QPointF(rect.topLeft()), QPointF(rect.topRight()))
-        grad.setColorAt(1 if is_rtl() else 0, QColor(shade).darker(112))
-        grad.setColorAt(0 if is_rtl() else 1, QColor(shade))
-        painter.fillPath(shape.intersected(filled), grad)
-        self._draw_border_animation(painter, rect)
-
-        # The text changes colour where the slider passes under it.
-        painter.setOpacity(self._morph_progress)
-        for area, ink in (
-            (shape.subtracted(filled), self._fg_color()),
-            (filled, QColor('#1e1e1e' if dark_text else '#ffffff')),
-        ):
-            painter.setClipPath(area)
-            self._draw_label(painter, rect.adjusted(MARGIN, 0, -MARGIN, 0), ink)
+        painter = self._begin()
+        if painter is None:
+            return
+        light = self._is_light
+        color = self._color.name() if light and self._on else None
+        top = 0 if self._parts else (self.height() - 64) // 2  # the header alone is in the middle
+        end = 0
+        if light and self._state_obj.get('state') in ('on', 'off'):
+            end = 36 + 12
+            self._btn_power = self._place(self.width() - MARGIN - 28 - end, top + 14, 36, 36)
+            self._draw_round(painter, self._btn_power, get_icon('power'), 20, color=color)
+        state = ('on' if self._on else 'off') if light else self._state_obj.get('state', 'unknown')
+        icon = self._icon or get_icon_for_type(self._type, state)
+        self._draw_header(painter, icon, self._text, self._states(), color, end=end, top=top)
+        self._draw_sliders(painter, lit=self._on or not light)
         painter.end()
 
-    def _draw_label(self, painter, rect: QRect, ink: QColor):
-        near, far = Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignRight
-        if is_rtl():
-            near, far = far, near
-        middle = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignAbsolute
-        painter.setPen(ink)
-        painter.setFont(tile_text.text_font(28))
-        painter.drawText(rect, far | middle, f"{self._value}%")
-        icon_w = 38 if self._icon else 0
-        if self._icon:
-            painter.setFont(get_mdi_font(28))
-            painter.drawText(rect, near | middle, self._icon)
-        font = tile_text.text_font(14, QFont.Weight.DemiBold)
-        painter.setFont(font)
-        text_rect = rect.adjusted(0, 0, -icon_w, 0) if is_rtl() else rect.adjusted(icon_w, 0, 0, 0)
-        name = QFontMetrics(font).elidedText(self._text, Qt.TextElideMode.ElideRight, rect.width() - icon_w - 90)
-        painter.drawText(text_rect, near | middle, name)
+    def _draw_sliders(self, painter, lit: bool):
+        """The level on top, and thinner ones for the warmth and the colour below it."""
+        room, gap = self.height() - HEADER_BOTTOM - 10 - MARGIN, 8
+        extra = len(self._parts) - 1
+        thin = 20 if extra == 2 else 32
+        height = min(room - extra * (thin + gap), 64)
+        y = self.height() - MARGIN - height - extra * (thin + gap)
+        opacity = painter.opacity()
+        for name, part in self._parts.items():
+            track = self._place(MARGIN, y, self.width() - 2 * MARGIN, height if name == 'level' else thin)
+            y += track.height() + gap
+            self._tracks[name] = track.adjusted(0, -gap // 2, 0, gap // 2)
+            self._hot.append(self._tracks[name])
+            if name == 'level':
+                self._draw_filled_slider(painter, name, track, self._color.name() if lit else None)
+                continue
+            colour_at = self._hue_colour if name == 'hue' else self._warmth_colour
+            painter.setOpacity(opacity * (1 if lit else 0.4))
+            self._draw_colour_slider(painter, name, track, colour_at, knob=lit and part is not None)
+            painter.setOpacity(opacity)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -754,7 +1062,7 @@ class NumberOverlay(StepperOverlay):
         self._state_obj = {}
         self._temperature_unit_preference = 'celsius'
         self._slider = QRect()
-        self._sliding = False
+        self._held_at = 0.0  # the value can only be at its steps, the knob is where the mouse is
 
     def _clear_rects(self):
         super()._clear_rects()
@@ -790,41 +1098,49 @@ class NumberOverlay(StepperOverlay):
         color: QColor = None,
         base_color: QColor = None,
     ):
-        self._sliding = False
         self._start_with(self._read(state))
         self._text, self._icon = text, icon
         self._color = color or QColor("#0078d4")
         self._base_color = base_color or QColor("#2d2d2d")
+        self._rest_sliders()
         self._start_morph_animations(start_geo, target_geo)
 
     def _show_reported_targets(self):
-        if not self._sliding:  # it would pull the slider out from under the mouse
-            super()._show_reported_targets()
+        if not self.sliding:  # it would pull the slider out from under the mouse
+            with self._gliding():
+                super()._show_reported_targets()
+
+    def _slider_parts(self) -> dict:
+        if not self._targets:
+            return {}
+        span = self._high - self._low
+        part = max(0.0, min(1.0, (self._targets[0] - self._low) / span)) if span > 0 else 1.0
+        return {'value': self._held_at if self.sliding else part}
 
     # ── Mouse ──
 
     def _on_press(self, pos: QPoint):
-        self._sliding = self._slider.contains(pos)
-        if self._sliding:
-            self._slide_to(pos.x())
-        else:
-            super()._on_press(pos)
+        with self._gliding():
+            if self._slider.contains(pos):
+                self._hold_slider('value')
+                self._slide_to(pos.x())
+            else:
+                super()._on_press(pos)
 
     def mouseMoveEvent(self, event):
-        if self._sliding:
+        if self.sliding:
             self._slide_to(event.pos().x())
         else:
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if self._sliding:
-            self._sliding = False
+        if self.sliding:
+            self._let_go()
+            self._hover_at(event.pos())
             self.value_changed.emit(self._targets)
 
     def _slide_to(self, x: int):
-        track = self._slider
-        part = (x - track.x() - _KNOB) / max(1, track.width() - 2 * _KNOB)
-        part = max(0.0, min(1.0, 1.0 - part if is_rtl() else part))
+        self._held_at = part = self._part_at(self._slider, x)
         steps = round(part * (self._high - self._low) / self._step)
         # The highest value can lie between two steps.
         value = self._high if part >= 1.0 else min(self._high, self._low + steps * self._step)
@@ -866,26 +1182,7 @@ class NumberOverlay(StepperOverlay):
         height = min(self.height() - HEADER_BOTTOM - 10 - MARGIN, 64)
         self._slider = track = self._place(MARGIN, self.height() - MARGIN - height, self.width() - 2 * MARGIN, height)
         self._hot.append(track)
-        span = self._high - self._low
-        part = max(0.0, min(1.0, (self._targets[0] - self._low) / span)) if span > 0 else 1.0
-        done = QRectF(track)
-        done.setWidth(2 * _KNOB + part * (track.width() - 2 * _KNOB))
-        if is_rtl():
-            done.moveRight(track.x() + track.width())
-        fill, ink = self._button_colors(self._color.name())
-        shape, filled = QPainterPath(), QPainterPath()
-        shape.addRoundedRect(QRectF(track), 10, 10)
-        filled.addRoundedRect(done, 10, 10)
-        painter.fillPath(shape, self._button_colors(None)[0])
-        painter.fillPath(filled, fill)
-        knob = QRectF(0, 0, 4, height * 0.45)
-        knob.moveCenter(QPointF(done.left() + _KNOB if is_rtl() else done.right() - _KNOB, done.center().y()))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(ink)
-        painter.drawRoundedRect(knob, 2, 2)
-
-
-_KNOB = 12  # from the end of the slider's filled part to the middle of its knob
+        self._draw_filled_slider(painter, 'value', track, self._color.name())
 
 
 # ─────────────────────────────────────────────────────────────────────────────

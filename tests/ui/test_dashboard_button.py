@@ -288,6 +288,36 @@ def test_long_press_light_requests_dimmer(make, qtbot):
     assert clicked == []
 
 
+@pytest.mark.parametrize(
+    "entity_id,btn_type,span,state,attrs,has_button",
+    [
+        ('light.k', 'switch', (2, 1), 'on', {'supported_color_modes': ['brightness']}, True),
+        ('light.k', 'switch', (1, 2), 'off', {}, True),
+        ('light.k', 'switch', (1, 1), 'on', {}, False),
+        ('light.k', 'switch', (2, 1), 'on', {'supported_color_modes': ['onoff']}, False),
+        ('light.k', 'switch', (2, 1), 'unavailable', {}, False),
+        ('switch.k', 'switch', (2, 1), 'on', {}, False),
+        ('cover.k', 'curtain', (2, 2), 'open', {'current_position': 40}, True),
+        ('cover.k', 'curtain', (2, 1), 'open', {}, False),  # a garage door
+    ],
+)
+def test_button_that_opens_the_card(make, qtbot, entity_id, btn_type, span, state, attrs, has_button):
+    b = make({'type': btn_type, 'entity_id': entity_id, 'label': 'A name', 'span_x': span[0], 'span_y': span[1]})
+    b.apply_ha_state({'state': state, 'attributes': attrs})
+    b.grab()  # lays out the labels
+    rect = b.card_button_rect()
+    assert rect.isNull() is not has_button
+    got, clicked = [], []
+    b.dimmer_requested.connect(lambda *a: got.append(a))
+    b.clicked.connect(clicked.append)
+    if has_button:
+        assert b.rect().contains(rect) and not rect.intersects(b.name_label.geometry())
+        qtbot.mouseClick(b, Qt.MouseButton.LeftButton, pos=rect.center())
+        assert (len(got), clicked) == (1, [])
+    qtbot.mouseClick(b, Qt.MouseButton.LeftButton, pos=QPoint(20, b.height() - 20))
+    assert len(clicked) == 1 and len(got) == has_button
+
+
 def test_long_press_plain_switch_does_nothing(make):
     b = make(cfg('switch'))
     got = []
