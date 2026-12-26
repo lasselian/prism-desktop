@@ -64,6 +64,7 @@ class GridManager:
             btn.resize_handle_opacity = 0.0
             if hasattr(btn, 'resize_anim'):
                 btn.resize_anim.stop()
+                btn.resize_anim.setEndValue(0.0)  # hidden now, so that it can fade in again
         btn.slot = r * dash._cols + c
         if not preview_mode and btn.config:
             btn.config['row'] = r

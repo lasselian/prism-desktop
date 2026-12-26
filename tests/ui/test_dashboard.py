@@ -2,7 +2,7 @@ import copy
 
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRect
-from PyQt6.QtGui import QKeyEvent, QPixmap, QWheelEvent
+from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPixmap, QWheelEvent
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication
 
@@ -314,6 +314,23 @@ def test_resize_clamped_to_grid_edge(dash):
 def test_resize_ignores_unknown_slot_and_empty_button(dash):
     dash.handle_button_resize(99, 2, 2)
     dash.handle_button_resize(2, 2, 2)
+
+
+def test_a_tile_can_be_resized_twice_in_a_row(dash, qtbot):
+    dash.show()
+    tile = next(b for b in dash.buttons if b.config and b.config.get('entity_id'))
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    clicks = []
+    dash.button_clicked.connect(clicks.append)
+    for _ in range(2):
+        corner = QPoint(tile.width() - 5, tile.height() - 5)
+        at = QPointF(corner)
+        tile.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, at, at, none, none, Qt.KeyboardModifier(0)))
+        qtbot.waitUntil(lambda: tile._resize_handle_opacity == 1.0, timeout=1000)
+        qtbot.mousePress(tile, left, pos=corner)
+        assert tile._is_resizing
+        qtbot.mouseRelease(tile, left, pos=corner)
+    assert clicks == []
 
 
 def test_resize_finished_saves(dash, qtbot):

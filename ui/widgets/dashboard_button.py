@@ -271,20 +271,10 @@ class ButtonMorphEffect(QGraphicsEffect):
         px, offset = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
         if px.isNull():
             return
-        w = float(px.width())
-        h = float(px.height())
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setOpacity(self._opacity)
-        sx, sy = self._sx, self._sy
-        if abs(sx - 1.0) < 0.003 and abs(sy - 1.0) < 0.003:
-            painter.drawPixmap(offset, px)
-        else:
-            # Anchor to top-left so the button grows toward the resize handle (bottom-right)
-            painter.drawPixmap(
-                QRectF(float(offset.x()), float(offset.y()), w * sx, h * sy),
-                px,
-                QRectF(0.0, 0.0, w, h),
-            )
+        painter.scale(self._sx, self._sy)  # from the top left, so the tile grows toward its resize handle
+        painter.drawPixmap(offset, px)
 
 
 class DashboardButton(QFrame):
@@ -1883,6 +1873,7 @@ class DashboardButton(QFrame):
             return
         if self._is_resizing:
             self._is_resizing = False
+            self._drag_start_pos = None  # or hovering does nothing until the next click
             self.resize_finished.emit()
             return
 

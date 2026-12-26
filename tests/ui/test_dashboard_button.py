@@ -1,6 +1,7 @@
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QPoint, QPointF
-from PyQt6.QtGui import QFontMetricsF, QMouseEvent
+from PyQt6.QtGui import QFontMetricsF, QImage, QMouseEvent
+from PyQt6.QtWidgets import QWidget
 
 from core.localization_manager import init_localization
 from ui.icons import Icons
@@ -480,6 +481,34 @@ def test_simulate_click_paths(make):
     d.clicked.connect(got.append)
     d.simulate_click()
     assert len(cl) == 2 and len(got) == 1  # its card, like a click
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_a_tile_changing_size_is_drawn_in_its_place_on_scaled_screens(make, qtbot, scale):
+    b = make(cfg())
+    window = QWidget()
+    qtbot.addWidget(window)
+    window.setStyleSheet("background: #0000ff")
+    b.setParent(window)
+    b.setStyleSheet("background: #ff0000")
+    b.move(20, 20)
+    window.resize(200, 200)
+    window.show()
+    b.show()
+    b._morph_eff._sy = 0.5
+    b._morph_eff.setEnabled(True)
+    image = QImage(window.size() * scale, QImage.Format.Format_RGB32)
+    image.setDevicePixelRatio(scale)
+    window.render(image)
+    b.setParent(None)  # each is cleaned up on its own
+
+    def red(x, y):
+        return image.pixelColor(x * scale, y * scale).red() > 150
+
+    middle = 20 + b.width() // 2
+    assert red(middle, 20 + b.height() // 4)
+    assert not red(middle, 20 + b.height() * 3 // 4)  # half as high for now
+    assert not red(20 + b.width() + 10, 30)
 
 
 def test_resize_handle_click_in_corner_emits_resize(make, qtbot):
