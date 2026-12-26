@@ -452,6 +452,7 @@ class ClimateOverlay(PressableOverlay):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._value = 20.0
+        self.spread = None  # with a lowest and a highest target: how far the highest is above _value
         self._text = "Climate"
         self._color = QColor("#EA4335")
         self._base_color = QColor("#2d2d2d")
@@ -494,6 +495,11 @@ class ClimateOverlay(PressableOverlay):
             self._fan_modes = attrs.get('fan_modes')
         self.update()
 
+    def set_target(self, value: float, spread: float | None):
+        self._value = value
+        self.spread = spread
+        self.update()
+
     def start_morph(
         self,
         start_geo: QRect,
@@ -503,19 +509,20 @@ class ClimateOverlay(PressableOverlay):
         color: QColor = None,
         base_color: QColor = None,
         current_state: dict | None = None,
+        spread: float | None = None,
     ):
         self._hvac_modes = ['off', 'heat', 'cool', 'auto']
         self._fan_modes = ['auto', 'low', 'medium', 'high']
         if current_state:
             self.update_state(current_state)
-        self._value = initial_value
+        self.set_target(initial_value, spread)
         self._text = text
         self._color = color or QColor("#EA4335")
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
     def adjust_temp(self, delta: float):
-        new_val = max(self._min_temp, min(self._max_temp, self._value + delta))
+        new_val = max(self._min_temp, min(self._max_temp - (self.spread or 0), self._value + delta))
         if new_val != self._value:
             self._value = new_val
             self.update()
@@ -600,11 +607,11 @@ class ClimateOverlay(PressableOverlay):
         painter.setPen(self._fg_color(int(alpha * 0.4)))
         painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._text)
 
-        mid_x = int(rect.width() * 0.40)
+        mid_x = int(rect.width() * (0.40 if self.spread is None else 0.45))  # two targets need more room
         painter.setPen(QPen(self._fg_color(int(alpha * 0.1)), 1))
         painter.drawLine(mid_x, 20, mid_x, rect.height() - 20)
 
-        self._draw_control_pill(painter, mid_x // 2, rect.height() // 2 + 5, alpha)
+        self._draw_control_pill(painter, mid_x // 2, rect.height() // 2 + 5, alpha, compact=self.spread is not None)
 
         if self._content_opacity > 0.01:
             right_rect = QRect(mid_x, 0, rect.width() - mid_x, rect.height())
@@ -617,7 +624,8 @@ class ClimateOverlay(PressableOverlay):
         font_val = QFont(SYSTEM_FONT, 13 if compact else 16, QFont.Weight.Light)
         painter.setFont(font_val)
         fm = painter.fontMetrics()
-        val_str = f"{self._value:.1f}".replace('.0', '')
+        targets = [self._value] if self.spread is None else [self._value, self._value + self.spread]
+        val_str = '–'.join(f"{target:.1f}".replace('.0', '') for target in targets)
         val_str = f"{val_str}°{self._display_temp_unit}"
         text_w = fm.horizontalAdvance(val_str)
 
@@ -1589,7 +1597,7 @@ class WeatherOverlay(BaseOverlay):
     def _draw_forecast_day(self, painter, forecast: dict, fx: int, fy: int, item_w: int, alpha: int, source_unit):
         """Weekday, condition icon, high and (when known) low."""
         try:
-            day_str = datetime.fromisoformat(forecast.get('datetime', '')).strftime("%a")
+            day_str = datetime.fromisoformat(forecast.get('datetime', '')).astimezone().strftime("%a")
         except (TypeError, ValueError):
             day_str = "-"
         pref = self._temperature_unit_preference

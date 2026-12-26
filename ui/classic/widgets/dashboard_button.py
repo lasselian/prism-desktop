@@ -2131,11 +2131,12 @@ def _mdi_icon_html(icon: str, tag: str, style: str) -> str:
 
 
 def _weather_huge_text(icon: str, temp_str: str, attrs: dict):
-    """2x2+: icon and temperature, then humidity and wind (HA reports km/h; shown in m/s)."""
+    """2x2+: icon and temperature, then humidity and wind; km/h is shown in m/s."""
     humidity = attrs.get('humidity', '--')
     wind = attrs.get('wind_speed', '--')
+    unit = attrs.get('wind_speed_unit', 'km/h')
     try:
-        wind_display = f"{round(float(wind) / 3.6, 1)} m/s"
+        wind_display = f"{round(float(wind) / 3.6, 1)} m/s" if unit == 'km/h' else f"{float(wind):g} {unit}"
     except (ValueError, TypeError):
         wind_display = f"{wind} m/s"
     icon_html = _mdi_icon_html(icon, 'span', 'font-size: 40px;') if sys.platform.startswith('linux') else icon

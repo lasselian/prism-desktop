@@ -77,6 +77,11 @@ class NoticeDrawer(QObject):
         return self._top if self._h > 0 else self._dash._is_top_anchored()
 
     @property
+    def running(self) -> bool:
+        """It is changing the window's height right now."""
+        return self._anim.state() == QVariantAnimation.State.Running
+
+    @property
     def moving(self) -> bool:
         return self._anim.state() != QVariantAnimation.State.Stopped or self._pending is not None
 

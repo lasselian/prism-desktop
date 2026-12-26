@@ -1215,62 +1215,52 @@ class ButtonEditWidget(QWidget):
 
     def load_config(self):
         self.title_label.setText(t("button_editor.title_edit" if self.config else "button_editor.title_add"))
-        if not self.config:
-            self.select_color("#4285F4")
-            self.entity_combo.setCurrentIndex(-1)
-            self.entity_combo.setCurrentText("")
-            self.label_input.clear()
-            self.icon_input.clear()
-
-            # Default to Light / Switch (switch)
-            switch_idx = next((i for i, t in enumerate(self.TYPE_DEFINITIONS) if t[1] == 'switch'), 0)
-            self.type_combo.setCurrentIndex(switch_idx)
-
-            self.service_combo.setCurrentIndex(0)
-            return
-
-        self.label_input.setText(self.config.get('label', ''))
-        self.icon_input.setText(self.config.get('icon', ''))
+        config = self.config or {}  # a new tile has every default, not what the last one left behind
+        self.label_input.setText(config.get('label', ''))
+        self.icon_input.setText(config.get('icon', ''))
 
         # Find index by internal type name
-        config_type = self.config.get('type', 'switch')
+        config_type = config.get('type', 'switch')
         type_idx = next((i for i, t in enumerate(self.TYPE_DEFINITIONS) if t[1] == config_type), 0)
         self.type_combo.setCurrentIndex(type_idx)
 
-        eid = self.config.get('entity_id', '')
+        eid = config.get('entity_id', '')
         if eid:
             self._restore_combo_selection(self.entity_combo, eid)
+        elif not config:
+            self.entity_combo.setCurrentIndex(-1)
+            self.entity_combo.setCurrentText("")
 
-        service = self.config.get('service', 'toggle')
+        service = config.get('service', 'toggle')
         svc_name = service.split('.')[-1]
         svc_idx = self.service_combo.findText(svc_name)
         if svc_idx >= 0:
             self.service_combo.setCurrentIndex(svc_idx)
 
-        self.show_album_art_check.setChecked(self.config.get('show_album_art', True))
-        self.animated_bg_toggle.setChecked(self.config.get('animated_bg', True))
+        self.show_album_art_check.setChecked(config.get('show_album_art', True))
+        self.animated_bg_toggle.setChecked(config.get('animated_bg', True))
         # Precision
-        self.precision_spin.setValue(self.config.get('precision', 1))
+        self.precision_spin.setValue(config.get('precision', 1))
 
         # Display style (sensor)
-        style = self.config.get('display_style', 'normal')
+        style = config.get('display_style', 'normal')
         idx = {'normal': 0, 'gauge': 1, 'bar': 2, 'perimeter': 3}.get(style, 0)
         self.display_style_combo.setCurrentIndex(idx)
-        self.sensor_min_spin.setValue(float(self.config.get('sensor_min', 0.0)))
-        self.sensor_max_spin.setValue(float(self.config.get('sensor_max', 100.0)))
-        self.entry_animation_toggle.setChecked(self.config.get('entry_animation', True))
+        self.sensor_min_spin.setValue(float(config.get('sensor_min', 0.0)))
+        self.sensor_max_spin.setValue(float(config.get('sensor_max', 100.0)))
+        self.entry_animation_toggle.setChecked(config.get('entry_animation', True))
 
         # Automation settings
-        automation_action = self.config.get('action', 'toggle')
+        automation_action = config.get('action', 'toggle')
         self.automation_action_combo.setCurrentIndex(1 if automation_action == 'trigger' else 0)
 
         # Script arguments
         self._clear_script_arg_rows()
-        for key, value in self.config.get('script_variables', {}).items():
+        for key, value in config.get('script_variables', {}).items():
             self._add_script_arg_row(key, str(value))
 
         # Lock settings
-        lock_action = self.config.get('action', 'toggle')
+        lock_action = config.get('action', 'toggle')
         if lock_action == 'lock':
             self.lock_action_combo.setCurrentIndex(1)
         elif lock_action == 'unlock':
@@ -1279,25 +1269,23 @@ class ButtonEditWidget(QWidget):
             self.lock_action_combo.setCurrentIndex(0)  # Toggle
 
         # 3D Printer Settings
-        self._restore_combo_selection(self.printer_state_combo, self.config.get('printer_state_entity', ''))
-        self._restore_combo_selection(self.printer_progress_combo, self.config.get('printer_progress_entity', ''))
-        self._restore_combo_selection(self.printer_camera_combo, self.config.get('printer_camera_entity', ''))
-        self._restore_combo_selection(self.printer_nozzle_combo, self.config.get('printer_nozzle_entity', ''))
-        self._restore_combo_selection(
-            self.printer_nozzle_target_combo, self.config.get('printer_nozzle_target_entity', '')
-        )
-        self._restore_combo_selection(self.printer_bed_combo, self.config.get('printer_bed_entity', ''))
-        self._restore_combo_selection(self.printer_bed_target_combo, self.config.get('printer_bed_target_entity', ''))
-        self._restore_combo_selection(self.printer_pause_combo, self.config.get('printer_pause_entity', ''))
-        self._restore_combo_selection(self.printer_stop_combo, self.config.get('printer_stop_entity', ''))
+        self._restore_combo_selection(self.printer_state_combo, config.get('printer_state_entity', ''))
+        self._restore_combo_selection(self.printer_progress_combo, config.get('printer_progress_entity', ''))
+        self._restore_combo_selection(self.printer_camera_combo, config.get('printer_camera_entity', ''))
+        self._restore_combo_selection(self.printer_nozzle_combo, config.get('printer_nozzle_entity', ''))
+        self._restore_combo_selection(self.printer_nozzle_target_combo, config.get('printer_nozzle_target_entity', ''))
+        self._restore_combo_selection(self.printer_bed_combo, config.get('printer_bed_entity', ''))
+        self._restore_combo_selection(self.printer_bed_target_combo, config.get('printer_bed_target_entity', ''))
+        self._restore_combo_selection(self.printer_pause_combo, config.get('printer_pause_entity', ''))
+        self._restore_combo_selection(self.printer_stop_combo, config.get('printer_stop_entity', ''))
 
-        self.select_color(self.config.get('color', '#4285F4'))
+        self.select_color(config.get('color', '#4285F4'))
 
         # Trigger type-specific UI updates
         self.on_type_changed(self.type_combo.currentIndex())
 
         # Shortcut
-        shortcut = self.config.get('custom_shortcut', {})
+        shortcut = config.get('custom_shortcut', {})
         self.custom_shortcut_check.setChecked(shortcut.get('enabled', False))
         self.shortcut_display.setText(shortcut.get('value', ''))
         self.on_custom_shortcut_toggled(shortcut.get('enabled', False))

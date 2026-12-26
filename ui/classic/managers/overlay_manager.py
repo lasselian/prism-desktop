@@ -134,9 +134,14 @@ class OverlayManager(QObject):
         parent.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj is self.parent_widget and event.type() == QEvent.Type.Resize:
+        if obj is self.parent_widget and event.type() == QEvent.Type.Resize and not self._makes_room_for_notice():
             self.close_all_overlays()
         return False
+
+    def _makes_room_for_notice(self) -> bool:
+        """The window grows or shrinks below the tiles, which moves nothing under an open card."""
+        notices = getattr(self.parent_widget, 'notice_center', None)
+        return notices is not None and notices.drawer.running
 
     def _emit_service(self, request: dict):
         """Forward an overlay's service call to the app.
@@ -223,6 +228,11 @@ class OverlayManager(QObject):
 
         if self.climate_overlay.isVisible() and self._active_climate_entity == entity_id:
             self.climate_overlay.update_state(state)
+            target, spread = self._climate_target(state.get('attributes') or {}, None)
+            # Another mode can have other targets; without any, such as when off, the card keeps what it shows.
+            if target is not None and (spread is None) != (self.climate_overlay.spread is None):
+                self._pending_climate_val = None
+                self.climate_overlay.set_target(target, spread)
 
         if self.weather_overlay.isVisible() and self._active_weather_entity == entity_id:
             self.weather_overlay.update_state(state)
@@ -686,9 +696,7 @@ class OverlayManager(QObject):
         attrs = current_state.get('attributes', {})
         source_unit = attrs.get('temperature_unit')
         display_unit = preference_to_unit(self._temperature_unit_preference, fallback=source_unit)
-        tile_temp = _tile_temperature(source_btn)
-        converted_temp = convert_temperature(attrs.get('temperature', tile_temp), source_unit, display_unit)
-        curr_temp = converted_temp if converted_temp is not None else tile_temp
+        curr_temp, spread = self._climate_target(attrs, _tile_temperature(source_btn))
         self._configure_climate_range(attrs, source_unit, display_unit)
 
         self.climate_overlay.set_border_effect(self._border_effect)
@@ -700,6 +708,7 @@ class OverlayManager(QObject):
             color=accent_color,
             base_color=base_color,
             current_state=current_state,
+            spread=spread,
         )
         self.climate_timer.start()
 
@@ -716,6 +725,18 @@ class OverlayManager(QObject):
             normalize_temperature_unit(display_unit),
         )
 
+    def _climate_target(self, attrs: dict, fallback: float | None) -> tuple:
+        """(target, None), or (lowest, how much higher the highest is) for a thermostat with both; in the unit shown."""
+        source_unit = attrs.get('temperature_unit')
+        display_unit = preference_to_unit(self._temperature_unit_preference, fallback=source_unit)
+        single, low, high = (
+            convert_temperature(attrs.get(key), source_unit, display_unit)
+            for key in ('temperature', 'target_temp_low', 'target_temp_high')
+        )
+        if single is None and low is not None and high is not None:
+            return low, high - low
+        return (fallback if single is None else single), None
+
     def on_climate_value_changed(self, value):
         self._pending_climate_val = value
 
@@ -729,15 +750,16 @@ class OverlayManager(QObject):
         attrs = self._entity_states.get(self._active_climate_entity, {}).get('attributes', {})
         source_unit = attrs.get('temperature_unit')
         display_unit = preference_to_unit(self._temperature_unit_preference, fallback=source_unit)
-        service_temp = convert_temperature(val, display_unit, source_unit)
-        if service_temp is None:
-            service_temp = val
+        spread = self.climate_overlay.spread
+        targets = {'temperature': val}
+        if spread is not None:
+            targets = {'target_temp_low': val, 'target_temp_high': round(val + spread, 2)}
 
         self._emit_service(
             {
                 "service": "climate.set_temperature",
                 "entity_id": self._active_climate_entity,
-                "service_data": {"temperature": service_temp},
+                "service_data": {k: convert_temperature(v, display_unit, source_unit) for k, v in targets.items()},
             }
         )
 
@@ -763,7 +785,7 @@ class OverlayManager(QObject):
 
     def on_climate_finished(self):
         self.climate_timer.stop()
-        self._pending_climate_val = None
+        self.process_pending_climate()  # a press just before closing
         self._active_climate_entity = None
 
         self._restore_overlay_state(self.climate_overlay)

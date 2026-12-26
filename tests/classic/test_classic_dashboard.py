@@ -1,17 +1,23 @@
 """What the old dashboard needed to work with the rest of today's app."""
 
 import re
+import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import QPoint, QRect
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QLabel, QPushButton
 
+from core.localization_manager import init_localization
+from ui.button_edit_widget import ButtonEditWidget
 from ui.dashboard import Dashboard
 from ui.settings_widget import SettingsWidget
 from ui.theme_manager import ThemeManager
 from ui.tray_manager import TraySignals
+from ui.widgets.dashboard_button import _weather_huge_text
+from ui.widgets.notification_pill import Notice
 
 
 @pytest.fixture
@@ -106,3 +112,119 @@ def test_everything_the_app_uses_is_there(dash):
     ):
         used = set(re.findall(pattern, source)) - {'set_history'}  # only for a display style Classic doesn't have
         assert not [name for name in used if not hasattr(target, name)], pattern
+
+
+@pytest.mark.parametrize(
+    "attrs,wind",
+    [
+        ({'wind_speed': 36}, '10.0 m/s'),
+        ({'wind_speed': 36, 'wind_speed_unit': 'km/h'}, '10.0 m/s'),
+        ({'wind_speed': 4.2, 'wind_speed_unit': 'm/s'}, '4.2 m/s'),
+        ({'wind_speed': 12, 'wind_speed_unit': 'mph'}, '12 mph'),
+        ({}, '-- m/s'),
+    ],
+)
+def test_wind_is_shown_in_the_unit_it_was_sent_in(qapp, attrs, wind):
+    init_localization('en')
+    assert f' {wind}<' in _weather_huge_text('', '17°C', attrs)[0]
+
+
+@pytest.mark.skipif(not hasattr(time, 'tzset'), reason="the time zone can't be set on Windows")
+def test_forecast_day_is_the_local_one(dash, monkeypatch):
+    monkeypatch.setenv('TZ', 'Asia/Tokyo')
+    time.tzset()
+    try:
+        painter = MagicMock()
+        day = {'datetime': '2035-01-01T15:00:00+00:00', 'condition': 'sunny', 'temperature': 5}  # Tuesday 00:00 there
+        dash.overlay_manager.weather_overlay._draw_forecast_day(painter, day, 0, 0, 60, 255, '°C')
+        assert painter.drawText.call_args_list[0].args[-1] == 'TUE'
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_a_temperature_set_just_before_closing_is_sent(dash):
+    manager, sent = dash.overlay_manager, []
+    manager.service_request.connect(sent.append)
+    manager._active_climate_entity = 'climate.c'
+    manager.on_climate_value_changed(21.5)
+    manager.on_climate_finished()
+    assert [call['service_data'] for call in sent] == [{'temperature': 21.5}]
+
+
+def test_a_notice_leaves_the_open_card_alone(dash, qtbot):
+    b, rect = tile(dash, 'weather.home')
+    dash.overlay_manager.start_weather(b.slot, rect, b.config, [])
+    card = dash.overlay_manager.weather_overlay
+    dash._is_top_anchored = lambda: True  # the other way round, a notice floats while a card is open
+    drawer = dash.notice_center.drawer
+    drawer.room_for = lambda h: True
+    dash.notify(Notice("Saved", duration_ms=0))
+    qtbot.waitUntil(lambda: drawer.height > 0 and not drawer.moving, timeout=3000)
+    assert card.isVisible() and not card._is_closing
+
+
+def test_thermostat_with_two_targets_shows_and_sends_both(dash):
+    manager, sent = dash.overlay_manager, []
+    manager.service_request.connect(sent.append)
+    b, rect = tile(dash, 'weather.home')  # any tile will do as the place to open from
+    attrs = {
+        'temperature': None,
+        'target_temp_low': 19,
+        'target_temp_high': 23.5,
+        'max_temp': 24,
+        'temperature_unit': '°C',
+    }
+    manager._entity_states['climate.c'] = {'state': 'heat_cool', 'attributes': attrs}
+    manager.start_climate(b.slot, rect, {'entity_id': 'climate.c'})
+    card = manager.climate_overlay
+    assert (card._value, card.spread) == (19, 4.5)
+    for _ in range(3):  # the highest stops at the highest that can be set
+        card.adjust_temp(0.5)
+    manager.process_pending_climate()
+    assert [call['service_data'] for call in sent] == [{'target_temp_low': 19.5, 'target_temp_high': 24}]
+
+    manager.update_entity_state('climate.c', {'state': 'off', 'attributes': {}})
+    assert (card._value, card.spread) == (19.5, 4.5)
+    heat = {'temperature': 21, 'temperature_unit': '°C'}
+    manager.update_entity_state('climate.c', {'state': 'heat', 'attributes': heat})
+    card.adjust_temp(0.5)
+    manager.process_pending_climate()
+    assert sent[-1]['service_data'] == {'temperature': 21.5}
+
+
+def test_a_new_tile_has_nothing_from_the_one_edited_last(qtbot):
+    left = {
+        'type': 'widget',
+        'entity_id': 'sensor.power',
+        'label': 'Power',
+        'icon': 'flash',
+        'color': '#EA4335',
+        'display_style': 'gauge',
+        'sensor_max': 3000,
+        'precision': 3,
+        'entry_animation': False,
+        'custom_shortcut': {'enabled': True, 'value': '<ctrl>+p'},
+    }
+    entities = [{'entity_id': 'sensor.power', 'attributes': {}}]
+    fresh, used = ButtonEditWidget(entities, {}), ButtonEditWidget(entities, left)
+    qtbot.addWidget(fresh)
+    qtbot.addWidget(used)
+    used.config = {}
+    used.load_config()
+    assert used.get_content_height() == fresh.get_content_height()
+
+    def filled_in(form):
+        return (
+            form.selected_color,
+            form.shortcut_display.text(),
+            [w.text() for w in (form.label_input, form.icon_input)],
+            [
+                w.currentText()
+                for w in (form.type_combo, form.entity_combo, form.service_combo, form.display_style_combo)
+            ],
+            [w.value() for w in (form.precision_spin, form.sensor_min_spin, form.sensor_max_spin)],
+            [w.isChecked() for w in (form.entry_animation_toggle, form.custom_shortcut_check)],
+        )
+
+    assert filled_in(used) == filled_in(fresh)
