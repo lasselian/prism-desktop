@@ -251,6 +251,7 @@ def test_lock_unlock_after_hold_completes(make, qtbot):
     qtbot.mousePress(b, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
     qtbot.waitUntil(lambda: bool(got), timeout=3000)
     assert got[0]['action'] == 'unlock'
+    assert got[0]['held'] is True  # what lets main.py pass the unlock on
 
 
 def test_lock_configured_action_wins(make):

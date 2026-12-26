@@ -1609,7 +1609,10 @@ class SettingsWidget(QWidget):
         pages = app.get('pages', 3)
         self.pages_combo.setCurrentIndex(max(0, min(pages - 1, self.pages_combo.count() - 1)))
 
-        saved_lang = app.get('language', current_language())
+        saved_lang = app.get('language', 'en')
+        if saved_lang != current_language():  # a choice that was never saved
+            init_localization(saved_lang)
+            self._language_restart_note.hide()
         lang_idx = self._language_codes.index(saved_lang) if saved_lang in self._language_codes else 0
         self.language_combo.blockSignals(True)
         self.language_combo.setCurrentIndex(lang_idx)
@@ -1852,6 +1855,12 @@ class SettingsWidget(QWidget):
             if self.shortcut_display.text() == t(SHORTCUT_RECORDING_KEY):
                 self.shortcut_display.setText(sc.get('value', ''))
 
+    def _store_shortcut(self, key: str, shortcut: dict):
+        """A recorded shortcut works at once, so it is also saved at once."""
+        self.config[key] = shortcut
+        if self.dashboard:
+            self.dashboard.save_config_requested.emit()
+
     @pyqtSlot(dict)
     def on_shortcut_recorded(self, shortcut):
         if not self.record_btn.isChecked():
@@ -1860,9 +1869,7 @@ class SettingsWidget(QWidget):
         self.record_btn.setChecked(False)
         self.record_icon.setStyleSheet(RECORD_ICON_IDLE_STYLE)
         self.shortcut_display.setText(shortcut.get('value', ''))
-        if 'shortcut' not in self.config:
-            self.config['shortcut'] = {}
-        self.config['shortcut'] = shortcut
+        self._store_shortcut('shortcut', shortcut)
 
         self.input_manager.update_shortcut(shortcut)
 
@@ -1898,7 +1905,7 @@ class SettingsWidget(QWidget):
         self.assist_record_btn.setChecked(False)
         self.assist_record_icon.setStyleSheet(RECORD_ICON_IDLE_STYLE)
         self.assist_shortcut_display.setText(shortcut.get('value', ''))
-        self.config['assist_shortcut'] = shortcut
+        self._store_shortcut('assist_shortcut', shortcut)
 
         self.assist_input_manager.update_shortcut(shortcut)
 
@@ -2024,12 +2031,12 @@ class SettingsWidget(QWidget):
             self._stop_quick_search_recording()
             return True
         if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and not event.modifiers():
-            self.config['quick_search_shortcut'] = {'type': 'keyboard', 'value': ''}
+            self._store_shortcut('quick_search_shortcut', {'type': 'keyboard', 'value': ''})
             self._stop_quick_search_recording()
             return True
         shortcut = shortcut_from_event(event)
         if shortcut:
-            self.config['quick_search_shortcut'] = {'type': 'keyboard', 'value': shortcut}
+            self._store_shortcut('quick_search_shortcut', {'type': 'keyboard', 'value': shortcut})
             self._stop_quick_search_recording()
         return True
 

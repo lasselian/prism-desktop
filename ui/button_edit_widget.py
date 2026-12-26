@@ -229,6 +229,10 @@ class ButtonEditWidget(QWidget):
             custom_btn_ring = "rgba(255, 255, 255, 0.3)"
             pill_bg = "rgba(255, 255, 255, 0.07)"
 
+        for toggle in self.findChildren(ToggleSwitch):
+            toggle.set_accent(colors['accent'])
+            toggle.set_text_color(colors['text'])
+
         self.setStyleSheet(f"""
             QWidget {{ 
                 font-family: {Typography.FONT_FAMILY_UI}; 
@@ -337,9 +341,6 @@ class ButtonEditWidget(QWidget):
         """)
 
     def setup_ui(self):
-        # Update styling
-        self._update_stylesheet()
-
         # Listen for theme changes
         if self.theme_manager:
             self.theme_manager.theme_changed.connect(self._update_stylesheet)
@@ -357,10 +358,9 @@ class ButtonEditWidget(QWidget):
         self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_btn.clicked.connect(self.cancelled.emit)
 
-        title_text = t("button_editor.title_edit") if self.config else t("button_editor.title_add")
-        title = QLabel(title_text)
-        title.setObjectName("headerTitle")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_label = QLabel()  # filled in by load_config
+        self.title_label.setObjectName("headerTitle")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.save_btn = QPushButton(t("button_editor.save_btn"))
         self.save_btn.setObjectName("primaryBtn")
@@ -369,7 +369,7 @@ class ButtonEditWidget(QWidget):
         self.save_btn.clicked.connect(self.save)
 
         header_layout.addWidget(self.cancel_btn)
-        header_layout.addWidget(title)
+        header_layout.addWidget(self.title_label)
         header_layout.addWidget(self.save_btn)
 
         layout.addLayout(header_layout)
@@ -718,6 +718,7 @@ class ButtonEditWidget(QWidget):
         self.form.addRow(t("button_editor.keys_label"), shortcut_keys_container)
 
         layout.addLayout(self.form)
+        self._update_stylesheet()
         self.adjustSize()
 
     def _create_entity_combo(self):
@@ -1213,6 +1214,7 @@ class ButtonEditWidget(QWidget):
         self.custom_colors = [c for c in self.custom_colors if c.upper() != color_hex.upper()]
 
     def load_config(self):
+        self.title_label.setText(t("button_editor.title_edit" if self.config else "button_editor.title_add"))
         if not self.config:
             self.select_color("#4285F4")
             self.entity_combo.setCurrentIndex(-1)

@@ -1,6 +1,8 @@
 import io
 import json
+import re
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -174,6 +176,11 @@ def test_get_icon_for_type_default_state_is_off():
     assert get_icon_for_type("switch") == Icons.LIGHTBULB_OFF
 
 
+@pytest.mark.parametrize("state", ["off", "unknown"])
+def test_lock_in_an_unknown_state_looks_neither_locked_nor_unlocked(state):
+    assert get_icon_for_type("lock", state) not in (Icons.LOCK, Icons.LOCK_OPEN)
+
+
 def test_lock_jammed_uses_mapping_lookup(reset_icons, monkeypatch):
     monkeypatch.setattr(icons, '_mdi_cache', {"lock-alert": "JAM"})
     assert get_icon_for_type("lock", "jammed") == "JAM"
@@ -230,3 +237,14 @@ def test_load_mdi_font_invalid_font_file(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(icons, '_font_loaded', False)
     monkeypatch.setattr(icons, 'get_resource_path', lambda name: bad)
     assert icons.load_mdi_font() is False
+
+
+def test_every_icon_is_the_one_its_comment_names():
+    """The codes are typed by hand; a wrong one drew a closed padlock on an unlocked door."""
+    root = Path(icons.__file__).parent.parent
+    names = json.loads((root / icons.MDI_MAPPING_FILE).read_text(encoding='utf-8'))
+    source = (root / 'ui' / 'icons.py').read_text(encoding='utf-8')
+    found = re.findall(r'^    ([A-Z_0-9]+) = "\\U000(\w{5})"(?:  # mdi-([\w-]+))?', source, re.M)
+    assert len(found) > 60
+    wrong = [const for const, code, name in found if names.get(name) != chr(int(code, 16))]
+    assert wrong == []

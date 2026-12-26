@@ -425,9 +425,10 @@ def test_style_manager_applies_stylesheet_for_all_states(make, config, state, st
     assert "DashboardButton" in b.styleSheet()
 
 
-def test_jammed_lock_uses_alert_color_regardless_of_config(make):
+@pytest.mark.parametrize("state", ['jammed', 'unlocked', 'open'])
+def test_lock_that_is_not_locked_uses_alert_color_regardless_of_config(make, state):
     b = make({'type': 'lock', 'entity_id': 'l', 'color': '#00ff00'})
-    b._state = 'jammed'
+    b._state = state
     b.button_style = 'Flat'
     SM.apply_style(b)
     assert '#EA4335' in b.styleSheet()

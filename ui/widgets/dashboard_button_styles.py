@@ -32,13 +32,15 @@ class DashboardButtonStyleManager:
         if not button.config:
             return cls._muted_style(colors, is_gradient)  # empty slot
         btn_type = button.config.get('type')
+        if button.offline:
+            return cls._offline_style(colors)
         if btn_type == 'sun':
             return cls._plain_style(colors, is_gradient)
         if btn_type == 'forbidden':
             # Forbidden slot: visually muted, no hover, no interaction
             return cls._muted_style(colors, is_gradient, label_extra=" opacity: 0.5;")
-        if btn_type == 'lock' and button._state == 'jammed':
-            return cls._jammed_style(is_gradient)
+        if btn_type == 'lock' and button._state in _LOCK_ALERT_STATES:
+            return cls._lock_alert_style(is_gradient)
         if cls._is_active(button):
             return cls._active_style(button, colors, is_gradient)
         return cls._off_style(colors, is_gradient)
@@ -84,8 +86,8 @@ class DashboardButtonStyleManager:
             """
 
     @staticmethod
-    def _jammed_style(is_gradient: bool) -> str:
-        # Jammed lock: unmissable alert red, independent of the button's configured color
+    def _lock_alert_style(is_gradient: bool) -> str:
+        # Not locked, or jammed: unmissable alert red, independent of the button's configured color
         bg_style = DashboardButtonStyleManager._background('#EA4335', is_gradient, 115)
         return f"""
                 DashboardButton {{
@@ -100,6 +102,29 @@ class DashboardButtonStyleManager:
                 }}
                 QLabel#nameLabel {{
                     color: rgba(255, 255, 255, 0.95);
+                    background: transparent;
+                    {_NAME_LABEL_FONT}
+                }}
+            """
+
+    @staticmethod
+    def _offline_style(colors: dict) -> str:
+        # Hollow, so it can't be taken for a tile that is merely off.
+        subtext = colors.get('subtext', '#888888')
+        return f"""
+                DashboardButton {{
+                    background: transparent;
+                    border: 1px solid {colors['border']};
+                    border-radius: {Dimensions.RADIUS_XLARGE};
+                }}
+                QLabel#valueLabel {{
+                    color: {subtext};
+                    background: transparent;
+                    font-weight: {Typography.WEIGHT_REGULAR};
+                    font-size: {Typography.SIZE_BUTTON_ICON_LARGE};
+                }}
+                QLabel#nameLabel {{
+                    color: {subtext};
                     background: transparent;
                     {_NAME_LABEL_FONT}
                 }}
@@ -233,6 +258,7 @@ _DEFAULT_COLORS = {
 }
 
 _ACTIVE_STATES = frozenset({"on", "open", "locked", "mowing", "returning", "cleaning"})
+_LOCK_ALERT_STATES = frozenset({"jammed", "unlocked", "unlocking", "open", "opening"})
 
 # Tile labels: small, semibold, uppercase.
 _NAME_LABEL_FONT = (
