@@ -158,23 +158,25 @@ def test_windows_registry_light_value(tm, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "system,answers,reduced",
+    "system,desktop,answers,reduced",
     [
-        ('Linux', {'kreadconfig6': '0\n'}, True),
-        ('Linux', {'kreadconfig6': '1\n', 'gsettings': 'false\n'}, False),  # KDE answers for itself
-        ('Linux', {'kreadconfig6': '\n', 'gsettings': 'false\n'}, True),
-        ('Linux', {'gsettings': 'true\n'}, False),
-        ('Linux', {}, False),
-        ('Darwin', {'defaults': '1\n'}, True),
-        ('Darwin', {}, False),
+        ('Linux', 'KDE', {'kreadconfig6': '0\n'}, True),
+        ('Linux', 'KDE', {'kreadconfig6': '1\n', 'gsettings': 'false\n'}, False),  # KDE answers for itself
+        ('Linux', 'KDE', {'kreadconfig6': '\n', 'gsettings': 'false\n'}, True),
+        ('Linux', 'ubuntu:GNOME', {'kreadconfig6': '1\n', 'gsettings': 'false\n'}, True),  # left from an earlier KDE
+        ('Linux', 'GNOME', {'kreadconfig6': '0\n', 'gsettings': 'true\n'}, False),
+        ('Linux', '', {}, False),
+        ('Darwin', '', {'defaults': '1\n'}, True),
+        ('Darwin', '', {}, False),
     ],
 )
-def test_animations_turned_off_in_the_system(monkeypatch, system, answers, reduced):
+def test_animations_turned_off_in_the_system(monkeypatch, system, desktop, answers, reduced):
     def run(cmd, **k):
         if cmd[0] not in answers:
             raise FileNotFoundError
         return completed(0, answers[cmd[0]])
 
+    monkeypatch.setenv('XDG_CURRENT_DESKTOP', desktop)
     monkeypatch.setattr(tm_mod.platform, 'system', lambda: system)
     monkeypatch.setattr(tm_mod.subprocess, 'run', run)
     assert tm_mod.prefers_reduced_motion() is reduced

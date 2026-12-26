@@ -4,6 +4,7 @@ Handles light/dark/system theme switching with cross-platform integration.
 """
 
 import ctypes
+import os
 import platform
 import subprocess
 from PyQt6.QtWidgets import QApplication
@@ -155,7 +156,9 @@ def prefers_reduced_motion() -> bool:
         return (
             _settings_output(['defaults', 'read', 'com.apple.universalaccess', 'reduceMotion']) or ''
         ).strip() == '1'
-    for kreadconfig in ('kreadconfig6', 'kreadconfig5'):
+    # Only KDE's own answer when KDE is running: its setting stays behind when someone moves to another desktop.
+    on_kde = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+    for kreadconfig in ('kreadconfig6', 'kreadconfig5') if on_kde else ():
         factor = _settings_output([kreadconfig, '--group', 'KDE', '--key', 'AnimationDurationFactor'])
         if factor and factor.strip():
             return factor.strip() == '0'

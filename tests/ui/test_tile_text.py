@@ -95,6 +95,16 @@ def test_wrap_breaks_between_words_and_says_when_it_had_to_cut(qapp):
     assert tile_text.wrap('', font(), 60, 2)[1]
 
 
+def test_wrap_keeps_words_whole_after_an_emoji(qapp):
+    bulb = '\U0001f4a1'
+    assert tile_text.wrap(f'{bulb}{bulb} Bedroom ceiling', font(), 95, 2) == (
+        [f'{bulb}{bulb} Bedroom', 'ceiling'],
+        True,
+    )
+    lines, _ = tile_text.wrap(f'{bulb}{bulb} Bedroom ceiling lamp left', font(), 95, 2)
+    assert lines[0].endswith('Bedroom') and lines[1].startswith('ceiling')
+
+
 @pytest.mark.parametrize(
     "state,normal",
     [

@@ -8,6 +8,9 @@ from types import SimpleNamespace
 import pytest
 from PyQt6.QtCore import QObject, QRect
 
+from ui.settings_widget import SettingsWidget
+from ui.theme_manager import ThemeManager
+
 
 @pytest.fixture(scope="module")
 def main_mod(tmp_path_factory):
@@ -1118,6 +1121,15 @@ async def test_signing_in_connects_and_then_shows_the_walkthrough(signing_in):
     assert app.config['home_assistant'] == {'url': 'http://ha:8123', 'token': 'long-lived'}
     assert app.opened == ['http://ha/auth'] and app.dashboard.focus == [True, False]
     assert app.dashboard.connect_screen.hidden and app.welcomed == 1
+
+
+async def test_saving_settings_after_signing_in_keeps_the_sign_in(signing_in, qtbot):
+    app = signing_in
+    app.dashboard.settings_widget = settings = SettingsWidget(app.config, ThemeManager())
+    qtbot.addWidget(settings)
+    await app._sign_in('ha')
+    settings.save_settings()
+    assert app.config['home_assistant'] == {'url': 'http://ha:8123', 'token': 'long-lived'}
 
 
 @pytest.mark.parametrize("error,reason", [('timeout', 'timeout'), (None, 'failed')])

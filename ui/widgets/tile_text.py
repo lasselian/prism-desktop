@@ -293,14 +293,16 @@ def wrap(text: str, font, width: int, max_lines: int) -> tuple[list[str], bool]:
     layout = QTextLayout(text, font)
     layout.setTextOption(QTextOption(Qt.AlignmentFlag.AlignLeft))  # breaks between words only
     layout.beginLayout()
+    units = text.encode('utf-16-le', 'surrogatepass')  # what Qt counts in: an emoji is two of them
     parts = []
     while (line := layout.createLine()).isValid():
         line.setLineWidth(width)
         start = line.textStart()
-        if len(parts) == max_lines - 1:
-            parts.append(text[start:].strip())
+        last = len(parts) == max_lines - 1
+        end = None if last else 2 * (start + line.textLength())
+        parts.append(units[2 * start : end].decode('utf-16-le', 'surrogatepass').strip())
+        if last:
             break
-        parts.append(text[start : start + line.textLength()].strip())
     layout.endLayout()
     lines = [metrics.elidedText(part, Qt.TextElideMode.ElideRight, width) for part in parts]
     return lines, lines == parts

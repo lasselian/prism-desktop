@@ -630,7 +630,9 @@ class OverlayManager(QObject):
     def on_dimmer_finished(self):
         self.dimmer_timer.stop()
 
-        final_val = getattr(self, '_final_dimmer_val', None)
+        final_val = self._final_dimmer_val
+        if self._pending_dimmer_val is not None:  # set after the timer's last tick
+            final_val = self._pending_dimmer_val
         dimmer_type = getattr(self, '_active_dimmer_type', 'switch')
         entity_id = self._active_dimmer_entity
 

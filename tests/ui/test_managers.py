@@ -194,6 +194,16 @@ def test_curtain_sends_only_on_release(om, emitted):
     assert emitted[0]["service_data"] == {"position": 30}
 
 
+def test_slider_closed_before_the_timer_ran_still_sends(om, emitted):
+    for kind, sent in (('curtain', {"position": 44}), ('switch', {"brightness_pct": 44})):
+        om._active_dimmer_entity, om._active_dimmer_type = 'any.thing', kind
+        om._final_dimmer_val = 90  # from an earlier tick
+        om.on_dimmer_value_changed(44)
+        om.on_dimmer_finished()
+        assert [c["service_data"] for c in emitted] == [sent]
+        emitted.clear()
+
+
 def test_volume_release_sends_fraction(om, emitted):
     om._active_dimmer_entity = 'media_player.tv'
     om._active_dimmer_type = 'media_player'

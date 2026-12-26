@@ -402,6 +402,8 @@ class PrismDesktopApp(QObject):
             self._sign_in_task = None
             dash.set_ignore_focus_loss(False)
         self.config.setdefault('home_assistant', {}).update(url=url, token=token)
+        if getattr(dash, 'settings_widget', None):
+            dash.settings_widget.load_config()  # or its next Save would put the empty address and token back
         await self._process_settings_change(self.config)
         if dash.isVisible():
             dash.raise_()
