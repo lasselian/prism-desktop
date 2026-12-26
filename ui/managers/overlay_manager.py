@@ -16,6 +16,7 @@ from ui.widgets.overlays import (
 from ui.constants import BUTTON_HEIGHT, BUTTON_SPACING, BUTTON_WIDTH
 from ui.icons import Icons, get_icon
 from core.localization_manager import t
+from core.quick_search import entity_domain
 from core.temperature_utils import (
     convert_temperature,
     convert_temperature_delta,
@@ -31,9 +32,10 @@ _LIGHT_SERVICES = {
     'warmth': ('light.turn_on', 'color_temp_kelvin'),
     'hue': ('light.turn_on', 'hs_color'),
 }
-_TYPE_NAMES = {'curtain': 'cover', 'media_player': 'media_player'}
+_TYPE_NAMES = {'curtain': 'cover', 'fan': 'fan', 'media_player': 'media_player'}
 _LEVEL_SERVICES = {
     'curtain': {'level': ('cover.set_cover_position', 'position')},
+    'fan': {'level': ('fan.set_percentage', 'percentage')},
     'media_player': {'level': ('media_player.volume_set', 'volume_level')},
 }
 
@@ -419,7 +421,7 @@ class OverlayManager(QObject):
         return True
 
     def start_dimmer(self, slot: int, global_rect: QRect, config: dict):
-        """The card of a light, a cover or a speaker."""
+        """The card of a light, a cover, a fan or a speaker."""
         if self._queue_or_start_overlay(self.start_dimmer, slot, global_rect, config):
             return
         entity_id = (config or {}).get('entity_id')
@@ -572,11 +574,14 @@ class OverlayManager(QObject):
         if self._active_dimmer_entity:
             self._pending_levels = {}
             self._emit_service(
-                {"service": f"light.turn_{'on' if on else 'off'}", "entity_id": self._active_dimmer_entity}
+                {
+                    "service": f"{entity_domain(self._active_dimmer_entity)}.turn_{'on' if on else 'off'}",
+                    "entity_id": self._active_dimmer_entity,
+                }
             )
 
     def process_pending_dimmer(self):
-        """Lights follow the slider; covers and speakers get the value where it is let go."""
+        """Lights follow the slider; the others get the value where it is let go."""
         services = _LEVEL_SERVICES.get(self._active_dimmer_type)
         if not self._active_dimmer_entity or (services and self.dimmer_overlay.sliding):
             return
@@ -766,7 +771,7 @@ class OverlayManager(QObject):
         value, self._pending_number = self._pending_number, None
         self._emit_service(
             {
-                "service": "input_number.set_value",
+                "service": f"{entity_domain(self._active_number_entity)}.set_value",
                 "entity_id": self._active_number_entity,
                 "service_data": {"value": value},
             }

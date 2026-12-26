@@ -18,9 +18,10 @@ from PyQt6.QtWidgets import (
     QMenu,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QColor, QPainter, QLinearGradient, QPen
+from PyQt6.QtGui import QColor, QPainter
 from ui.widgets.effect_combobox import ComboBox
 from ui.widgets.entity_picker import EntityPicker
+from ui.widgets.sliders import SliderMotion
 from ui.widgets.toggle_switch import ToggleSwitch
 from core.quick_search import ENTITY_DOMAINS, TYPE_BY_DOMAIN, entity_domain, entity_label
 from core.localization_manager import t
@@ -38,52 +39,65 @@ _STYLES = ('normal', 'gauge', 'bar', 'perimeter', 'history')  # how a sensor is 
 DEFAULT_COLOR = ThemeManager.DARK_COLORS['accent']  # what a tile without a colour of its own shows
 
 
-class HueSlider(QWidget):
+class HueSlider(SliderMotion, QWidget):
+    """The hue of a tile: the same bar as on the card of a light."""
+
     hue_changed = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._init_sliders()
         self._hue = 0
-        self.setFixedHeight(18)
+        self.setFixedHeight(30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
 
     def get_hue(self):
         return self._hue
 
     def set_hue(self, hue):
-        self._hue = max(0, min(359, hue))
+        with self._gliding():
+            self._hue = max(0, min(359, hue))
         self.update()
+
+    def _slider_parts(self) -> dict:
+        return {'hue': self._hue / 359}
+
+    def _rest_grip(self, track) -> float:
+        return 0.6  # large enough to see the chosen colour in it
+
+    def _track(self):
+        return self.rect().adjusted(3, 5, -3, -5)  # it grows while it is held
+
+    @staticmethod
+    def _colour_at(part: float) -> QColor:
+        return QColor.fromHsv(round(part * 359), 255, 255)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect()
-        grad = QLinearGradient(0, 0, rect.width(), 0)
-        for i in range(7):
-            grad.setColorAt(i / 6, QColor.fromHsv((i * 60) % 360, 255, 255))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(grad)
-        painter.drawRoundedRect(rect, 4, 4)
-        x = int(self._hue / 359 * max(rect.width() - 1, 1))
-        cy = rect.height() // 2
-        painter.setPen(QPen(Qt.GlobalColor.white, 2))
-        painter.setBrush(QColor.fromHsv(self._hue, 255, 255))
-        painter.drawEllipse(x - 7, cy - 7, 14, 14)
+        if not self.isEnabled():
+            painter.setOpacity(0.4)
+        self._draw_colour_slider(painter, 'hue', self._track(), self._colour_at)
 
     def _set_from_x(self, x):
-        hue = max(0, min(359, round(x / max(self.width() - 1, 1) * 359)))
+        hue = round(self._part_at(self._track(), x) * 359)
         if hue != self._hue:
             self._hue = hue
             self.update()
             self.hue_changed.emit(self._hue)
 
     def mousePressEvent(self, e):
-        self._set_from_x(e.position().x())
+        if e.button() == Qt.MouseButton.LeftButton:
+            with self._gliding():
+                self._hold_slider('hue')
+                self._set_from_x(e.position().x())
 
     def mouseMoveEvent(self, e):
-        if e.buttons() & Qt.MouseButton.LeftButton:
+        if self.sliding:
             self._set_from_x(e.position().x())
+
+    def mouseReleaseEvent(self, e):
+        self._let_go()
 
 
 class ButtonEditWidget(QWidget):
@@ -557,8 +571,8 @@ class ButtonEditWidget(QWidget):
         self.color_picker_container.setObjectName("colorPickerPill")
         self.color_picker_container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         picker_layout = QVBoxLayout(self.color_picker_container)
-        picker_layout.setContentsMargins(10, 10, 10, 10)
-        picker_layout.setSpacing(8)
+        picker_layout.setContentsMargins(10, 5, 10, 10)
+        picker_layout.setSpacing(3)
 
         self.hue_slider = HueSlider()
         picker_layout.addWidget(self.hue_slider)

@@ -123,7 +123,7 @@ def open_light(qtbot, state='on', tile_type='switch', **attrs):
 def slide(qtbot, o, name, part):
     """Press on a slider at 0 to 1 and let go."""
     track = o._tracks[name]
-    x = round(track.x() + ov._KNOB + part * (track.width() - 2 * ov._KNOB))
+    x = round(track.x() + ov.KNOB + part * (track.width() - 2 * ov.KNOB))
     qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=QPoint(x, track.center().y()))
     qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=QPoint(x, track.center().y()))
     assert not o.grab().isNull()
@@ -280,6 +280,35 @@ def test_closing_a_card_lets_go_of_its_slider(qtbot):
         assert got == [] and not o.sliding and getattr(o, '_targets', None) == targets
 
 
+def test_second_drag_starts_where_the_knob_is(qtbot):
+    o, _ = open_light(qtbot, brightness=0)
+    slide(qtbot, o, 'level', 0.1)
+    o._own_timer.timeout.emit()
+    o.update_state({'state': 'on', 'attributes': {'brightness': 255}})
+    o._own_timer.timeout.emit()
+    still(qtbot, o)
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=o._tracks['level'].center())
+    assert o._parts['level'] < 0.6 and o._shown_part('level') > 0.9
+
+
+def test_fan_goes_to_the_nearest_of_its_speeds(qtbot):
+    o, got = open_light(qtbot, 'on', 'fan', percentage=33, percentage_step=100 / 3)
+    track = o._tracks['level']
+    for part, percent in ((0.6, 66), (0.98, 100), (0.4, 33), (0.1, 0)):  # not 67: that would be the third speed
+        got.clear()
+        slide(qtbot, o, 'level', part)
+        assert got == [('level', percent)] and o._parts['level'] == percent / 100
+        assert o._on is (percent > 0)
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=track.center())
+    still(qtbot, o)
+    assert o._shown_part('level') == o._part_at(track, track.center().x())  # the knob is under the mouse
+
+
+def test_fan_without_speeds_has_only_its_power_button(qtbot):
+    o, _ = open_light(qtbot, 'on', 'fan')
+    assert not o._tracks and not o._btn_power.isNull() and o._states()[0] == 'On'
+
+
 def test_next_light_opens_at_rest(qtbot):
     o, _ = open_light(qtbot, brightness=255)
     pos = o._tracks['level'].center() - QPoint(100, 0)
@@ -310,7 +339,7 @@ def test_number_knob_is_under_the_mouse_and_settles_on_a_step(qtbot):
 
 def pixel_at_knob(o, name):
     track = o._tracks[name]
-    x = track.x() + ov._KNOB + o._shown_part(name) * (track.width() - 2 * ov._KNOB)
+    x = track.x() + ov.KNOB + o._shown_part(name) * (track.width() - 2 * ov.KNOB)
     return o.grab().toImage().pixelColor(round(x), track.center().y())
 
 
@@ -330,9 +359,9 @@ def test_held_knob_has_the_colour_that_is_sent(qtbot):
 
 
 def test_colour_of_white_light():
-    whites = [ov._white_of(kelvin) for kelvin in range(1500, 10001, 250)]
+    whites = [ov.white_of(kelvin) for kelvin in range(1500, 10001, 250)]
     assert all(a.blue() <= b.blue() for a, b in zip(whites, whites[1:], strict=False))
-    candle, day = ov._white_of(2000), ov._white_of(6500)
+    candle, day = ov.white_of(2000), ov.white_of(6500)
     assert candle.red() == 255 and candle.red() > candle.green() > candle.blue()
     assert min(day.getRgb()) >= 245
 
@@ -368,11 +397,14 @@ def test_power_button(qtbot):
         ('curtain', 'closed', {}, 'Closed', 100),
         ('media_player', 'playing', {'volume_level': 0.35}, '35%', 1.0),
         ('media_player', 'off', {}, '0%', 1.0),
+        ('fan', 'on', {'percentage': 40, 'percentage_step': 1.0}, 'On · 40%', 100),
+        ('fan', 'off', {'percentage': 0, 'percentage_step': 100 / 3}, 'Off', 100),
+        ('fan', 'on', {'percentage': None}, 'On', 100),  # it runs a preset
     ],
 )
-def test_cover_and_volume_have_one_slider(qtbot, tile_type, state, attrs, text, value):
+def test_cover_fan_and_volume_have_one_slider(qtbot, tile_type, state, attrs, text, value):
     o, got = open_light(qtbot, state, tile_type, **attrs)
-    assert o._states()[0] == text and list(o._tracks) == ['level'] and o._btn_power.isNull()
+    assert o._states()[0] == text and list(o._tracks) == ['level'] and o._btn_power.isNull() is (tile_type != 'fan')
     slide(qtbot, o, 'level', 1.0)
     assert got == [('level', value)]
 

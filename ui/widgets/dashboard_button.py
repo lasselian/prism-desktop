@@ -1604,8 +1604,7 @@ class DashboardButton(QFrame):
             if entity_id.startswith('light.'):
                 self._ignore_release = True
                 self.dimmer_requested.emit(self.slot, rect)
-        elif btn_type == 'curtain':
-            # Long press on curtain -> Position slider (uses same dimmer overlay)
+        elif btn_type in ('curtain', 'fan'):
             self._ignore_release = True
             self.dimmer_requested.emit(self.slot, rect)
         elif btn_type == 'climate':
@@ -1720,13 +1719,13 @@ class DashboardButton(QFrame):
         return True
 
     def card_button_rect(self) -> QRect:
-        """Where the button for a light's or a cover's card is: a click on the rest of the tile switches it.
+        """Where the button for a light's, a cover's or a fan's card is: a click on the rest of the tile switches it.
 
         A 1x1 has no room for one; there the card opens when the tile is held.
         """
         size, btn_type = 30, self.config.get('type', 'switch')
-        if btn_type == 'curtain':
-            adjustable = 'current_position' in self._attributes
+        if btn_type in ('curtain', 'fan'):
+            adjustable = {'curtain': 'current_position', 'fan': 'percentage'}[btn_type] in self._attributes
         else:
             adjustable = btn_type == 'switch' and self.config.get('entity_id', '').startswith('light.')
             adjustable = adjustable and self._attributes.get('supported_color_modes') != ['onoff']

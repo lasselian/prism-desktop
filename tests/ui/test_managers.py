@@ -253,6 +253,7 @@ def test_dimmer_ignores_missing_config_or_entity(dash, om):
         ('switch', 'warmth', 2700, 'light.turn_on', {'color_temp_kelvin': 2700}),
         ('switch', 'hue', [120, 100], 'light.turn_on', {'hs_color': [120, 100]}),
         ('curtain', 'level', 30, 'cover.set_cover_position', {'position': 30}),
+        ('fan', 'level', 66, 'fan.set_percentage', {'percentage': 66}),
         ('media_player', 'level', 0.25, 'media_player.volume_set', {'volume_level': 0.25}),
     ],
 )
@@ -288,9 +289,12 @@ def test_power_button_switches_the_light_and_drops_what_was_waiting(om, emitted)
     om.on_dimmer_power_changed(False)
     om.process_pending_dimmer()
     om.on_dimmer_power_changed(True)
+    om._active_dimmer_entity = 'fan.a'
+    om.on_dimmer_power_changed(True)
     assert [(c['service'], c['entity_id']) for c in emitted] == [
         ('light.turn_off', 'light.a'),
         ('light.turn_on', 'light.a'),
+        ('fan.turn_on', 'fan.a'),
     ]
 
 

@@ -74,7 +74,7 @@ class ServiceDispatcher:
         if handler is not None:
             return handler(config, entity_id)
         if config.get('action') == 'set_input_number':
-            return 'input_number', 'set_value', entity_id, {'value': config.get('value', 0.0)}
+            return entity_id.split('.')[0], 'set_value', entity_id, {'value': config.get('value', 0.0)}
         return 'homeassistant', 'toggle', entity_id, {}
 
     async def _lock(self, config: dict, entity_id: str) -> ServiceCall | None:

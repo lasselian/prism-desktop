@@ -55,6 +55,10 @@ def last_call(ha):
             ("input_number", "set_value", "input_number.a", {"value": 4.5}),
         ),
         (
+            {"entity_id": "number.a", "type": "input_number", "action": "set_input_number", "value": 4.5},
+            ("number", "set_value", "number.a", {"value": 4.5}),
+        ),
+        (
             {"entity_id": "input_number.a", "action": "set_input_number"},
             ("input_number", "set_value", "input_number.a", {"value": 0.0}),
         ),

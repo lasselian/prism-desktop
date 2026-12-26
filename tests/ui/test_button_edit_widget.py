@@ -1,7 +1,8 @@
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QColor
 
+from core.localization_manager import init_localization
 from ui.button_edit_widget import DEFAULT_COLOR, ButtonEditWidget, HueSlider
 from ui.theme_manager import ThemeManager
 
@@ -388,6 +389,29 @@ def test_hue_slider_maps_x_to_hue(qtbot):
     assert not s.grab().isNull()
 
 
+@pytest.mark.parametrize("language,ends", [('en', [0, 359]), ('he', [359, 0])])
+def test_hue_slider_is_held_by_the_left_button_only(qtbot, language, ends):
+    init_localization(language)
+    try:
+        s = HueSlider()
+        qtbot.addWidget(s)
+        s.resize(300, 30)
+        s.set_hue(180)
+        got = []
+        s.hue_changed.connect(got.append)
+        qtbot.mousePress(s, Qt.MouseButton.RightButton, pos=QPoint(5, 15))
+        assert got == [] and not s.sliding
+        for x in (5, 295):
+            qtbot.mousePress(s, Qt.MouseButton.LeftButton, pos=QPoint(x, 15))
+            assert s.sliding and not s.grab().isNull()
+            qtbot.mouseRelease(s, Qt.MouseButton.LeftButton, pos=QPoint(x, 15))
+        assert got == ends and not s.sliding
+        s.setEnabled(False)
+        assert not s.grab().isNull()
+    finally:
+        init_localization('en')
+
+
 def test_content_height_positive(make):
     assert make().get_content_height() > 0
 
@@ -419,10 +443,11 @@ def rows_shown(w):
         ('temp', 'sensor.temp', 'widget', 'Temp'),
         ('print', 'sensor.print_state', 'widget', 'Print state'),
         ('hall', 'climate.hall', 'climate', 'Hall'),
+        ('charge', 'number.limit', 'input_number', 'Charge limit'),
     ],
 )
 def test_adding_by_search_fills_in_the_tile(make, qtbot, text, entity_id, btn_type, label):
-    w = make()
+    w = make(entities=[*ENTITIES, {'entity_id': 'number.limit', 'attributes': {'friendly_name': 'Charge limit'}}])
     assert w.form_page.isHidden() and w.save_btn.isHidden()
     pick(w, qtbot, text)
     assert not w.form_page.isHidden() and w.picker.isHidden()

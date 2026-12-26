@@ -205,7 +205,7 @@ class DashboardButtonPainter:
             _draw_sun(painter, button)
         elif btn_type == 'input_number':
             _draw_round_buttons(painter, button, button.stepper_rects(), (get_icon('minus'), Icons.PLUS))
-        elif btn_type in ('switch', 'curtain'):
+        elif btn_type in ('switch', 'curtain', 'fan'):
             card = button.card_button_rect()
             _draw_round_buttons(painter, button, () if card.isNull() else (card,), (get_icon('tune-variant'),))
         elif button.dial is not None:

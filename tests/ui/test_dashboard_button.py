@@ -276,8 +276,9 @@ def test_lock_configured_action_wins(make):
     assert make()._lock_resolve_action() is None
 
 
-def test_long_press_light_requests_dimmer(make, qtbot):
-    b = make({'type': 'switch', 'entity_id': 'light.k'})
+@pytest.mark.parametrize("btn_type,entity_id", [('switch', 'light.k'), ('fan', 'fan.k')])
+def test_long_press_opens_the_card_without_switching(make, qtbot, btn_type, entity_id):
+    b = make({'type': btn_type, 'entity_id': entity_id})
     got = []
     b.dimmer_requested.connect(lambda *a: got.append(a))
     clicked = []
@@ -299,6 +300,8 @@ def test_long_press_light_requests_dimmer(make, qtbot):
         ('switch.k', 'switch', (2, 1), 'on', {}, False),
         ('cover.k', 'curtain', (2, 2), 'open', {'current_position': 40}, True),
         ('cover.k', 'curtain', (2, 1), 'open', {}, False),  # a garage door
+        ('fan.k', 'fan', (2, 1), 'off', {'percentage': 0}, True),
+        ('fan.k', 'fan', (2, 1), 'on', {}, False),  # it has one speed
     ],
 )
 def test_button_that_opens_the_card(make, qtbot, entity_id, btn_type, span, state, attrs, has_button):

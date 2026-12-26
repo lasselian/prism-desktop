@@ -47,7 +47,7 @@ ENTITY_DOMAINS = {
     'automation': {'automation'},
     'switch': {'light', 'switch', 'input_boolean', 'button', 'input_button'},
     'widget': {'sensor', 'binary_sensor', 'number'},
-    'input_number': {'input_number'},
+    'input_number': {'input_number', 'number'},  # after 'widget': a number is a tile that can set it
     'climate': {'climate'},
     'curtain': {'cover'},
     'fan': {'fan'},

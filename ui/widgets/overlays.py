@@ -20,7 +20,6 @@ from PyQt6.QtGui import (
     QFont,
     QFontMetrics,
     QPainter,
-    QLinearGradient,
     QPainterPath,
 )
 from ui.icons import get_icon, get_icon_for_type, get_mdi_font, Icons, weather_font, weather_icon
@@ -38,6 +37,7 @@ from ui.widgets.dashboard_button_painter import (
     shade_picture,
 )
 from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, state_tone
+from ui.widgets.sliders import KNOB, SliderMotion, white_of
 
 # ── Shared Overlay Animation Constants ──────────────────────────────
 CONTENT_FROM = 0.9  # the content fades in once an opening card is this far
@@ -233,7 +233,7 @@ MARGIN = 16
 HEADER_BOTTOM = 58  # where a card's own content starts
 
 
-class CardOverlay(BaseOverlay):
+class CardOverlay(SliderMotion, BaseOverlay):
     """A card that opens from a tile: the tile's icon, name and state in words, a close button, and controls.
 
     Everything that can be clicked gets its rect while it is painted. _begin() clears those rects first, so a
@@ -252,13 +252,7 @@ class CardOverlay(BaseOverlay):
         self._press_scale = 1.0
         self._press_anim = QPropertyAnimation(self, b"press_scale_prop")
         self._press_anim.finished.connect(self._on_press_anim_finished)
-        self.sliding = ''  # the slider under the mouse
-        self._behind = {}  # how far each slider was from its value when that changed
-        self._glide = 0.0  # how much of that is left
-        self._glide_anim = QPropertyAnimation(self, b"glide")
-        self._gripped = ''  # the slider that is held, or was last
-        self._grip = 0.0
-        self._grip_anim = QPropertyAnimation(self, b"grip")
+        self._init_sliders()
 
     # ── Mouse ──
 
@@ -270,24 +264,6 @@ class CardOverlay(BaseOverlay):
         self.update()
 
     press_scale_prop = pyqtProperty(float, get_press_scale, set_press_scale)
-
-    def get_glide(self):
-        return self._glide
-
-    def set_glide(self, v):
-        self._glide = v
-        self.update()
-
-    glide = pyqtProperty(float, get_glide, set_glide)
-
-    def get_grip(self):
-        return self._grip
-
-    def set_grip(self, v):
-        self._grip = v
-        self.update()
-
-    grip = pyqtProperty(float, get_grip, set_grip)
 
     def _on_press_anim_finished(self):
         if self._press_scale < 1.0:
@@ -513,78 +489,17 @@ class CardOverlay(BaseOverlay):
 
     # ── Sliders ──
 
-    def _slider_parts(self) -> dict:
-        """The value of each slider by name, 0 to 1, or None for one without a value."""
-        return {}
-
-    def _rest_sliders(self):
-        """The card opens for something else: nothing of the last one is still moving."""
-        self._glide_anim.stop()
-        self._grip_anim.stop()
-        self._behind, self._glide, self._gripped, self._grip, self.sliding = {}, 0.0, '', 0.0, ''
-
-    @contextmanager
-    def _gliding(self):
-        """Sliders move to the values that the with-block sets. Under the mouse they are set without it, to keep up."""
-        old = dict(self._slider_parts())
-        shown = {name: self._shown_part(name) for name, part in old.items() if part is not None}
-        yield
-        new = self._slider_parts()
-        if new == old:
-            return
-        self._glide_anim.stop()
-        self._behind = {name: shown[name] - part for name, part in new.items() if part is not None and name in shown}
-        self._glide = 1.0
-        self._animate(self._glide_anim, 1.0, 0.0, motion.OPEN)
-
-    def _hold_slider(self, name: str):
-        start = self._grip_of(name)
-        self.sliding = self._gripped = name
-        self._animate(self._grip_anim, start, 1.0, motion.CHANGE)
-
-    def _let_go(self):
-        if self.sliding:
-            with self._gliding():
-                self.sliding = ''
-            self._animate(self._grip_anim, self._grip, 0.0, motion.OPEN, QEasingCurve.Type.OutBack)
-
     def close_morph(self):
         self._let_go()  # Escape, with the mouse still down
         super().close_morph()
 
-    @staticmethod
-    def _animate(anim, start: float, end: float, duration: int, curve=QEasingCurve.Type.OutCubic):
-        anim.stop()
-        anim.setDuration(duration)
-        anim.setEasingCurve(curve)
-        anim.setStartValue(start)
-        anim.setEndValue(end)
-        anim.start()
-
-    def _shown_part(self, name: str) -> float:
-        return max(0.0, min(1.0, self._slider_parts()[name] + self._behind.get(name, 0.0) * self._glide))
-
-    def _grip_of(self, name: str) -> float:
-        """0 to 1 while a slider is taken hold of; it springs back a little below 0."""
-        return self._grip if name == self._gripped else 0.0
-
-    @staticmethod
-    def _part_at(track: QRect, x: int) -> float:
-        """0 to 1: how far along a slider this is, from the side where reading starts."""
-        part = (x - track.x() - _KNOB) / max(1, track.width() - 2 * _KNOB)
-        return max(0.0, min(1.0, 1.0 - part if is_rtl() else part))
-
-    def _held_track(self, name: str, track: QRect) -> tuple[QRectF, float]:
-        """The slider as it is drawn, and how much its knob has grown; what reacts to the mouse keeps its size."""
-        grip = self._grip_of(name)
-        hover = 0.0 if self._hovered.isNull() or not self._hovered.contains(track) else 0.2
-        more = 2 * max(0.0, grip)
-        return QRectF(track).adjusted(-more, -more, more, more), hover + (1 - hover) * grip
+    def _rest_grip(self, track: QRect) -> float:
+        return 0.2 if self._hovered.contains(track) else 0.0
 
     def _draw_filled_slider(self, painter, name: str, track: QRect, color: str | None):
         shape, grown = self._held_track(name, track)
         done = QRectF(shape)
-        done.setWidth(2 * _KNOB + self._shown_part(name) * (shape.width() - 2 * _KNOB))
+        done.setWidth(2 * KNOB + self._shown_part(name) * (shape.width() - 2 * KNOB))
         if is_rtl():
             done.moveRight(shape.right())
         fill, ink = self._button_colors(color, strong=True)
@@ -594,41 +509,10 @@ class CardOverlay(BaseOverlay):
         painter.fillPath(whole, self._button_colors(None)[0])
         painter.fillPath(filled, fill)
         knob = QRectF(0, 0, 4 + 2 * grown, track.height() * (0.45 + 0.2 * grown))
-        knob.moveCenter(QPointF(done.left() + _KNOB if is_rtl() else done.right() - _KNOB, done.center().y()))
+        knob.moveCenter(QPointF(done.left() + KNOB if is_rtl() else done.right() - KNOB, done.center().y()))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(ink)
         painter.drawRoundedRect(knob, knob.width() / 2, knob.width() / 2)
-
-    def _draw_colour_slider(self, painter, name: str, track: QRect, colour_at, knob=True):
-        """A bar of quiet colours. Around the knob they are as the light will be, for as long as it is held."""
-        shape, grown = self._held_track(name, track)
-        first, last = QPointF(track.x() + _KNOB, 0), QPointF(track.right() - _KNOB, 0)
-        if is_rtl():
-            first, last = last, first
-        part = self._shown_part(name) if knob else None
-        true = max(0.0, min(1.0, self._grip_of(name))) if knob else 0.0
-        gradient = QLinearGradient(first, last)
-        for place in sorted({step / _COLOUR_STEPS for step in range(_COLOUR_STEPS + 1)} | {part or 0.0}):
-            near = max(0.0, 1 - abs(place - part) / _NEAR) if knob else 0.0
-            colour = colour_at(place)
-            gradient.setColorAt(place, _mix(_quiet(colour), colour, true * near * near * (3 - 2 * near)))
-        # A white end would melt into a white card.
-        painter.setPen(QColor(0, 0, 0, round(45 * true)) if self._is_light_bg() else Qt.PenStyle.NoPen)
-        painter.setBrush(gradient)
-        radius = min(10.0, shape.height() / 2)
-        painter.drawRoundedRect(shape, radius, radius)
-        if not knob:
-            return
-        handle = QRectF(0, 0, 6 + 16 * grown, track.height() - 6 + 14 * grown)
-        handle.moveCenter(QPointF(first.x() + part * (last.x() - first.x()), QRectF(track).center().y()))
-        painter.setPen(QColor(0, 0, 0, 110))
-        painter.setBrush(QColor('#ffffff'))
-        painter.drawRoundedRect(handle, handle.width() / 2, handle.width() / 2)
-        inside = handle.adjusted(3, 3, -3, -3)
-        if inside.width() > 1:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(colour_at(part))
-            painter.drawRoundedRect(inside, inside.width() / 2, inside.width() / 2)
 
     def _draw_row(self, painter, y: float, height: float, buttons, x: float = MARGIN) -> list[QRect]:
         """Buttons that fill the width from x on; each is (icon, label, colour, chosen). Returns their rects.
@@ -659,30 +543,6 @@ class CardOverlay(BaseOverlay):
 
 _ICON_W = 18 + 6  # an icon in a button and the gap to its label
 _ONE_LINE = 50  # a button higher than this has its label below the icon
-_KNOB = 12  # from the end of a slider to the middle of its knob there
-_NEAR = 0.35  # of a colour slider's length, on each side of the held knob, turns to the true colours
-_COLOUR_STEPS = 48  # colours in a bar; what is between them is mixed
-
-
-def _mix(one: QColor, other: QColor, part: float) -> QColor:
-    return QColor(*(round(a + (b - a) * part) for a, b in zip(one.getRgb()[:3], other.getRgb()[:3], strict=True)))
-
-
-def _quiet(colour: QColor) -> QColor:
-    """The true colours of a light would outshine the rest of the card."""
-    saturation = colour.hsvSaturationF()
-    return QColor.fromHsvF(max(0.0, colour.hsvHueF()), saturation * 0.4, 0.84 - 0.1 * saturation)
-
-
-def _white_of(kelvin: float) -> QColor:
-    """The colour of white light, by Tanner Helland's formula."""
-    heat = kelvin / 100
-    if heat <= 66:
-        red, green = 255, 99.4708 * math.log(heat) - 161.1196
-    else:
-        red, green = 329.6987 * (heat - 60) ** -0.13320, 288.1222 * (heat - 60) ** -0.07551
-    blue = 255 if heat >= 66 else 0 if heat <= 19 else 138.5177 * math.log(heat - 10) - 305.0448
-    return QColor(*(max(0, min(255, round(value))) for value in (red, green, blue)))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -694,7 +554,7 @@ _WHITE = 0.08  # of the colours is white, for a light that has no warmth to go b
 
 
 class DimmerOverlay(CardOverlay):
-    """A light's brightness, warmth and colour, a cover's position or a speaker's volume.
+    """A light's brightness, warmth and colour, a cover's position, a fan's speed or a speaker's volume.
 
     Only what the device can do is shown.
     """
@@ -754,10 +614,10 @@ class DimmerOverlay(CardOverlay):
         self._start_morph_animations(start_geo, target_geo)
 
     def _slider_parts(self) -> dict:
-        return self._parts
+        return {**self._parts, self.sliding: self._held_at} if self.sliding else self._parts
 
     @property
-    def _is_light(self) -> bool:
+    def _has_power(self) -> bool:
         return self._type not in ('curtain', 'media_player')
 
     # ── State ──
@@ -792,6 +652,8 @@ class DimmerOverlay(CardOverlay):
         percent = tile_text.percent(self._type, attrs)
         if self._type == 'curtain':
             return {'level': float(state == 'open') if percent is None else percent / 100}
+        if self._type == 'fan':
+            return {'level': (percent or 0) / 100 if state == 'on' else 0.0} if 'percentage' in attrs else {}
         modes = set(attrs.get('supported_color_modes') or ('brightness',))
         parts = {}
         if modes != {'onoff'}:
@@ -835,7 +697,7 @@ class DimmerOverlay(CardOverlay):
 
     def _warmth_colour(self, part: float) -> QColor:
         low, high = self._kelvins
-        return _white_of(low + part * (high - low))
+        return white_of(low + part * (high - low))
 
     # ── Mouse ──
 
@@ -852,8 +714,8 @@ class DimmerOverlay(CardOverlay):
             return
         name = next((name for name, track in self._tracks.items() if track.contains(pos)), None)
         if name:
-            self._hold_slider(name)
             with self._gliding():
+                self._hold_slider(name)
                 self._slide_to(pos.x())
 
     def mouseMoveEvent(self, event):
@@ -869,7 +731,12 @@ class DimmerOverlay(CardOverlay):
 
     def _slide_to(self, x: int):
         name = self.sliding
-        self._parts[name] = self._part_at(self._tracks[name], x)
+        self._held_at = part = self._part_at(self._tracks[name], x)
+        step = (self._state_obj.get('attributes') or {}).get('percentage_step')
+        if self._type == 'fan' and step:
+            # Rounded down as Home Assistant does it: 67% of a fan with three speeds would be the third.
+            part = min(100, int(round(part * 100 / step) * step + 1e-6)) / 100
+        self._parts[name] = part
         self._own.add(name)
         other = {'warmth': 'hue', 'hue': 'warmth'}.get(name)
         if other in self._parts:  # a light is either white or coloured
@@ -888,7 +755,7 @@ class DimmerOverlay(CardOverlay):
         state = self._state_obj.get('state')
         if self._type == 'curtain' and state in ('open', 'closed') and self._parts:
             state = 'open' if self._parts['level'] > 0 else 'closed'
-        elif self._is_light and state in ('on', 'off'):
+        elif self._has_power and state in ('on', 'off'):
             state = 'on' if self._on else 'off'
         word = tile_text.state_word(state)
         percent = round(self._parts.get('level', 0) * 100)
@@ -900,18 +767,18 @@ class DimmerOverlay(CardOverlay):
         painter = self._begin()
         if painter is None:
             return
-        light = self._is_light
-        color = self._color.name() if light and self._on else None
+        power = self._has_power
+        color = self._color.name() if power and self._on else None
         top = 0 if self._parts else (self.height() - 64) // 2  # the header alone is in the middle
         end = 0
-        if light and self._state_obj.get('state') in ('on', 'off'):
+        if power and self._state_obj.get('state') in ('on', 'off'):
             end = 36 + 12
             self._btn_power = self._place(self.width() - MARGIN - 28 - end, top + 14, 36, 36)
             self._draw_round(painter, self._btn_power, get_icon('power'), 20, color=color)
-        state = ('on' if self._on else 'off') if light else self._state_obj.get('state', 'unknown')
+        state = ('on' if self._on else 'off') if power else self._state_obj.get('state', 'unknown')
         icon = self._icon or get_icon_for_type(self._type, state)
         self._draw_header(painter, icon, self._text, self._states(), color, end=end, top=top)
-        self._draw_sliders(painter, lit=self._on or not light)
+        self._draw_sliders(painter, lit=self._on or not power)
         painter.end()
 
     def _draw_sliders(self, painter, lit: bool):
@@ -932,7 +799,9 @@ class DimmerOverlay(CardOverlay):
                 continue
             colour_at = self._hue_colour if name == 'hue' else self._warmth_colour
             painter.setOpacity(opacity * (1 if lit else 0.4))
-            self._draw_colour_slider(painter, name, track, colour_at, knob=lit and part is not None)
+            self._draw_colour_slider(
+                painter, name, track, colour_at, knob=lit and part is not None, outline=self._is_light_bg()
+            )
             painter.setOpacity(opacity)
 
 
@@ -1062,7 +931,6 @@ class NumberOverlay(StepperOverlay):
         self._state_obj = {}
         self._temperature_unit_preference = 'celsius'
         self._slider = QRect()
-        self._held_at = 0.0  # the value can only be at its steps, the knob is where the mouse is
 
     def _clear_rects(self):
         super()._clear_rects()
