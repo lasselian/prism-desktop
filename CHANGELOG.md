@@ -29,6 +29,7 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 ### Larger tiles show more
 
 - From 2x2, a weather tile has a picture of the weather outside, a thermostat has a dial with a dot at the temperature you set, and the sun tile shows the time of the next sunset or sunrise.
+- When the dashboard opens, the weather on a large tile moves for a few seconds: clouds drift, rain and snow fall, and stars twinkle. It stays still if you have turned animations off on your computer.
 - On tiles that are two rows tall, sensors, number tiles, 3D printers, lights, blinds and fans have their value in large type.
 - From 2x1, a light says how bright it is, a blind how far it is open and a fan how fast it runs.
 - Number tiles larger than 1x1 have **-** and **+** buttons you can always see. Before, two arrows appeared only under the mouse.
