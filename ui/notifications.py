@@ -101,16 +101,23 @@ def notify_design_restart(dashboard):
 
 
 def notify_new_design(dashboard, on_confirm, on_reject):
-    """Offered once to those who had Prism before the new design. It waits for an answer."""
-    dashboard.show_confirm(
-        t("notifications.new_design"),
-        on_confirm=on_confirm,
-        on_reject=on_reject,
-        confirm_text=t("notification_banner.try_it"),
-        cancel_text=t("notification_banner.not_now"),
-        icon="palette",
-        duration_ms=0,
-        key="design",
+    """Offered in Classic to those who had Prism before the new design. It waits for an answer."""
+    title, try_it = t("notifications.new_design"), t("notification_banner.try_it")
+    dashboard.notify(
+        Notice(
+            title,
+            duration_ms=0,
+            key="design",
+            guide=Guide(
+                pages=[(title, t("notifications.new_design_body"))],
+                skip_text=t("notification_banner.not_now"),
+                next_text=try_it,
+                done_text=try_it,
+            ),
+            showcase=True,
+            on_confirm=on_confirm,
+            on_reject=on_reject,
+        )
     )
 
 

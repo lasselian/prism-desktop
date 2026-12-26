@@ -2114,6 +2114,10 @@ class Dashboard(WindowMoveMixin, QWidget):
         if self._ignore_focus_loss or self._tile_dragging:
             return
 
+        notice = self.notice_center.current
+        if notice and notice.showcase:
+            return  # the offer of the new design waits for an answer
+
         if self.config.get('appearance', {}).get('pin_window', False):
             return
 

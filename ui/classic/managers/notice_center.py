@@ -280,14 +280,15 @@ class NoticeCenter(QObject):
             self._discard_one(self._queue.pop(self._overflow_index()))
 
     def _overflow_index(self) -> int:
-        """Oldest background toast, else oldest background question, else the newest notice."""
+        """Oldest background toast, else oldest background question, else the last in line. Never the offer of the
+        new design: dropping it would count as "no", for good."""
         for i, n in enumerate(self._queue):
             if not n.urgent and not n.is_confirm:
                 return i
         for i, n in enumerate(self._queue):
-            if not n.urgent:
+            if not n.urgent and not n.showcase:
                 return i
-        return len(self._queue) - 1
+        return max(i for i, n in enumerate(self._queue) if not n.showcase)
 
     def _discard(self, matches: Callable[[Notice], bool]):
         keep = []
@@ -518,7 +519,7 @@ class NoticeCenter(QObject):
             area = container.geometry()
         else:
             area = dash.rect().adjusted(ROOT_MARGIN, ROOT_MARGIN, -ROOT_MARGIN, -ROOT_MARGIN)
-        size = self.pill.size_for(max(160, area.width() - 2 * GRID_MARGIN_LEFT))
+        size = self.pill.size_for(max(160, area.width() - 2 * GRID_MARGIN_LEFT), area.height() - 2 * GRID_MARGIN_BOTTOM)
         x = area.x() + (area.width() - size.width()) // 2
         footer = self._footer
         if footer is not None and footer.isVisible():

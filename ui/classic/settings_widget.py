@@ -1719,7 +1719,6 @@ class SettingsWidget(QWidget):
                 'theme': theme_map.get(self.theme_combo.currentIndex(), 'system'),
                 'tray_position': tray_position_map.get(self.tray_position_combo.currentIndex(), 'bottom'),
                 'temperature_unit': temperature_unit_map.get(self.temperature_unit_combo.currentIndex(), 'celsius'),
-                'design': ('new', 'classic')[self.design_combo.currentIndex()],
                 'border_effect': self.border_effect_combo.currentText(),
                 'button_style': {0: 'Gradient', 1: 'Flat'}.get(self.button_style_combo.currentIndex(), 'Gradient'),
                 'show_dimming': self.show_dimming_check.isChecked(),
@@ -1732,6 +1731,11 @@ class SettingsWidget(QWidget):
                 'language': new_language,
             }
         )
+        design = ('new', 'classic')[self.design_combo.currentIndex()]
+        if (
+            design == 'new' or 'design' in self.config['appearance']
+        ):  # else Classic wasn't chosen: keep offering the new one
+            self.config['appearance']['design'] = design
         if not self.movable_window_check.isChecked():
             window_placement.clear_anchor(self.config)  # back next to the tray
 

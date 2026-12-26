@@ -6,18 +6,20 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt6.QtCore import QPoint, QRect
+from PyQt6.QtCore import QPoint, QRect, QTimeLine
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QLabel, QPushButton
 
 from core.localization_manager import init_localization
+from ui import motion
 from ui.button_edit_widget import ButtonEditWidget
 from ui.dashboard import Dashboard
+from ui.notifications import notify_new_design
 from ui.settings_widget import SettingsWidget
 from ui.theme_manager import ThemeManager
 from ui.tray_manager import TraySignals
 from ui.widgets.dashboard_button import _weather_huge_text
-from ui.widgets.notification_pill import Notice
+from ui.widgets.notification_pill import Notice, PillStyle
 
 
 @pytest.fixture
@@ -110,6 +112,79 @@ def test_settings_can_switch_to_the_new_design(qtbot, dash):
     settings.design_combo.setCurrentIndex(0)
     settings.save_settings()
     assert settings.config['appearance']['design'] == 'new'
+
+
+def test_settings_keep_offering_the_new_design_until_one_is_chosen(qtbot, dash):
+    settings = SettingsWidget({'appearance': {}}, dash.theme_manager)
+    qtbot.addWidget(settings)
+    settings.save_settings()  # something else was changed
+    assert 'design' not in settings.config['appearance']
+    settings.config['appearance']['design'] = 'new'  # chosen, and then back
+    settings.design_combo.setCurrentIndex(1)
+    settings.save_settings()
+    assert settings.config['appearance']['design'] == 'classic'
+
+
+@pytest.fixture
+def offer(dash, qtbot):
+    """The offer of the new design, on screen; answers has what the user said."""
+    dash.config = {'appearance': {}}
+    dash.answers = []
+
+    def show(dash=dash, room=True):
+        dash.notice_center.drawer.room_for = lambda h: room
+        dash.notice_center.dashboard_shown()
+        notify_new_design(dash, lambda: dash.answers.append('yes'), lambda: dash.answers.append('no'))
+        pill = dash.notice_center.pill
+        qtbot.waitUntil(lambda: pill.isVisible() and pill.get_reveal() == 1.0, timeout=5000)
+        return pill
+
+    return show
+
+
+def test_the_offer_keeps_the_window_open_until_it_is_answered(dash, offer, monkeypatch):
+    closed = []
+    monkeypatch.setattr(dash, 'close_animated', lambda: closed.append(1))
+    monkeypatch.setattr(dash, 'isActiveWindow', lambda: False)
+    pill = offer()
+    dash._ignore_focus_loss = False
+    dash._check_hide()
+    assert not closed and not dash.answers
+    pill.cancel_button.click()
+    dash._check_hide()
+    assert closed and dash.answers == ['no']
+
+
+def test_the_offer_is_not_pushed_out_by_other_notices(dash, offer):
+    offer()
+    center = dash.notice_center
+    center.dashboard_hidden()
+    for i in range(3 * center.MAX_QUEUE):
+        dash.notify(Notice(f"now {i}", urgent=True))
+        dash.notify(Notice(f"later {i}", confirm_text="Yes"))
+    assert not dash.answers and [n.key for n in center.queued].count('design') == 1
+    assert len(center.queued) == center.MAX_QUEUE
+
+
+@pytest.mark.parametrize("rows", [1, 2, 4])
+def test_the_buttons_of_the_offer_are_in_the_window_without_room_to_grow(offer, qtbot, rows):
+    small = Dashboard({'appearance': {}}, ThemeManager(), None, "1.0", rows=rows, cols=4)
+    qtbot.addWidget(small)
+    small.show()
+    pill = offer(small, room=False)
+    for button in (pill.cancel_button, pill.confirm_button):
+        assert small.rect().contains(QRect(button.mapTo(small, QPoint(0, 0)), button.size()))
+
+
+def test_the_offer_moves_once_and_not_without_animations(dash, offer, monkeypatch, qtbot):
+    dash.notice_center.pill._show_time.setDuration(200)
+    pill = offer()
+    qtbot.waitUntil(lambda: pill._show_time.currentValue() == 1.0, timeout=3000)
+    assert pill._show_time.state() == QTimeLine.State.NotRunning
+    monkeypatch.setattr(motion, 'decorate', False)
+    pill.apply(pill.notice, PillStyle())
+    pill.start_countdown()
+    assert pill._show_time.currentValue() == 1.0 and pill._show_time.state() == QTimeLine.State.NotRunning
 
 
 def test_everything_the_app_uses_is_there(dash):

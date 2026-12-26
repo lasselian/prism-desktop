@@ -10,7 +10,7 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 
 ![The same tiles in the New design and in Classic](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/new-and-classic.png)
 
-- Updating doesn't change how Prism looks. It asks once whether you want to try the new design. New installs start with it.
+- Updating doesn't change how Prism looks. A card shows you a few tiles of the new design and waits until you choose **Try it** or **Not now**. New installs start with the new design.
 - Switch between **New** and **Classic** at any time under *Settings > Appearance > Design*. The change takes a restart.
 - The tiles, cards, border effects and tile search described below belong to the new design. Signing in with the browser, Arabic and the fixes are in both.
 

@@ -24,6 +24,7 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     QSize,
+    QTimeLine,
     QVariantAnimation,
     pyqtProperty,
     pyqtSignal,
@@ -41,7 +42,10 @@ from PyQt6.QtWidgets import (
 
 from core.localization_manager import t
 from core.utils import SYSTEM_FONT
+from ui import motion
 from ui.icons import get_icon, get_mdi_font
+from ui.visuals import new_design
+from ui.visuals.dashboard_effects import draw_border
 
 RADIUS = 10
 SHADOW = 12  # px the shadow reaches past the pill
@@ -53,6 +57,9 @@ MIN_WIDTH = 240
 GUIDE_GAP = 6  # between the rows of a guide
 DOT = 6  # step dot diameter
 DOT_PITCH = 10
+SHOWCASE_PAD = 14
+SHOWCASE_BUTTON_H = 34
+SHOWCASE_GAP = 8  # above the buttons, on top of GUIDE_GAP
 
 KINDS = ("info", "success", "warning", "error")
 _KIND_ICONS = {
@@ -110,6 +117,7 @@ class Notice:
     on_confirm: Callable[[], None] | None = None
     on_reject: Callable[[], None] | None = None
     guide: Guide | None = None
+    showcase: bool = False  # the offer of the new design: a guide of one page with moving tiles above it
     shown_at: float = field(default=0.0, compare=False)
 
     @property
@@ -258,6 +266,13 @@ class NotificationPill(QWidget):
         self._countdown.valueChanged.connect(self._on_countdown)
         self._countdown.finished.connect(self._on_timeout)
 
+        # The tiles and the border of the offer. They move once each time it is shown and then rest: the window's shadow
+        # makes Qt draw the whole window again for each frame.
+        self._show_time = QTimeLine(motion.SKY, self)
+        self._show_time.setUpdateInterval(50)
+        self._show_time.setEasingCurve(QEasingCurve.Type.Linear)
+        self._show_time.valueChanged.connect(lambda _: self.update())
+
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(PAD_LEFT, PAD_V, PAD_RIGHT, PAD_V)
         self._layout.setSpacing(SPACING)
@@ -335,6 +350,14 @@ class NotificationPill(QWidget):
         secondary.setAlphaF(0.72)
         secondary_css = secondary.name(QColor.NameFormat.HexArgb)
 
+        self._show_time.stop()
+        self._show_time.setCurrentTime(0 if motion.decorate else self._show_time.duration())
+        if notice.showcase:
+            self._show_tiles(True)
+        else:
+            self._layout.setContentsMargins(PAD_LEFT, PAD_V, PAD_RIGHT, PAD_V)
+        self._guide_foot.setContentsMargins(0, SHOWCASE_GAP if notice.showcase else 0, 0, 0)
+
         guide = notice.guide
         self._guide_box.setVisible(guide is not None)
         self.icon_label.setVisible(guide is None)
@@ -384,11 +407,20 @@ class NotificationPill(QWidget):
         self._progress = 0.0
         self.update()
 
+    def _show_tiles(self, on: bool):
+        self._tiles_h = new_design.HEIGHT + SHOWCASE_PAD if on else 0
+        self._layout.setContentsMargins(SHOWCASE_PAD, SHOWCASE_PAD + self._tiles_h, SHOWCASE_PAD, SHOWCASE_PAD)
+
     def _apply_guide(self, guide: Guide, style: PillStyle, accent: str, glyph: str, mdi: QFont, secondary_css: str):
         title, text = guide.pages[guide.page]
         self.guide_icon.setFont(mdi)
         self.guide_icon.setText(glyph)
         self.guide_icon.setStyleSheet(f"color: {accent}; background: transparent;")
+        showcase = self.notice.showcase
+        self.guide_icon.setVisible(not showcase)
+        self.guide_title.setFont(QFont(SYSTEM_FONT, 15 if showcase else 11, QFont.Weight.DemiBold))
+        for label in (self.guide_title, self.guide_body):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter if showcase else Qt.AlignmentFlag.AlignVCenter)
         self.guide_title.setText(title)
         self.guide_title.setStyleSheet(f"color: {style.text}; background: transparent;")
         self.guide_body.setText(text)
@@ -399,18 +431,29 @@ class NotificationPill(QWidget):
             if widget is not None:
                 widget.deleteLater()
         last = guide.page == len(guide.pages) - 1
-        self._guide_foot.addWidget(
-            _StepDots(len(guide.pages), guide.page, style.dark), 0, Qt.AlignmentFlag.AlignVCenter
-        )
-        self._guide_foot.addStretch(1)
+        if not showcase:
+            self._guide_foot.addWidget(
+                _StepDots(len(guide.pages), guide.page, style.dark), 0, Qt.AlignmentFlag.AlignVCenter
+            )
+            self._guide_foot.addStretch(1)
         self.cancel_button = _PillButton(guide.skip_text, style, color=secondary_css)
         self.cancel_button.clicked.connect(lambda: self.leave("reject"))
         self.confirm_button = _PillButton(
             guide.done_text if last else guide.next_text, style, fill="#2f7de1" if style.dark else "#1f6fd1"
         )
         self.confirm_button.clicked.connect(self._guide_next)
+        if showcase:
+            self.cancel_button.setFixedHeight(SHOWCASE_BUTTON_H)
+            self.confirm_button.setFixedHeight(SHOWCASE_BUTTON_H)
+            self.confirm_button.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.DemiBold))
+            fill = "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {}, stop:1 {})"
+            self.confirm_button.setStyleSheet(
+                f"QPushButton {{ background: {fill.format('#0069d9', '#8a2be2')}; color: #ffffff; border: none;"
+                f" border-radius: 8px; }}"
+                f"QPushButton:hover {{ background: {fill.format('#0078f0', '#9b45ee')}; }}"
+            )
         self._guide_foot.addWidget(self.cancel_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._guide_foot.addWidget(self.confirm_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._guide_foot.addWidget(self.confirm_button, int(showcase), Qt.AlignmentFlag.AlignVCenter)
 
     def _guide_next(self):
         guide = self.notice.guide if self.notice else None
@@ -423,9 +466,13 @@ class NotificationPill(QWidget):
             self.leave("confirm")
 
     def _guide_height(self, width: int) -> int:
-        text_w = max(40, width - PAD_LEFT - PAD_RIGHT - ICON_W - SPACING)
         for label in (self.guide_title, self.guide_body):
             label.ensurePolished()
+        if self.notice.showcase:
+            text_w = max(40, width - 2 * SHOWCASE_PAD)
+            text_h = self.guide_title.heightForWidth(text_w) + self.guide_body.heightForWidth(text_w)
+            return SHOWCASE_PAD * 2 + self._tiles_h + text_h + GUIDE_GAP * 2 + SHOWCASE_GAP + SHOWCASE_BUTTON_H
+        text_w = max(40, width - PAD_LEFT - PAD_RIGHT - ICON_W - SPACING)
         title_h = max(self.guide_title.heightForWidth(text_w), ICON_W)
         body_h = self.guide_body.heightForWidth(text_w)
         return PAD_V * 2 + title_h + GUIDE_GAP + body_h + GUIDE_GAP + CONTROL_H
@@ -448,8 +495,15 @@ class NotificationPill(QWidget):
             label_h = self.label.fontMetrics().height()
         return max(label_h, CONTROL_H) + PAD_V * 2
 
-    def size_for(self, max_width: int) -> QSize:
-        """Width that fits the message on one line if it can, else `max_width` with wrapping."""
+    def size_for(self, max_width: int, max_height: int = 10_000) -> QSize:
+        """Width that fits the message on one line if it can, else `max_width` with wrapping.
+
+        The offer of the new design leaves out its tiles if it would get taller than `max_height`: its buttons
+        have to stay in the window."""
+        if self.notice is not None and self.notice.showcase:
+            self._show_tiles(True)
+            if self._guide_height(max_width) > max_height:
+                self._show_tiles(False)
         if self.notice is not None and self.notice.guide is not None:
             return QSize(max_width, self._guide_height(max_width))
         self.label.ensurePolished()
@@ -461,6 +515,8 @@ class NotificationPill(QWidget):
 
     def start_countdown(self):
         self._countdown.stop()
+        if self.notice and self.notice.showcase and motion.decorate:
+            self._show_time.start()
         duration = self.notice.duration_ms if self.notice else 0
         if duration > 0:
             self._countdown.setDuration(duration)
@@ -544,6 +600,7 @@ class NotificationPill(QWidget):
     def freeze(self):
         """Stop the countdown and any motion, leaving the pill as it looks now."""
         self._countdown.stop()
+        self._show_time.stop()
         self._reveal_anim.stop()
         self._slide_anim.stop()
         self._fade_then = None
@@ -594,6 +651,7 @@ class NotificationPill(QWidget):
 
     def vanish(self):
         """Hide at once, without reporting anything."""
+        self._show_time.stop()
         self._reveal_anim.stop()
         self._slide_anim.stop()
         self._countdown.stop()
@@ -689,6 +747,14 @@ class NotificationPill(QWidget):
         p.setPen(QPen(border, 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
+
+        if self.notice and self.notice.showcase:
+            phase = self._show_time.currentValue()
+            if self._tiles_h:
+                tiles = QRectF(SHOWCASE_PAD, SHOWCASE_PAD, self.width() - 2 * SHOWCASE_PAD, new_design.HEIGHT)
+                new_design.draw_new_design(p, tiles, phase, self._style.dark)
+            # Up to 0.8 the border turns; after that it would fade out, but it stays.
+            draw_border(p, "Aurora Borealis", body.adjusted(0.5, 0.5, -0.5, -0.5), 0.8 * phase, RADIUS)
 
         if self._progress > 0.0 and self.notice:
             kind = self.notice.kind if self.notice.kind in KINDS else "info"
