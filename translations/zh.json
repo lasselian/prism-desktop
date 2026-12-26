@@ -171,6 +171,7 @@
   "button_editor.color.gray": "灰色",
   "button_editor.color.sensor_gray": "传感器灰",
   "button_editor.color.custom_tooltip": "自定义颜色",
+  "button_editor.own_color_tooltip": "关闭：制热时为橙色，制冷时为蓝绿色。开启：温控器开启时显示你选择的颜色。",
   "button_editor.color.save_swatch_tooltip": "保存为色板",
   "button_editor.keys_label": "按键：",
   "button_editor.decimals_label": "小数位：",

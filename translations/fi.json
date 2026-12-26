@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Harmaa",
   "button_editor.color.sensor_gray": "Sensorin harmaa",
   "button_editor.color.custom_tooltip": "Mukautettu väri",
+  "button_editor.own_color_tooltip": "Pois: oranssi lämmitettäessä, sinivihreä jäähdytettäessä. Päällä: valitsemasi väri aina, kun termostaatti on päällä.",
   "button_editor.color.save_swatch_tooltip": "Tallenna värimallina",
   "button_editor.keys_label": "Näppäimet:",
   "button_editor.decimals_label": "Desimaalit:",

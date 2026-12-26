@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Grå",
   "button_editor.color.sensor_gray": "Sensorgrå",
   "button_editor.color.custom_tooltip": "Egendefinert farge",
+  "button_editor.own_color_tooltip": "Av: oransje under oppvarming, blågrønn under kjøling. På: fargen du velger, når termostaten er på.",
   "button_editor.color.save_swatch_tooltip": "Lagre som fargeprøve",
   "button_editor.keys_label": "Taster:",
   "button_editor.decimals_label": "Desimaler:",

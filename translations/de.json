@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Grau",
   "button_editor.color.sensor_gray": "Sensorgrau",
   "button_editor.color.custom_tooltip": "Benutzerdefinierte Farbe",
+  "button_editor.own_color_tooltip": "Aus: orange beim Heizen, blaugrün beim Kühlen. Ein: die gewählte Farbe, solange das Thermostat eingeschaltet ist.",
   "button_editor.color.save_swatch_tooltip": "Als Farbfeld speichern",
   "button_editor.keys_label": "Tasten:",
   "button_editor.decimals_label": "Dezimalstellen:",

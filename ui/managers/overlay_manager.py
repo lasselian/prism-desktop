@@ -722,6 +722,7 @@ class OverlayManager(QObject):
             color=accent_color,
             base_color=base_color,
             current_state=current_state,
+            own_color=config.get('own_color', False),
         )
         self.climate_timer.start()
 

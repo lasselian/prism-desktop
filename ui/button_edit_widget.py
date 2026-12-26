@@ -129,6 +129,7 @@ class ButtonEditWidget(QWidget):
         'entry_animation': {'widget', 'sun'},
         'show_album_art': {'media_player'},
         'animated_bg': {'media_player'},
+        'own_color': {'climate'},
         'camera_mode': {'camera'},
         'camera_size': {'camera'},
         'printer_state_entity': {'3d_printer'},
@@ -480,6 +481,12 @@ class ButtonEditWidget(QWidget):
         self.form.addRow(t("button_editor.icon_label"), self.icon_input)
         self.icon_label = self.form.labelForField(self.icon_input)
 
+        # Climate: a color of its own, instead of one for heating and one for cooling
+        self.own_color_toggle = ToggleSwitch(t("button_editor.color.custom_tooltip"))
+        self.own_color_toggle.setToolTip(t("button_editor.own_color_tooltip"))
+        self.own_color_toggle.toggled.connect(self._on_own_color_toggled)
+        self.form.addRow("", self.own_color_toggle)
+
         # Color Picker
         color_widget = QWidget()
         color_outer_layout = QVBoxLayout(color_widget)
@@ -725,8 +732,11 @@ class ButtonEditWidget(QWidget):
     def _apply_short_form(self):
         self.form.setRowVisible(self.more_btn, self._short_form)
         if self._short_form:
-            keep = [self.form.getWidgetPosition(w)[0] for w in (self.label_input, self.color_widget, self.more_btn)]
-            for row in set(range(self.form.rowCount())) - set(keep):
+            shown = [self.label_input, self.color_widget, self.more_btn]
+            if self._current_type() == 'climate':
+                shown.append(self.own_color_toggle)
+            keep = {self.form.getWidgetPosition(w)[0] for w in shown}
+            for row in set(range(self.form.rowCount())) - keep:
                 self.form.setRowVisible(row, False)
 
     def populate_entities(self):
@@ -859,6 +869,14 @@ class ButtonEditWidget(QWidget):
 
         self.size_changed.emit()
 
+    def _on_own_color_toggled(self, own: bool):
+        if self._current_type() == 'climate':
+            self.color_widget.setVisible(own)
+            self.color_label.setVisible(own)
+            if not own:
+                self.select_color(DEFAULT_COLOR)  # an idle thermostat's dial has it too
+            self.size_changed.emit()
+
     def on_type_changed(self, index):
         current_type = self.TYPE_DEFINITIONS[index][1] if 0 <= index < len(self.TYPE_DEFINITIONS) else 'switch'
 
@@ -949,6 +967,10 @@ class ButtonEditWidget(QWidget):
         # Color Option Visibility
         # Remove for Weather, Camera, Sun, and pin_window (color is not applicable)
         show_color = current_type not in ['weather', 'camera', 'sun', 'pin_window']
+        is_climate = current_type == 'climate'
+        self.form.setRowVisible(self.own_color_toggle, is_climate)
+        if is_climate:
+            show_color = self.own_color_toggle.isChecked()
         if hasattr(self, 'color_widget'):
             self.color_widget.setVisible(show_color)
         if hasattr(self, 'color_label'):
@@ -1253,6 +1275,7 @@ class ButtonEditWidget(QWidget):
         self._restore_combo_selection(self.printer_pause_combo, config.get('printer_pause_entity', ''))
         self._restore_combo_selection(self.printer_stop_combo, config.get('printer_stop_entity', ''))
 
+        self.own_color_toggle.setChecked(config.get('own_color', False))
         self.select_color(config.get('color', DEFAULT_COLOR))
 
         # Trigger type-specific UI updates
@@ -1300,6 +1323,7 @@ class ButtonEditWidget(QWidget):
 
     def _collect_climate(self, cfg: dict):
         cfg.pop('advanced_mode', None)  # deprecated legacy key
+        cfg['own_color'] = self.own_color_toggle.isChecked()
 
     def _collect_media_player(self, cfg: dict):
         cfg['show_album_art'] = self.show_album_art_check.isChecked()

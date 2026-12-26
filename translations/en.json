@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Gray",
   "button_editor.color.sensor_gray": "Sensor gray",
   "button_editor.color.custom_tooltip": "Custom color",
+  "button_editor.own_color_tooltip": "Off: orange while heating, blue-green while cooling. On: the color you choose, whenever the thermostat is on.",
   "button_editor.color.save_swatch_tooltip": "Save as swatch",
   "button_editor.keys_label": "Keys:",
   "button_editor.decimals_label": "Decimals:",

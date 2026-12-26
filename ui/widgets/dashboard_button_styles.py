@@ -122,6 +122,8 @@ def tile_tone(button) -> str:
     btn_type = button.config.get('type', 'switch')
     if btn_type == 'automation' and button.config.get('action') == 'trigger':
         return 'neutral'  # "on" only means that it is allowed to run
+    if btn_type == 'climate' and button._state != 'off' and button.config.get('own_color'):
+        return 'on'  # its user chose a colour, instead of one for heating and one for cooling
     return state_tone(btn_type, button._state)
 
 

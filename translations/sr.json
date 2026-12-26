@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Siva",
   "button_editor.color.sensor_gray": "Siva senzora",
   "button_editor.color.custom_tooltip": "Prilagođena boja",
+  "button_editor.own_color_tooltip": "Isključeno: narandžasta pri grejanju, plavozelena pri hlađenju. Uključeno: boja koju izabereš, kad god je termostat uključen.",
   "button_editor.color.save_swatch_tooltip": "Sačuvaj kao uzorak",
   "button_editor.keys_label": "Ključ:",
   "button_editor.decimals_label": "Decimale:",

@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Grå",
   "button_editor.color.sensor_gray": "Sensorgrå",
   "button_editor.color.custom_tooltip": "Tilpasset farve",
+  "button_editor.own_color_tooltip": "Fra: orange under opvarmning, blågrøn under køling. Til: den farve, du vælger, når termostaten er tændt.",
   "button_editor.color.save_swatch_tooltip": "Gem som farveprøve",
   "button_editor.keys_label": "Taster:",
   "button_editor.decimals_label": "Decimaler:",

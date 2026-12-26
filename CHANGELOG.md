@@ -18,6 +18,7 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 
 - Under its name, every tile says what its device is doing: *On*, *Closed*, *Heating to 21.5°*, *Unlocked*, *Docked*. Names are written the way you typed them, no longer in capitals.
 - Colour has a meaning. A light, switch or fan that is on has the colour you chose. Heating is orange, cooling is blue-green, and red needs attention, such as an unlocked door or a stuck vacuum. Everything else is a calm grey.
+- A thermostat tile can have a colour of your own instead of orange and blue-green: turn on **Custom color** when you edit it, and it has that colour whenever the thermostat is on.
 - All tiles share one layout: the icon at the top, in the same size on every tile, and the name and state below. A camera picture or album art fills the tile, darker behind the text.
 - Text is readable on every colour. A light colour is made a little darker, and a pale one gets dark text.
 - A thermostat tile shows the temperature in the room and what the thermostat is doing about it. Before, it showed only the temperature you had set.

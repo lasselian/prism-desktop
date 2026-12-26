@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Cinza",
   "button_editor.color.sensor_gray": "Cinza sensor",
   "button_editor.color.custom_tooltip": "Cor personalizada",
+  "button_editor.own_color_tooltip": "Desligado: laranja ao aquecer, azul-esverdeado ao arrefecer. Ligado: a cor que escolher, sempre que o termóstato estiver ligado.",
   "button_editor.color.save_swatch_tooltip": "Salvar como amostra",
   "button_editor.keys_label": "Teclas:",
   "button_editor.decimals_label": "Decimais:",

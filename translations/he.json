@@ -171,6 +171,7 @@
   "button_editor.color.gray": "אפור",
   "button_editor.color.sensor_gray": "אפור חיישן",
   "button_editor.color.custom_tooltip": "צבע מותאם אישית",
+  "button_editor.own_color_tooltip": "כבוי: כתום בזמן חימום, כחול-ירוק בזמן קירור. פעיל: הצבע שבחרתם, כל עוד התרמוסטט פועל.",
   "button_editor.color.save_swatch_tooltip": "שמירה כדוגמית",
   "button_editor.keys_label": "מקשים:",
   "button_editor.decimals_label": "ספרות עשרוניות:",

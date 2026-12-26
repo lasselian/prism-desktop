@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Grigio",
   "button_editor.color.sensor_gray": "Grigio sensore",
   "button_editor.color.custom_tooltip": "Colore personalizzato",
+  "button_editor.own_color_tooltip": "Disattivato: arancione durante il riscaldamento, verde acqua durante il raffreddamento. Attivato: il colore scelto, quando il termostato è acceso.",
   "button_editor.color.save_swatch_tooltip": "Salva come campione",
   "button_editor.keys_label": "Tasti:",
   "button_editor.decimals_label": "Decimali:",

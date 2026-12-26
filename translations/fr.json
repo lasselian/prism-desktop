@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Gris",
   "button_editor.color.sensor_gray": "Gris capteur",
   "button_editor.color.custom_tooltip": "Couleur personnalisée",
+  "button_editor.own_color_tooltip": "Désactivé : orange en chauffage, bleu-vert en refroidissement. Activé : la couleur choisie, tant que le thermostat est allumé.",
   "button_editor.color.save_swatch_tooltip": "Enregistrer comme nuance",
   "button_editor.keys_label": "Touches :",
   "button_editor.decimals_label": "Décimales :",

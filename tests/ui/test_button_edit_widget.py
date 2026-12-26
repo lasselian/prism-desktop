@@ -440,6 +440,31 @@ def test_the_rest_is_under_more_options(make, qtbot):
     assert not w.service_combo.isHidden() and w.printer_state_combo.isHidden() and w.precision_spin.isHidden()
 
 
+def test_a_thermostat_has_a_colour_of_its_own_only_when_asked_for(make, qtbot):
+    w = make()
+    pick(w, qtbot, 'hall')
+    assert [w.own_color_toggle.isHidden(), w.color_widget.isHidden()] == [False, True]
+    w.own_color_toggle.click()
+    assert not w.color_widget.isHidden()
+    w.select_color('#6A1B9A')
+    cfg = saved_of(w, qtbot)
+    assert (cfg['own_color'], cfg['color']) == (True, '#6A1B9A')
+
+    w = make({'type': 'climate', 'entity_id': 'climate.hall', 'color': '#6A1B9A'})  # from before there was a switch
+    assert not w.own_color_toggle.isChecked() and saved_of(w, qtbot)['color'] == '#6A1B9A'
+    w = make(cfg)
+    assert w.own_color_toggle.isChecked() and not w.color_widget.isHidden()
+    w.own_color_toggle.click()
+    cfg = saved_of(w, qtbot)
+    assert (cfg['own_color'], cfg['color']) == (False, DEFAULT_COLOR) and w.color_widget.isHidden()
+
+
+def test_only_a_thermostat_has_that_switch(make, qtbot):
+    w = make({'type': 'switch', 'entity_id': 'light.kitchen', 'color': '#6A1B9A'})
+    assert w.own_color_toggle.isHidden() and not w.color_widget.isHidden()
+    assert 'own_color' not in saved_of(w, qtbot)
+
+
 def test_editing_a_tile_shows_everything(make):
     w = make({'type': 'switch', 'entity_id': 'light.kitchen'})
     assert w.picker.isHidden() and rows_shown(w) == [True, True, True, True, False]

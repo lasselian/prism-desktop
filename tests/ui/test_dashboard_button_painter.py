@@ -567,6 +567,10 @@ def test_resize_handle_fade_restarts_only_for_a_new_target(make):
         ('automation', 'on', {'action': 'trigger'}, 'neutral'),
         ('climate', 'heating', {}, 'heating'),
         ('climate', 'on', {}, 'neutral'),
+        ('climate', 'heating', {'own_color': True}, 'on'),
+        ('climate', 'on', {'own_color': True}, 'on'),
+        ('climate', 'off', {'own_color': True}, 'neutral'),
+        ('climate', 'cooling', {'color': '#6A1B9A'}, 'cooling'),  # only when it was asked for
         ('vacuum', 'cleaning', {}, 'on'),
         ('vacuum', 'docked', {}, 'neutral'),
         ('vacuum', 'error', {}, 'alert'),

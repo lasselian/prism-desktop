@@ -1545,6 +1545,7 @@ class DashboardButton(QFrame):
         fp = (
             self.config.get('type'),
             self.config.get('color'),
+            self.config.get('own_color'),
             self.config.get('action'),  # an automation that only gets triggered is never coloured
             bool(self.config.get('entity_id')),
             self._state,

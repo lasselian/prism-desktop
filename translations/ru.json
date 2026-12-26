@@ -171,6 +171,7 @@
   "button_editor.color.gray": "Серый",
   "button_editor.color.sensor_gray": "Серый для сенсора",
   "button_editor.color.custom_tooltip": "Свой цвет",
+  "button_editor.own_color_tooltip": "Выкл.: оранжевый при нагреве, сине-зелёный при охлаждении. Вкл.: выбранный цвет, пока термостат включён.",
   "button_editor.color.save_swatch_tooltip": "Сохранить как образец",
   "button_editor.keys_label": "Клавиши:",
   "button_editor.decimals_label": "Знаки после запятой:",

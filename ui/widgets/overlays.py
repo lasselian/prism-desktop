@@ -669,6 +669,7 @@ class ClimateOverlay(CardOverlay):
         self._own_target_timer.timeout.connect(self._show_reported_targets)
         self._text = "Climate"
         self._color = QColor("#EA4335")
+        self._own_color = False  # _color for everything, instead of one for heating and one for cooling
 
         self._min_temp = 5.0
         self._max_temp = 35.0
@@ -732,6 +733,7 @@ class ClimateOverlay(CardOverlay):
         color: QColor = None,
         base_color: QColor = None,
         current_state: dict | None = None,
+        own_color: bool = False,
     ):
         self._own_target_timer.stop()
         self._state_obj, self._hvac_modes, self._fan_modes = {}, [], []
@@ -740,6 +742,7 @@ class ClimateOverlay(CardOverlay):
         self.update_state(current_state or {})
         self._text = text
         self._color = color or QColor("#EA4335")
+        self._own_color = own_color
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
@@ -789,7 +792,8 @@ class ClimateOverlay(CardOverlay):
         top = 0 if rows else (self.height() - 64) // 2  # the header alone is in the middle
         taken = self._draw_stepper(painter, top)
         states = tile_text.climate_card_text(state, self._target_text(), self._display_temp_unit)
-        self._draw_header(painter, icon, self._text, states, TONE_COLOURS.get(activity), end=taken, top=top)
+        color = self._color.name() if self._own_color and activity != 'off' else TONE_COLOURS.get(activity)
+        self._draw_header(painter, icon, self._text, states, color, end=taken, top=top)
 
         gap = 8
         room = self.height() - HEADER_BOTTOM - 10 - MARGIN - gap * (len(rows) - 1)
@@ -831,9 +835,9 @@ class ClimateOverlay(CardOverlay):
         chosen = mode == self._current_hvac_mode
         known = mode in _HVAC_MODE_ICONS
         key = 'tile_state.off' if mode == 'off' else f'overlay.climate.{mode}'
-        color = {'heat': TONE_COLOURS['heating'], 'cool': TONE_COLOURS['cooling'], 'off': None}.get(
-            mode, self._color.name()
-        )
+        color = None if mode == 'off' else self._color.name()
+        if not self._own_color:
+            color = {'heat': TONE_COLOURS['heating'], 'cool': TONE_COLOURS['cooling']}.get(mode, color)
         icon = get_icon(_HVAC_MODE_ICONS.get(mode, 'help-circle-outline'))
         return icon, t(key) if known else tile_text.state_word(mode), color if chosen else None, chosen
 

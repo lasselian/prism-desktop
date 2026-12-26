@@ -171,6 +171,7 @@
   "button_editor.color.gray": "رمادي",
   "button_editor.color.sensor_gray": "رمادي المستشعر",
   "button_editor.color.custom_tooltip": "لون مخصص",
+  "button_editor.own_color_tooltip": "عند الإيقاف: برتقالي أثناء التدفئة وأزرق مخضر أثناء التبريد. عند التشغيل: اللون الذي تختاره ما دام منظم الحرارة قيد التشغيل.",
   "button_editor.color.save_swatch_tooltip": "حفظ كعينة لون",
   "button_editor.keys_label": "المفاتيح:",
   "button_editor.decimals_label": "الأرقام العشرية:",

@@ -171,6 +171,7 @@
   "button_editor.color.gray": "グレー",
   "button_editor.color.sensor_gray": "センサーグレー",
   "button_editor.color.custom_tooltip": "カスタムカラー",
+  "button_editor.own_color_tooltip": "オフ：暖房中はオレンジ、冷房中は青緑。オン：サーモスタットがオンの間、選んだ色で表示します。",
   "button_editor.color.save_swatch_tooltip": "スウォッチとして保存",
   "button_editor.keys_label": "キー：",
   "button_editor.decimals_label": "小数点以下：",

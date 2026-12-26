@@ -185,6 +185,15 @@ FOUR_COLUMNS = QRect(10, 10, 384, 168)
 THERMOSTAT = {'hvac_modes': ['off', 'heat', 'cool'], 'fan_modes': ['low', 'high'], 'fan_mode': 'low'}
 
 
+@pytest.mark.parametrize("own,heat,fan", [(True, '#6a1b9a', '#6a1b9a'), (False, *[ov.TONE_COLOURS['heating']] * 2)])
+def test_climate_card_has_the_colour_of_its_tile(qtbot, own, heat, fan):
+    o = add(qtbot, ClimateOverlay())
+    state = {'state': 'heat', 'attributes': THERMOSTAT}
+    o.start_morph(START, TARGET, (20.0,), "Heat", color=QColor('#6A1B9A'), current_state=state, own_color=own)
+    assert (o._mode_button('heat')[2], o._fan_button('low')[2]) == (heat, fan)
+    assert o._mode_button('off')[2] is None
+
+
 @pytest.mark.parametrize("geo", [FOUR_COLUMNS, TARGET, WIDE])
 def test_climate_renders_and_buttons_work(qtbot, geo):
     o = add(qtbot, ClimateOverlay())
