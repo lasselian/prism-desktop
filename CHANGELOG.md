@@ -43,6 +43,7 @@
 
 ### One look for the whole app
 
+- Four new border effects under Settings > Appearance: **Shooting Star**, **Silver Thread**, **Lunar Halo** and **Fire Opal**. They play once, and all but Fire Opal start where you pressed.
 - Settings, the tile editor, quick search, Assist, menus and notices have the same buttons, fields, corners and text sizes as the tiles. Blue marks the main button and what is chosen, and buttons react to the mouse.
 - Texts say *tile* and *device* everywhere, and no text is in capitals any more.
 - All 16 translations are complete again. Before, up to 79 texts were in English.

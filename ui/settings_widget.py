@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 )
 from ui.styles import DANGER, Dimensions, focus_by_keyboard_only, page_stylesheet, rgba, secondary, status_html
 from ui.theme_manager import ThemeManager
+from ui.visuals.dashboard_effects import BORDER_EFFECTS, chosen_border, store_border
 from ui.widgets.effect_combobox import ComboBox, EffectComboBox
 from ui.widgets.toggle_switch import ToggleSwitch
 from PyQt6.QtCore import (
@@ -535,7 +536,7 @@ class SettingsWidget(QWidget):
         form.addRow(t("settings.appearance.theme_label"), self.theme_combo)
 
         self.border_effect_combo = EffectComboBox()
-        self.border_effect_combo.addItems(["Rainbow", "Aurora Borealis", "Prism Shard", "Liquid Mercury", "None"])
+        self.border_effect_combo.addItems([*BORDER_EFFECTS, "None"])
         self.border_effect_combo.setMinimumWidth(120)
         self.border_effect_combo.currentTextChanged.connect(self.on_border_effect_changed)
         form.addRow(t("settings.appearance.border_label"), self.border_effect_combo)
@@ -1272,7 +1273,7 @@ class SettingsWidget(QWidget):
         temperature_unit_map = {'celsius': 0, 'fahrenheit': 1}
         self.temperature_unit_combo.setCurrentIndex(temperature_unit_map.get(app.get('temperature_unit', 'celsius'), 0))
 
-        effect = app.get('border_effect', 'Rainbow')
+        effect = chosen_border(app)
 
         effect_idx = self.border_effect_combo.findText(effect)
 
@@ -1405,7 +1406,6 @@ class SettingsWidget(QWidget):
                 'tray_position': tray_position_map.get(self.tray_position_combo.currentIndex(), 'bottom'),
                 'temperature_unit': temperature_unit_map.get(self.temperature_unit_combo.currentIndex(), 'celsius'),
                 'design': ('new', 'classic')[self.design_combo.currentIndex()],
-                'border_effect': self.border_effect_combo.currentText(),
                 'button_style': {0: 'Gradient', 1: 'Flat'}.get(self.button_style_combo.currentIndex(), 'Gradient'),
                 'show_dimming': self.show_dimming_check.isChecked(),
                 'refresh_indicators': self.refresh_indicator_check.isChecked(),
@@ -1417,6 +1417,7 @@ class SettingsWidget(QWidget):
                 'language': new_language,
             }
         )
+        store_border(self.config['appearance'], self.border_effect_combo.currentText())
         if not self.movable_window_check.isChecked():
             window_placement.clear_anchor(self.config)  # back next to the tray
 

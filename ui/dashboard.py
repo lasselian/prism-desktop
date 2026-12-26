@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt,
     QPoint,
+    QPointF,
     pyqtSignal,
     QPropertyAnimation,
     QEasingCurve,
@@ -79,11 +80,9 @@ from ui.grid_layout_engine import plan_move
 from ui.settings_widget import SettingsWidget
 from ui.button_edit_widget import ButtonEditWidget
 from ui.visuals.dashboard_effects import (
-    draw_aurora_border,
-    draw_rainbow_border,
-    draw_prism_shard_border,
-    draw_liquid_mercury_border,
     capture_glass_background,
+    chosen_border,
+    draw_border,
 )
 from ui.utils.key_events import event_matches_shortcut
 from ui.utils.kwin_blur import attach_kwin_blur
@@ -235,7 +234,7 @@ class Dashboard(WindowMoveMixin, QWidget):
 
         # Load theme settings
         app_config = self.config.get('appearance', {})
-        self._border_effect = app_config.get('border_effect', 'Rainbow')
+        self._border_effect = chosen_border(app_config)
         self._show_dimming = app_config.get('show_dimming', False)
         self._refresh_indicators_enabled = app_config.get('refresh_indicators', False)
         self._glass_ui = bool(app_config.get('glass_ui', False)) and self._glass_ui_usable()
@@ -1660,14 +1659,17 @@ class Dashboard(WindowMoveMixin, QWidget):
         # Use border_anim state to control drawing duration
         if self.border_anim.state() == QPropertyAnimation.State.Running:
             rect = QRectF(self.container.geometry()).adjusted(0, 0, 0, 0)
-            if self._border_effect == 'Rainbow':
-                draw_rainbow_border(painter, rect, self._border_progress)
-            elif self._border_effect == 'Aurora Borealis':
-                draw_aurora_border(painter, rect, self._border_progress)
-            elif self._border_effect == 'Prism Shard':
-                draw_prism_shard_border(painter, rect, self._border_progress)
-            elif self._border_effect == 'Liquid Mercury':
-                draw_liquid_mercury_border(painter, rect, self._border_progress)
+            # The light comes from the side of the tray, where the window comes from.
+            side = rect.bottom() if self._get_tray_position() == 'bottom' else rect.top()
+            draw_border(
+                painter,
+                self._border_effect,
+                rect,
+                self._border_progress,
+                window=True,
+                origin=QPointF(rect.center().x(), side),
+                light=self.theme_manager and self.theme_manager.get_effective_theme() == 'light',
+            )
 
     def _on_dimmer_requested(self, slot: int, rect: QRect):
         config = self._get_button_config(slot)
@@ -2204,7 +2206,7 @@ class Dashboard(WindowMoveMixin, QWidget):
 
         # Update local config immediately
         app = config.get('appearance', {})
-        self._border_effect = app.get('border_effect', 'Rainbow')
+        self._border_effect = chosen_border(app)
         self.overlay_manager.set_border_effect(self._border_effect)
 
         # Update custom colors

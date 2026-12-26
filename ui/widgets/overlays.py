@@ -19,10 +19,7 @@ from PyQt6.QtGui import (
     QFont,
     QFontMetrics,
     QPainter,
-    QBrush,
-    QPen,
     QLinearGradient,
-    QConicalGradient,
     QPainterPath,
 )
 from ui.icons import get_icon, get_icon_for_type, get_mdi_font, Icons, weather_font, weather_icon
@@ -30,6 +27,7 @@ from core.temperature_utils import format_temperature
 from core.localization_manager import is_rtl, t
 from ui import motion
 from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
+from ui.visuals.dashboard_effects import draw_border
 from ui.widgets import tile_text
 from ui.widgets.dashboard_button_painter import (
     DashboardButtonPainter,
@@ -223,51 +221,11 @@ class BaseOverlay(QWidget):
     def _draw_border_animation(self, painter, rect):
         if self.anim_border.state() != QPropertyAnimation.State.Running:
             return
-        if self._border_effect == 'Rainbow':
-            self._draw_rainbow_border(painter, rect)
-        elif self._border_effect == 'Aurora Borealis':
-            self._draw_aurora_border(painter, rect)
-        elif self._border_effect == 'Prism Shard':
-            self._draw_prism_shard_border(painter, rect)
-        elif self._border_effect == 'Liquid Mercury':
-            self._draw_liquid_mercury_border(painter, rect)
+        # The light comes from the tile that the card opened from; the assistant doesn't open from one.
+        origin = QPointF(self._start_geom.center() - self.pos()) if self._start_geom.isValid() else None
+        line = rect.adjusted(1, 1, -1, -1)
+        draw_border(painter, self._border_effect, line, self._border_progress, origin=origin, light=self._is_light_bg())
         painter.setOpacity(1.0)
-
-    # ── Border drawing ──
-
-    def _draw_rainbow_border(self, painter, rect):
-        self._draw_gradient_border(painter, rect, ["#4285F4", "#EA4335", "#FBBC05", "#34A853", "#4285F4"])
-
-    def _draw_aurora_border(self, painter, rect):
-        self._draw_gradient_border(painter, rect, ["#00C896", "#0078FF", "#8C00FF", "#0078FF", "#00C896"])
-
-    def _draw_prism_shard_border(self, painter, rect):
-        self._draw_gradient_border(painter, rect, ["#26C6DA", "#EC407A", "#FFCA28", "#CFD8DC", "#26C6DA"])
-
-    def _draw_liquid_mercury_border(self, painter, rect):
-        self._draw_gradient_border(
-            painter, rect, ["#37474F", "#78909C", "#CFD8DC", "#ECEFF1", "#CFD8DC", "#78909C", "#37474F"]
-        )
-
-    def _draw_gradient_border(self, painter, rect, colors):
-        speed = 0.9 if self._border_effect == 'Prism Shard' else 1.5
-        if self._border_effect == 'Liquid Mercury':
-            speed = 1.2
-        angle = self._border_progress * 360.0 * speed
-
-        opacity = 1.0
-        if self._border_progress > 0.8:
-            opacity = (1.0 - self._border_progress) / 0.2
-        painter.setOpacity(opacity)
-
-        gradient = QConicalGradient(QPointF(rect.center()), angle)
-        for i, color in enumerate(colors):
-            gradient.setColorAt(i / (len(colors) - 1), QColor(color))
-
-        pen = QPen(QBrush(gradient), 2)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
 
 
 MARGIN = 16

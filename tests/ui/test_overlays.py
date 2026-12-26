@@ -3,6 +3,7 @@ from PyQt6.QtCore import Qt, QRect, QPoint
 from PyQt6.QtGui import QColor, QPixmap
 
 from ui import motion
+from ui.visuals.dashboard_effects import BORDER_EFFECTS
 from ui.widgets import overlays as ov
 from ui.widgets.overlays import (
     BaseOverlay,
@@ -91,7 +92,7 @@ def test_close_fade_applies_only_while_closing_near_start(qtbot):
     assert p.opacity == pytest.approx(0.5)
 
 
-@pytest.mark.parametrize("effect", ["Rainbow", "Aurora Borealis", "Prism Shard", "Liquid Mercury", "None"])
+@pytest.mark.parametrize("effect", [*BORDER_EFFECTS, "None"])
 def test_border_effects_render_while_opening(qtbot, effect):
     o = add(qtbot, DimmerOverlay())
     o.set_border_effect(effect)

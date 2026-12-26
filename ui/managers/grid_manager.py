@@ -1,4 +1,5 @@
 from ui.grid_layout_engine import GridLayoutEngine, is_real_button
+from ui.visuals.dashboard_effects import chosen_border
 from PyQt6.QtCore import QPropertyAnimation
 
 
@@ -134,7 +135,7 @@ class GridManager:
     def _apply_appearance(self, appearance: dict):
         dash = self.dashboard
         dash._live_dimming = True
-        dash._border_effect = appearance.get('border_effect', 'Rainbow')
+        dash._border_effect = chosen_border(appearance)
         dash._show_dimming = appearance.get('show_dimming', False)
         dash._refresh_indicators_enabled = appearance.get('refresh_indicators', False)
         dash.set_glass_ui(appearance.get('glass_ui', False))

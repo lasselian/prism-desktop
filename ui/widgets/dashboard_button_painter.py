@@ -12,7 +12,6 @@ from PyQt6.QtGui import (
     QPen,
     QBrush,
     QLinearGradient,
-    QConicalGradient,
     QRadialGradient,
 )
 from ui.icons import TILE_ICON, get_icon, get_mdi_font, Icons, weather_font, weather_icon
@@ -20,6 +19,7 @@ from core.utils import SYSTEM_FONT
 from core.localization_manager import is_rtl
 from core.temperature_utils import format_temperature
 from ui.visuals.background_generator import BackgroundGenerator
+from ui.visuals.dashboard_effects import draw_border
 from ui.visuals.weather_sky import draw_sky
 from ui.widgets import tile_text
 from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, tile_tone
@@ -329,29 +329,11 @@ class DashboardButtonPainter:
         painter = QPainter(button)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Interactive 'Press' feedback
-        speed = 0.9 if button._border_effect == 'Prism Shard' else 1.5
-        if button._border_effect == 'Liquid Mercury':
-            speed = 1.2
-        angle = button._anim_progress * 360.0 * speed
-
-        opacity = 1.0
-        if button._anim_progress > 0.8:
-            opacity = (1.0 - button._anim_progress) / 0.2
-
-        opacity = max(0.0, opacity)
-
-        painter.setOpacity(opacity)
-        rect = button.rect().adjusted(1, 1, -1, -1)
-
-        if button._border_effect == 'Rainbow':
-            DashboardButtonPainter.draw_rainbow_border(painter, rect, angle)
-        elif button._border_effect == 'Aurora Borealis':
-            DashboardButtonPainter.draw_aurora_border(painter, rect, angle)
-        elif button._border_effect == 'Prism Shard':
-            DashboardButtonPainter.draw_prism_shard_border(painter, rect, angle)
-        elif button._border_effect == 'Liquid Mercury':
-            DashboardButtonPainter.draw_liquid_mercury_border(painter, rect, angle)
+        inset = 1 if button.edge is None else 4  # inside a meter that is on the edge, so that it can still be read
+        rect = button.rect().adjusted(inset, inset, -inset, -inset)
+        light = _ink(button.name_label).lightness() < 128  # dark text
+        origin = button._light_from
+        draw_border(painter, button._border_effect, rect, button._anim_progress, 10 - inset, origin=origin, light=light)
         painter.end()
 
     @staticmethod
@@ -509,44 +491,6 @@ class DashboardButtonPainter:
         painter.setFont(font)
         painter.setPen(text_color)
         painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
-
-    @staticmethod
-    def draw_rainbow_border(painter, rect, angle):
-        colors = ["#4285F4", "#EA4335", "#FBBC05", "#34A853", "#4285F4"]
-        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
-
-    @staticmethod
-    def draw_aurora_border(painter, rect, angle):
-        colors = ["#00C896", "#0078FF", "#8C00FF", "#0078FF", "#00C896"]
-        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
-
-    @staticmethod
-    def draw_prism_shard_border(painter, rect, angle):
-        # Muted jewel tones for a less "neon" look
-        colors = ["#26C6DA", "#EC407A", "#FFCA28", "#CFD8DC", "#26C6DA"]
-        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
-
-    @staticmethod
-    def draw_liquid_mercury_border(painter, rect, angle):
-        # Gunmetal Chrome: Darker, more sophisticated palette
-        colors = ["#37474F", "#78909C", "#CFD8DC", "#ECEFF1", "#CFD8DC", "#78909C", "#37474F"]
-        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
-
-    @staticmethod
-    def draw_gradient_border(painter, rect, angle, colors):
-        """Draw a conical gradient border."""
-        gradient = QConicalGradient(QPointF(rect.center()), angle)
-
-        for i, color in enumerate(colors):
-            gradient.setColorAt(i / (len(colors) - 1), QColor(color))
-
-        pen = QPen()
-        pen.setWidth(2)
-        pen.setBrush(QBrush(gradient))
-
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 9, 9)
 
     @staticmethod
     def draw_image_edge_effects(painter, rect, is_top_clamped=False, is_light=False, corner_radius=12):

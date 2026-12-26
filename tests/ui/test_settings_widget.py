@@ -115,6 +115,14 @@ def test_empty_config_uses_defaults(make):
     assert w.send_logged_in_check.isChecked() and not w.pin_check.isChecked()
 
 
+def test_a_newer_border_effect_is_saved_and_shown_again(make):
+    w = make()
+    w.border_effect_combo.setCurrentText('Silver Thread')
+    w.save_settings()
+    assert w.config['appearance']['border_effect'] == 'Aurora Borealis'  # for Classic
+    assert make(w.config).border_effect_combo.currentText() == 'Silver Thread'
+
+
 def test_unknown_values_fall_back(make):
     w = make(
         {

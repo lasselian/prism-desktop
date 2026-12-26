@@ -155,6 +155,14 @@ def test_click_switch_emits_config(make, qtbot):
     assert got == [b.config]
 
 
+def test_the_light_starts_where_the_tile_was_pressed(make, qtbot):
+    b = make({'type': 'switch', 'entity_id': 'switch.a', 'label': 'A'})
+    qtbot.mouseClick(b, Qt.MouseButton.LeftButton, pos=QPoint(12, 34))
+    assert b._light_from == QPointF(12, 34)
+    b.simulate_click()  # from the keyboard
+    assert b._light_from is None
+
+
 def test_click_empty_button_emits_empty_config(make, qtbot):
     b = make()
     got = []

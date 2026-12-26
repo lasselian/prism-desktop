@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt,
     QPoint,
+    QPointF,
     pyqtSignal,
     QPropertyAnimation,
     QEasingCurve,
@@ -437,6 +438,7 @@ class DashboardButton(QFrame):
         self._lock_hold_timer.timeout.connect(self._on_lock_hold_complete)
 
         self._border_effect = 'Rainbow'
+        self._light_from = None
 
         # Animated background state (prismatic light field)
         self._anim_bg_timer = QTimer(self)
@@ -674,8 +676,9 @@ class DashboardButton(QFrame):
                 self._content_fp = None  # bypass cache so labels are restored
                 self.update_content()
 
-    def trigger_feedback(self):
-        """Start the feedback animation."""
+    def trigger_feedback(self, pos=None):
+        """Start the feedback animation; the light starts at pos, where the tile was pressed."""
+        self._light_from = None if pos is None else QPointF(pos)
         self.anim.stop()
         self.anim.setStartValue(0.0)
         self.anim.setEndValue(1.0)
@@ -1940,7 +1943,7 @@ class DashboardButton(QFrame):
 
     def _handle_click(self, pos):
         if self.config:
-            self.trigger_feedback()  # Show feedback BEFORE emit
+            self.trigger_feedback(pos)  # Show feedback BEFORE emit
         btn_type = self.config.get('type') if self.config else None
         if btn_type == 'sun':
             return  # informational only: feedback, no service call

@@ -456,29 +456,6 @@ def test_gauge_arc_variants(canvas, fraction, thickness):
     assert painted_pixels(img) > 0
 
 
-@pytest.mark.parametrize(
-    "name", ["draw_rainbow_border", "draw_aurora_border", "draw_prism_shard_border", "draw_liquid_mercury_border"]
-)
-@pytest.mark.parametrize("angle", [0, 123.5, 360, -45])
-def test_named_borders_paint_outline(canvas, name, angle):
-    img, p = canvas
-    getattr(P, name)(p, RECT, angle)
-    p.end()
-    assert painted_pixels(img) > 0
-
-
-def test_gradient_border_colors_change_with_angle(qapp):
-    def render(angle):
-        img = QImage(120, 90, QImage.Format.Format_ARGB32)
-        img.fill(Qt.GlobalColor.transparent)
-        p = QPainter(img)
-        P.draw_rainbow_border(p, RECT, angle)
-        p.end()
-        return img
-
-    assert render(0) != render(90)
-
-
 @pytest.mark.parametrize("light", [False, True])
 @pytest.mark.parametrize("clamped", [False, True])
 def test_edge_effects_and_bevel_render(canvas, light, clamped):
@@ -865,3 +842,17 @@ def test_a_bar_makes_way_for_the_temperatures_of_a_printer(make):
         lines.append(next(y for y in range(b.height()) if image.pixelColor(b.width() // 2, y).alpha()))
     beside, above = lines
     assert beside < painter_mod._ICON_Y + 2 < above < b.name_label.y()
+
+
+@pytest.mark.parametrize("effect", ['Liquid Mercury', 'Shooting Star', 'Silver Thread'])
+def test_a_border_effect_leaves_a_meter_on_the_edge_readable(make, effect):
+    b = make(cfg('widget', display_style='perimeter', span_x=2, span_y=2))
+    b.set_value('50')
+    b.set_border_effect(effect)
+    b.grab()
+    before = b.grab().toImage()
+    b._anim_progress = 0.4
+    b.anim.setStartValue(0.4)
+    b._show_border_effect = True
+    image = b.grab().toImage()
+    assert all(image.pixelColor(x, b.height() - 1) == before.pixelColor(x, b.height() - 1) for x in range(20, 170))
