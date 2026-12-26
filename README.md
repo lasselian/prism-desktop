@@ -1,102 +1,118 @@
-# Prism Desktop
- 
-**A Home Assistant desktop app for Windows, Linux & macOS — control your smart home from your PC.**
- 
-[![Code quality](https://github.com/lasselian/prism-desktop/actions/workflows/quality.yml/badge.svg)](https://github.com/lasselian/prism-desktop/actions/workflows/quality.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](https://github.com/lasselian/prism-desktop/releases)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-WebSocket%20API-41BDF5?logo=home-assistant)](https://www.home-assistant.io/)
-[![GitHub Releases](https://img.shields.io/github/v/release/lasselian/prism-desktop)](https://github.com/lasselian/prism-desktop/releases)
- 
-<img width="623" height="600" alt="Prism Desktop – Home Assistant dashboard on Windows" src="https://github.com/user-attachments/assets/bb88339a-f68c-42ac-9d09-d6b443c204d8" />
----
- 
-## What is Prism Desktop?
- 
-Prism Desktop is a **lightweight Home Assistant client for Windows, Linux and macOS**. It lives in your system tray and gives you instant access to your smart home — lights, thermostats, cameras, sensors, and more — without opening a browser.
- 
-Built on Home Assistant's WebSocket API, it keeps your dashboard in **real-time sync** with your home. Control entities, trigger automations, and receive PC notifications, all from a sleek, customizable dashboard.
- 
-> **Perfect for:** Home Assistant users who want a native desktop experience on Windows, Linux or macOS instead of a browser tab.
- 
----
- 
-## Table of Contents
- 
-- [Features](#features)
-- [Supported Entities](#supported-entity-types)
-- [Installation](#installation)
-  - [Windows](#windows-installer)
-  - [Linux](#linux-appimage)
-  - [macOS](#macos-dmg--zip)
-  - [Nix (flakes)](#nix-flakes)
-  - [Running from Source](#running-from-source)
-- [Configuration](#configuration)
-- [Building](#building)
-- [Troubleshooting](#troubleshooting)
-- [How it works](#how-it-works)
-- [Contributing](#contributing)
-- [License](#license)
----
- 
-## Features
- 
-- **System Tray Integration** — The app lives in your tray until you need it; never gets in your way.
-- **PC Notifications** — Receive Home Assistant alerts directly as desktop notifications.
-- **Morphing Controls** — Expand a tile into granular controls, like a light's brightness and color or a thermostat.
-- **Drag & Drop Dashboard** — Rearrange tiles freely by dragging them around the grid.
-- **Resizable Dashboard** — Adjust the dashboard size to fit your screen and workflow.
-- **Real-time Sync** — Powered by Home Assistant's WebSocket API for instant state updates.
-- **Customizable Appearance** — Choose border effects (Rainbow, Aurora, and more) and customize button colors.
-- **Keyboard Shortcuts** — Bind global shortcuts to toggle the app or trigger individual entities.
-- **Assist (beta)** — Talk or type to Home Assistant's Assist pipeline from the dashboard. Off by default; turn it on under *Settings → Assist (Beta)*.
-- **Camera Picture-in-Picture** — Pop a camera out into a small floating window that stays on top while the dashboard is closed. See [Camera Picture-in-Picture](#camera-picture-in-picture).
----
- 
-## Supported Entity Types
- 
-| Category | Entities |
-|----------|----------|
-| Lighting & Power | Light, Switch |
-| Climate | Climate (thermostat), Fan |
-| Media | Media Controller |
-| Covers | Curtain / Cover |
-| Outdoor | Lawn Mower, Vacuum |
-| Monitoring | Sensor, Sun, Weather, Camera |
-| Automation | Automation, Scene, Script |
- 
-### 3D Printer Tile
-Dedicated tile for 3D printer monitoring:
-- Live camera feed
-- Nozzle temperature & target
-- Bed temperature & target
-- Print state
----
- 
-## Adjustable Grid
- 
-![gif-grid](https://github.com/user-attachments/assets/70d9b5f6-bef0-4f86-a6e3-59790e3f5460)
- 
-## Widget Overlays
- 
-![gif-overlay](https://github.com/user-attachments/assets/244bb7a7-be80-499e-a343-ec8773bb1307)
- 
-## Camera Picture-in-Picture
- 
-Right-click a camera tile (or a 3D printer tile with a camera) and choose *Picture in picture*, or press the picture-in-picture button next to the close button in the camera view. The feed opens in its own small window that stays on top of other apps and keeps running when the dashboard closes.
- 
-- **Move** it by dragging anywhere; it snaps to screen edges.
-- **Resize** it from any corner; the camera's shape is kept.
-- **Close** it with the × that appears when you hover over it.
- 
-Clicking or dragging the window never takes focus away from the app you're typing in. Each camera remembers where you last put its window. The feed is Home Assistant's live MJPEG stream (cameras without one update about twice a second).
- 
-**KDE Plasma:** KWin puts a focused fullscreen window above every "keep above" window, so the camera window hides behind fullscreen video. To keep it on top, add a window rule: *System Settings → Window Management → Window Rules → Add New*. Use *Add Property* to add *Window role*, set to *Exact Match* and `prism-camera-pip`, then *Add Property* again to add *Layer*, set to *Force* and *Popup*. Click *Apply*.
- 
-### Open it from a Home Assistant automation
- 
-An automation can pop up a camera on your desktop, for example when the doorbell rings or motion is detected. Send a command through the Prism device's notify service (`notify.mobile_app_<device>`):
- 
+<h1 align="center">Prism Desktop for Home Assistant</h1>
+
+<p align="center">
+  A Home Assistant desktop app for Windows, Linux and macOS.<br>
+  It sits in the system tray and opens your dashboard with one click.
+</p>
+
+<p align="center">
+  <a href="https://github.com/lasselian/prism-desktop/releases/latest"><img src="docs/images/readme/download-windows.png" width="188" alt="Download Prism Desktop for Windows"></a>
+  <a href="https://github.com/lasselian/prism-desktop/releases/latest"><img src="docs/images/readme/download-linux.png" width="188" alt="Download Prism Desktop for Linux"></a>
+  <a href="https://github.com/lasselian/prism-desktop/releases/latest"><img src="docs/images/readme/download-macos.png" width="188" alt="Download Prism Desktop for macOS"></a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/home-assistant-dashboard-light.png">
+    <img src="docs/images/2.0/dashboard.png" alt="Prism Desktop showing a Home Assistant dashboard with heating, weather, power use, lights, music, a robot vacuum and a 3D printer">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/lasselian/prism-desktop/releases"><img src="https://img.shields.io/github/v/release/lasselian/prism-desktop" alt="Latest release"></a>
+  <a href="https://github.com/lasselian/prism-desktop/actions/workflows/quality.yml"><img src="https://github.com/lasselian/prism-desktop/actions/workflows/quality.yml/badge.svg" alt="Code quality"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#control-your-smart-home-from-the-desktop">Devices</a> ·
+  <a href="#build-your-own-dashboard">Dashboard</a> ·
+  <a href="#connect-your-pc-to-home-assistant">Your PC</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#help">Help</a>
+</p>
+
+<br>
+
+<img src="docs/images/readme/row-tiles.png" alt="Prism tiles for heating, a light, a door lock, a speaker and a CO₂ sensor">
+
+## Control your smart home from the desktop
+
+Click a tile to switch something on or off. Its card has the rest: brightness and color, heating modes, the week's weather, or a button to pause a print. Everything follows Home Assistant live.
+
+<p align="center">
+  <img src="docs/images/readme/home-assistant-light-control.gif" width="470" alt="Changing the brightness, warmth and color of a Home Assistant light in Prism Desktop">
+</p>
+
+| | What you can put on a tile |
+|---|---|
+| **Around the house** | Lights, switches, fans, blinds, thermostats |
+| **Security** | Locks, alarm panels, cameras |
+| **Media and machines** | Media players, robot vacuums, lawn mowers, 3D printers |
+| **Readings** | Sensors, weather, sun |
+| **Automation** | Scenes, scripts, automations, buttons, numbers |
+
+Need something that isn't on your dashboard? Press <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac) while Prism is open and search for it.
+
+<br>
+
+<img src="docs/images/readme/row-look.png" alt="Prism tiles in purple, pink and green next to a gauge and a water tank level">
+
+## Build your own dashboard
+
+Press **+**, search for a device and save. There is no YAML to write. Drag tiles where you want them, and pull a corner to make one larger. Larger tiles show more, like a dial or the last 24 hours.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/home-assistant-add-tile.gif" alt="Searching for a thermostat and adding it as a tile"></td>
+    <td width="50%"><img src="docs/images/readme/home-assistant-arrange-dashboard.gif" alt="Dragging a light to another place and making two tiles larger"></td>
+  </tr>
+  <tr>
+    <td align="center">Add a tile</td>
+    <td align="center">Move and resize</td>
+  </tr>
+</table>
+
+Sensors come in five styles, in the dark and the light theme:
+
+<img src="docs/images/2.0/sensor-styles.png" alt="Home Assistant sensors shown as a number, a gauge, a bar, a lit edge and a 24-hour line">
+
+You can also give tiles their own color and icon, spread them over several pages, and choose what runs around the edge when the window opens:
+
+<p align="center">
+  <img src="docs/images/2.0/border-effects.gif" width="560" alt="Four border effects: Shooting Star, Silver Thread, Lunar Halo and Fire Opal">
+</p>
+
+If you liked how Prism looked before 2.0, choose **Classic** under *Settings > Appearance > Design*.
+
+<br>
+
+<img src="docs/images/readme/row-computer.png" alt="Prism tiles for a PC's processor, memory and disk, next to a switch for the PC and an unlocked front door">
+
+## Connect your PC to Home Assistant
+
+Prism adds your computer to Home Assistant as a device, so automations can use it.
+
+- Send notifications from Home Assistant to your desktop.
+- Use the PC's own sensors: processor, memory, disk, battery, and whether the screen is locked.
+- Let Home Assistant shut down, restart, sleep, hibernate or lock the PC. Each of these is off until you turn it on under *Settings > Power control*.
+- Talk or type to Assist, Home Assistant's voice assistant. It's in beta and off until you turn it on under *Settings > Assist (beta)*.
+
+### Cameras in a floating window
+
+Right-click a camera tile, or a 3D printer tile with a camera, and choose *Picture in picture*. The camera stays on top of your other windows, also when the dashboard is closed. Drag it to move it, or pull a corner to resize it. It doesn't take the focus from what you're typing in.
+
+<p align="center">
+  <img src="docs/images/1.9/camera-pip-from-home-assistant.png" width="620" alt="A doorbell camera from Home Assistant in a small window on top of a text editor">
+</p>
+
+<details>
+<summary><b>Open a camera from an automation</b>, for example when the doorbell rings</summary>
+
+<br>
+
+Send a command through the Prism device's notify service:
+
 ```yaml
 action: notify.mobile_app_<device>
 data:
@@ -106,11 +122,13 @@ data:
     entity_id: camera.front_door
     duration: 30           # optional: close after this many seconds
 ```
- 
-Without `duration` (or with `0`) the window stays open until you close it; the longest duration is 24 hours. Triggering again restarts a running countdown (or cancels it, if the new command has no `duration`), but never adds one to a window that is already staying open. The camera doesn't need a tile on the dashboard. Without a `title`, the window is named after the camera's tile or its Home Assistant name.
- 
+
+The camera doesn't need a tile. Without a `title`, the window gets the name of the camera's tile, or the name it has in Home Assistant.
+
+Without a `duration`, or with `0`, the window stays open until you close it. The longest is 24 hours. Sending the command again restarts a running countdown, or cancels it if the new command has no `duration`. It never adds a countdown to a window that is already staying open.
+
 To close it early:
- 
+
 ```yaml
 action: notify.mobile_app_<device>
 data:
@@ -118,202 +136,141 @@ data:
   data:
     entity_id: camera.front_door   # optional: leave out to close all camera windows
 ```
- 
-Prism must be running and connected to Home Assistant to receive the command.
- 
----
- 
-## Keyboard Shortcuts
- 
-- **App Toggle**: Set a global shortcut in Settings → *App toggle* to show/hide the window from anywhere.
-- **Entity Shortcuts**: Assign custom shortcuts to any button tile via the Add/Edit menu.
----
- 
-## Installation
- 
-### Windows Installer
- 
-Download the latest `PrismDesktopSetup.exe` from the [Releases page](https://github.com/lasselian/prism-desktop/releases).
- 
-The installer will set up the app and optionally configure it to start with Windows.
- 
-Prefer not to install anything? Download the standalone `.exe` instead — it runs portably and stores its config in the same directory.
- 
----
- 
-### Linux (AppImage)
- 
-Download the latest `.AppImage` from the [Releases page](https://github.com/lasselian/prism-desktop/releases).
- 
+
+Prism has to be running and connected to receive these. Cameras without an MJPEG stream update about twice a second.
+
+</details>
+
+<details>
+<summary><b>KDE Plasma:</b> keep the camera above fullscreen video</summary>
+
+<br>
+
+KWin puts a focused fullscreen window above every other window. To keep the camera on top, add a window rule:
+
+1. Open *System Settings > Window Management > Window Rules* and choose *Add New*.
+2. Use *Add Property* to add *Window role*. Set it to *Exact Match* and `prism-camera-pip`.
+3. Use *Add Property* again to add *Layer*. Set it to *Force* and *Popup*, and click *Apply*.
+
+</details>
+
+<br>
+
+<img src="docs/images/readme/row-install.png" alt="Prism tiles for cooling, a fan, blinds, a 3D printer and a robot vacuum">
+
+## Install
+
+Get the file for your system from the [latest release](https://github.com/lasselian/prism-desktop/releases/latest). When Prism starts, press **Connect to Home Assistant** and sign in with your browser. You don't need to create a token.
+
+### Windows
+
+Run `PrismDesktopSetup.exe`. It can also start Prism together with Windows.
+
+### Linux
+
 ```bash
 chmod +x PrismDesktop-x86_64.AppImage
 ./PrismDesktop-x86_64.AppImage
 ```
- 
-> **Ubuntu 22.04+** requires `libfuse2`:
-> ```bash
-> sudo apt install libfuse2
-> ```
- 
-**GNOME:**
-- Install **AppIndicator and KStatusNotifierItem Support** via Extension Manager for system tray support.
-- Wayland users: bind a custom shortcut in system settings to toggle the app:
-  ```bash
-  /path/to/PrismDesktop-x86_64.AppImage --toggle
-  ```
-  > Per-entity shortcuts are not supported on GNOME Wayland.
 
-**KDE:**
-- System tray works out of the box.
-- App-toggle shortcut is supported via `org.freedesktop.portal.GlobalShortcuts`.
-- Per-entity shortcuts are not supported on KDE.
-### macOS (.dmg / .zip)
+Ubuntu 22.04 and newer also need `sudo apt install libfuse2`.
 
-Download the latest `.dmg` (or `.zip`) for your Mac from the [Releases page](https://github.com/lasselian/prism-desktop/releases):
+<details>
+<summary><b>Tray icon and shortcuts on GNOME and KDE</b></summary>
 
-- `PrismDesktop-macOS-arm64` — Apple Silicon (M1/M2/M3/M4)
-- `PrismDesktop-macOS-x86_64` — Intel Macs
+<br>
 
-1. **Install**: Open the `.dmg` and drag `PrismDesktop.app` into your `/Applications` folder.
-2. **First-Run Gatekeeper Approval (Unsigned App)**:
-   Because this open-source build is distributed without a paid Apple Developer certificate ($99/year), macOS Gatekeeper may show a security notice on first launch:
-   - **Method 1 (Recommended Terminal command)**:
-     ```bash
-     xattr -cr /Applications/PrismDesktop.app
-     ```
-   - **Method 2 (Finder)**:
-     Right-click (or Control-click) `PrismDesktop.app` in `/Applications`, select **Open**, and click **Open** in the dialog.
-3. **Global Shortcuts**:
-   To allow Prism Desktop to listen for global keyboard shortcuts from anywhere on your Mac:
-   - Open **System Settings → Privacy & Security → Accessibility**.
-   - Click **+** and add **PrismDesktop** (or toggle the switch to ON).
-4. **Menu Bar App**:
-   Prism Desktop lives in your **top-right macOS Menu Bar** (near the clock and Wi-Fi icons). Click the Prism cube icon to toggle your dashboard.
-5. **Token storage**:
-   Because these builds are ad-hoc signed (no paid Apple Developer certificate), the macOS Keychain is not used — the app's code signature changes with every update, which would otherwise trigger repeated Keychain password prompts. Your Home Assistant token is instead stored in an encrypted file keyed to this Mac's hardware UUID. This protects the token at rest, but is weaker than the Keychain: other software running under your user account could potentially recover it.
+**GNOME** has no system tray of its own. Install *AppIndicator and KStatusNotifierItem Support* with Extension Manager. On Wayland, make a keyboard shortcut in the system settings that runs this command:
 
----
+```bash
+/path/to/PrismDesktop-x86_64.AppImage --toggle
+```
 
-### Nix (flakes)
- 
-Run directly without installing:
- 
+Shortcuts for single tiles don't work on GNOME with Wayland.
+
+**KDE Plasma** needs no setup for the tray or for the shortcut that opens Prism. Shortcuts for single tiles don't work there.
+
+</details>
+
+<details>
+<summary><b>Nix</b></summary>
+
+<br>
+
+Run it without installing:
+
 ```bash
 nix run github:lasselian/prism-desktop
 ```
- 
-Add to your profile:
- 
+
+Or add it to your profile:
+
 ```bash
 nix profile add github:lasselian/prism-desktop#default
 ```
- 
----
- 
-### Running from Source
- 
-Requires Python 3.11 or newer.
- 
+
+</details>
+
+### macOS
+
+Take `arm64` for a Mac with Apple silicon and `x86_64` for an Intel Mac. Open the `.dmg` and drag Prism to *Applications*. The app isn't signed with a paid Apple certificate, so macOS stops it the first time. This command lets it through:
+
+```bash
+xattr -cr /Applications/PrismDesktop.app
+```
+
+You can also right-click the app, choose *Open*, and then *Open* again. Prism then sits in the menu bar, near the clock.
+
+<details>
+<summary><b>Keyboard shortcuts and your token on macOS</b></summary>
+
+<br>
+
+**Shortcuts:** open *System Settings > Privacy & Security > Accessibility* and turn on PrismDesktop, or add it with **+**.
+
+**Token:** the macOS Keychain isn't used, because the app's signature changes with every update and the Keychain would ask for your password each time. Your Home Assistant token is stored in an encrypted file tied to this Mac instead. That protects the stored token, but less well than the Keychain would: other software running under your user account could get at it.
+
+</details>
+
+### From source
+
+You need Python 3.11 or newer.
+
 ```bash
 git clone https://github.com/lasselian/prism-desktop.git
 cd prism-desktop
 pip install -r requirements.txt
 python main.py
 ```
- 
----
- 
-## Configuration
- 
-On first launch, press **Connect to Home Assistant** and sign in in your browser. If Prism doesn't find Home Assistant on your network, it asks for the address you use in your browser.
 
-You can also enter the URL and a **Long-Lived Access Token** yourself under *Settings → Home Assistant*. Generate the token in your Home Assistant profile under *Security → Long-Lived Access Tokens*.
+To make your own installer, AppImage or `.dmg`, see [Building](docs/building.md).
 
-### Moving the window
+<br>
 
-Turn on *Settings → Appearance → Movable window*, then drag the dashboard by its right edge, or by the top or bottom edge you don't resize it from. It reopens at the same place, on the same screen, after a restart. Tray menu → **Reset window position** puts it back next to the tray.
+<img src="docs/images/readme/row-help.png" alt="Prism tiles for an alarm, a scene, the sunset, the weather and power use">
 
----
- 
-## Building
- 
-### Windows
- 
-```bash
-python build_exe.py
-```
- 
-This runs PyInstaller and outputs a single-file executable to `dist/`. To build the installer, open `setup.iss` with [Inno Setup](https://jrsoftware.org/isdl.php) and compile.
- 
-### Linux (AppImage)
- 
-1. Download `appimagetool-x86_64.AppImage` from the [appimagetool releases](https://github.com/AppImage/appimagetool/releases) and place it in the project root.
-2. Run the build script:
-```bash
-python3 build_linux.py
-```
- 
-This builds the binary, creates an AppDir, and packages it into an AppImage.
+## Help
 
-### macOS (.app, .dmg, .zip)
+### Prism doesn't find Home Assistant
 
-1. Install dependencies:
-```bash
-pip install -r requirements.txt pyinstaller
-```
-2. Run the macOS build script:
-```bash
-python3 build_macos.py
-```
+Type the address you use in your browser. You can also enter an address and a long-lived access token yourself under *Settings > Home Assistant*. A second address for when you're away goes in *Fallback URL*.
 
-This compiles `PrismDesktop.app` (supporting both Intel and Apple Silicon M-series Macs), applies an ad-hoc cryptographic signature, and generates `.dmg` and `.zip` releases in `dist/`.
+### Shortcuts and window position
 
-> **Gatekeeper / First Launch Note**: On modern macOS, remove the quarantine attribute after copying to `/Applications`:
-> ```bash
-> xattr -cr /Applications/PrismDesktop.app
-> ```
-> or right-click (Control-click) `PrismDesktop.app` and choose **Open**.
->
-> **Global Shortcuts**: Grant Accessibility permissions in **System Settings → Privacy & Security → Accessibility**.
- 
----
- 
-## Troubleshooting
- 
-**`WS Error: 400 – Duplicate 'Server' header found`**
- 
-Your reverse proxy is adding a duplicate `Server` header. Fix for common proxies:
- 
-- **Caddy**: Add `header_up -Server` to your `reverse_proxy` block.
-- **Other proxies**: Check for a similar "remove upstream header" option.
----
- 
-## How it works
+The shortcut that opens Prism is under *Settings > Shortcuts*. A tile gets its own shortcut in the tile editor.
 
-Prism keeps one WebSocket connection to Home Assistant for live state updates
-and uses the REST API for service calls, camera images and media. Qt and
-asyncio share one event loop (via qasync), so the UI stays responsive while it
-waits on the network. It can also register itself as a mobile app device, which
-gives Home Assistant a notify service and sensors for this computer.
+To move the window, turn on *Settings > Appearance > Movable window* and drag the dashboard by its edge. *Reset window position* in the tray menu puts it back.
 
-- [Architecture](docs/ARCHITECTURE.md): the code layers, the event loop, how state and clicks flow
-- [Platform integrations](docs/platforms.md): what differs on Windows, Linux and macOS
-- [Assist](docs/assist.md): how voice and text requests reach your Assist pipeline
+### WS Error: 400 – Duplicate 'Server' header found
 
----
+Your reverse proxy adds a second `Server` header. In Caddy, add `header_up -Server` to the `reverse_proxy` block. Other proxies have a similar setting.
+
+For anything else, look through the [issues](https://github.com/lasselian/prism-desktop/issues) or open a new one.
 
 ## Contributing
 
-Pull requests, translations and bug reports are welcome; see
-[CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately as
-described in [SECURITY.md](SECURITY.md).
+Bug reports, translations and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Prism is translated into 17 languages, and corrections from native speakers help a lot.
 
----
+If you want to know how it works inside, read about the [architecture](docs/ARCHITECTURE.md), the [differences between systems](docs/platforms.md) and [Assist](docs/assist.md). Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
-## License
- 
-MIT License — see [LICENSE](LICENSE) for details.
- 
----
- 
-*Keywords: Home Assistant desktop app, Home Assistant Windows client, Home Assistant Linux app, smart home dashboard PC, Home Assistant system tray, HA desktop client*
+Prism Desktop is open source under the [MIT license](LICENSE).
