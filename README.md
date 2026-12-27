@@ -2,7 +2,8 @@
 
 <p align="center">
   A Home Assistant desktop app for Windows, Linux and macOS.<br>
-  It sits in the system tray and opens your dashboard with one click.
+  It sits in the system tray and opens your dashboard with one click.<br>
+  Built with Python and Qt, not Electron. Uses about 150 MB of memory on Linux.
 </p>
 
 <p align="center">
