@@ -994,10 +994,11 @@ class DashboardButton(QFrame):
     # --- Animated background helpers ---
 
     def _update_anim_bg_timer(self):
-        """Start or stop the animated background timer based on current state."""
-        should_run = (
-            self.config.get('type') == 'media_player' and self.config.get('animated_bg', True) and motion.decorate
-        ) or self.config.get('type') == 'sun'
+        """Every frame redraws the whole window, so the timer runs only while something moves that can be seen."""
+        light = self.config.get('type') == 'media_player' and self.picture is None and tile_tone(self) == 'on'
+        should_run = (light and self.config.get('animated_bg', True) and motion.decorate) or (
+            self.config.get('type') == 'sun'
+        )
         should_run = should_run and not self.offline
         if should_run and not self._anim_bg_timer.isActive():
             self._anim_bg_timer.start()
@@ -1006,6 +1007,8 @@ class DashboardButton(QFrame):
 
     def _tick_animated_bg(self):
         """Advance animated background by one frame."""
+        if self._morph_eff.get_opacity() == 0:
+            return  # behind an open card
         self._anim_bg_frame += 1
         if self.config.get('type') == 'sun':
             if motion.decorate:

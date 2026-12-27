@@ -1,6 +1,6 @@
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QPoint, QPointF
-from PyQt6.QtGui import QFontMetricsF, QImage, QMouseEvent
+from PyQt6.QtGui import QFontMetricsF, QImage, QMouseEvent, QPixmap
 from PyQt6.QtWidgets import QWidget
 
 from core.localization_manager import init_localization
@@ -394,6 +394,27 @@ def test_input_number_non_numeric_step_is_ignored(make):
     b.clicked.connect(got.append)
     b._step_input_number(1)
     assert got == []
+
+
+def test_media_player_redraws_only_while_its_light_can_be_seen(make):
+    b = make(cfg('media_player', span_x=2, span_y=2))
+    b.show()
+    assert not b._anim_bg_timer.isActive()  # idle: a grey tile
+    b.set_media_state({'state': 'playing', 'attributes': {}})
+    assert b._anim_bg_timer.isActive()
+    cover = QPixmap(8, 8)
+    cover.fill(Qt.GlobalColor.red)
+    b.set_album_art(cover)
+    assert not b._anim_bg_timer.isActive()
+    b.set_album_art(None)
+    assert b._anim_bg_timer.isActive()
+    b.set_opacity(0.0)  # behind an open card
+    frame = b._anim_bg_frame
+    b._tick_animated_bg()
+    assert b._anim_bg_frame == frame
+    b.set_opacity(1.0)
+    b._tick_animated_bg()
+    assert b._anim_bg_frame == frame + 1
 
 
 def test_wheel_on_media_player_emits_volume_scroll(make):

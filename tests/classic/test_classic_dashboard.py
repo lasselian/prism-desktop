@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import QPoint, QRect, QTimeLine
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QPalette, QPixmap
 from PyQt6.QtWidgets import QLabel, QPushButton
 
 from core.localization_manager import init_localization
@@ -18,7 +18,7 @@ from ui.notifications import notify_new_design
 from ui.settings_widget import SettingsWidget
 from ui.theme_manager import ThemeManager
 from ui.tray_manager import TraySignals
-from ui.widgets.dashboard_button import _weather_huge_text
+from ui.widgets.dashboard_button import DashboardButton, _weather_huge_text
 from ui.widgets.notification_pill import Notice, PillStyle
 
 
@@ -332,3 +332,16 @@ def test_a_slow_light_gets_the_latest_value_after_its_answer(dash):
     om.process_pending_dimmer()
     om.on_dimmer_finished()  # let go while it waits
     assert [c['service_data']['brightness_pct'] for c in sent] == [10, 30, 40]
+
+
+def test_speaker_with_a_cover_is_not_drawn_again_and_again(qtbot, monkeypatch):
+    b = DashboardButton(0, {'type': 'media_player', 'entity_id': 'media_player.a', 'span_x': 2, 'span_y': 2})
+    qtbot.addWidget(b)
+    drawn = []
+    monkeypatch.setattr(b, 'update', lambda *rect: drawn.append(rect))
+    b._tick_animated_bg()
+    assert drawn
+    b.set_album_art(QPixmap(8, 8))
+    drawn.clear()
+    b._tick_animated_bg()
+    assert not drawn

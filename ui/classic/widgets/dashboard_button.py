@@ -784,6 +784,10 @@ class DashboardButton(QFrame):
         self._anim_bg_frame += 1
         if self.config.get('type') == 'sun':
             self.sun_pulse_phase = (self.sun_pulse_phase + 1.0 / 90.0) % 1.0
+        art = self._album_art
+        shows_art = (self.span_x >= 2 or self.span_y >= 2) and self.config.get('show_album_art', True)
+        if self.config.get('type') == 'media_player' and shows_art and art and not art.isNull():
+            return  # the cover hides the background, and every frame redraws the whole window
         self.update()
 
     def _ensure_anim_bg_layers(self, seed: int):
