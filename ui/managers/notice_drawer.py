@@ -22,13 +22,12 @@ from typing import Callable
 from PyQt6.QtCore import QEasingCurve, QObject, QRect, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
+from ui import motion
+
 QWIDGETSIZE_MAX = 16777215
 
 
 class NoticeDrawer(QObject):
-    OPEN_MS = 260
-    CLOSE_MS = 230
-    RESIZE_MS = 200
     POLL_MS = 40  # while waiting for the dashboard to finish its own resize
 
     # Slot height after each step of an animation (or a jump).
@@ -75,6 +74,11 @@ class NoticeDrawer(QObject):
         the side it opened on until it closes.
         """
         return self._top if self._h > 0 else self._dash._is_top_anchored()
+
+    @property
+    def running(self) -> bool:
+        """It is changing the window's height right now."""
+        return self._anim.state() == QVariantAnimation.State.Running
 
     @property
     def moving(self) -> bool:
@@ -216,13 +220,7 @@ class NoticeDrawer(QObject):
         self._target = h
         self._on_done = on_done
         self._rebase()
-        if self._h == 0:
-            duration = self.OPEN_MS
-        elif h == 0:
-            duration = self.CLOSE_MS
-        else:
-            duration = self.RESIZE_MS
-        self._anim.setDuration(duration)
+        self._anim.setDuration(motion.OPEN if h > self._h else motion.CHANGE)
         self._anim.setStartValue(float(self._h))
         self._anim.setEndValue(float(h))
         self._anim.start()

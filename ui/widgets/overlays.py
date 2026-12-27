@@ -1,7 +1,8 @@
 import math
-import sys
+import re
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
+from functools import partial
 
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import (
@@ -21,29 +22,31 @@ from PyQt6.QtGui import (
     QFont,
     QFontMetrics,
     QPainter,
-    QBrush,
-    QPen,
-    QLinearGradient,
-    QConicalGradient,
     QPainterPath,
 )
-from ui.icons import get_icon, get_mdi_font, Icons
-from core.utils import SYSTEM_FONT
+from ui.icons import get_icon, get_icon_for_type, get_mdi_font, Icons, weather_font, weather_icon
 from core.temperature_utils import format_temperature
-from core.localization_manager import t
-from ui.widgets.dashboard_button_painter import DashboardButtonPainter
+from core.localization_manager import is_rtl, t
+from ui import motion
+from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
+from ui.visuals.background_generator import BackgroundGenerator
+from ui.visuals.dashboard_effects import draw_border
+from ui.widgets import tile_text
+from ui.widgets.dashboard_button_painter import (
+    DashboardButtonPainter,
+    cover_crop,
+    draw_forecast,
+    draw_readings,
+    light_seed,
+    shade_picture,
+)
+from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, state_tone
+from ui.widgets.sliders import KNOB, SliderMotion, white_of
 
 # ── Shared Overlay Animation Constants ──────────────────────────────
-MORPH_OPEN_DURATION = 400  # ms – expand from button
-MORPH_OPEN_EASING = QEasingCurve.Type.OutCubic
-MORPH_CLOSE_DURATION = 400  # ms – shrink back to button
-MORPH_CLOSE_EASING = QEasingCurve.Type.InOutCubic
+CONTENT_FROM = 0.9  # the content fades in once an opening card is this far
 CLOSE_FADE_EXPONENT = 0.5  # painter opacity = progress ** this
 CLOSE_FADE_START = 0.35  # start fading when progress drops below this
-BORDER_SPIN_DURATION = 1300  # ms – rainbow/aurora border animation
-BORDER_SPIN_EASING = QEasingCurve.Type.InOutQuad
-CONTENT_FADE_DURATION = 300  # ms – content fade-in after open
-CONTENT_FADE_EASING = QEasingCurve.Type.OutQuad
 OVERLAY_CORNER_RADIUS = 12  # px – rounded rect radius
 # ────────────────────────────────────────────────────────────────────
 
@@ -73,21 +76,19 @@ class BaseOverlay(QWidget):
         # ── Morph animation ──
         self._morph_progress = 0.0
         self.anim = QPropertyAnimation(self, b"morph_progress")
-        self.anim.setDuration(MORPH_OPEN_DURATION)
-        self.anim.setEasingCurve(MORPH_OPEN_EASING)
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.anim.finished.connect(self.on_anim_finished)
 
         # ── Border spin animation ──
         self._border_progress = 0.0
         self.anim_border = QPropertyAnimation(self, b"border_progress")
-        self.anim_border.setDuration(BORDER_SPIN_DURATION)
-        self.anim_border.setEasingCurve(BORDER_SPIN_EASING)
+        self.anim_border.setDuration(motion.GLOW)
+        self.anim_border.setEasingCurve(QEasingCurve.Type.InOutQuad)
 
         # ── Content fade animation ──
         self._content_opacity = 0.0
         self.content_anim = QPropertyAnimation(self, b"content_opacity")
-        self.content_anim.setDuration(CONTENT_FADE_DURATION)
-        self.content_anim.setEasingCurve(CONTENT_FADE_EASING)
+        self.content_anim.setDuration(motion.TOUCH)
         self.content_anim.setStartValue(0.0)
         self.content_anim.setEndValue(1.0)
 
@@ -123,6 +124,8 @@ class BaseOverlay(QWidget):
             int(self._start_geom.height() + (self._target_geom.height() - self._start_geom.height()) * val),
         )
         self.setGeometry(current_rect)
+        if val >= CONTENT_FROM and not self._is_closing:
+            self._show_content()
         self.update()
 
     morph_progress = pyqtProperty(float, get_morph_progress, set_morph_progress)
@@ -162,8 +165,7 @@ class BaseOverlay(QWidget):
         self.activateWindow()
 
         self.anim.stop()
-        self.anim.setDuration(MORPH_OPEN_DURATION)
-        self.anim.setEasingCurve(MORPH_OPEN_EASING)
+        self.anim.setDuration(motion.OPEN)
         self.anim.setStartValue(0.0)
         self.anim.setEndValue(1.0)
         self.anim.start()
@@ -175,12 +177,12 @@ class BaseOverlay(QWidget):
 
     def close_morph(self):
         self._is_closing = True
+        self.content_anim.stop()
         self._content_opacity = 0.0
         self.update()
 
         self.anim.stop()
-        self.anim.setDuration(MORPH_CLOSE_DURATION)
-        self.anim.setEasingCurve(MORPH_CLOSE_EASING)
+        self.anim.setDuration(motion.CHANGE)
         self.anim.setStartValue(self._morph_progress)
         self.anim.setEndValue(0.0)
         self.anim.start()
@@ -190,7 +192,19 @@ class BaseOverlay(QWidget):
             self.hide()
             self.finished.emit()
         else:
+            self._show_content()
+
+    def _show_content(self):
+        if self._content_opacity < 1.0 and self.content_anim.state() != QPropertyAnimation.State.Running:
             self.content_anim.start()
+
+    def go_back(self):
+        """Escape: one step back, which for most cards means closing."""
+        self.close_morph()
+
+    def take_key(self, event) -> bool:
+        """A key typed while the card is open; True when the card used it."""
+        return False
 
     def set_border_effect(self, effect: str):
         self._border_effect = effect
@@ -212,92 +226,39 @@ class BaseOverlay(QWidget):
     def _draw_border_animation(self, painter, rect):
         if self.anim_border.state() != QPropertyAnimation.State.Running:
             return
-        if self._border_effect == 'Rainbow':
-            self._draw_rainbow_border(painter, rect)
-        elif self._border_effect == 'Aurora Borealis':
-            self._draw_aurora_border(painter, rect)
-        elif self._border_effect == 'Prism Shard':
-            self._draw_prism_shard_border(painter, rect)
-        elif self._border_effect == 'Liquid Mercury':
-            self._draw_liquid_mercury_border(painter, rect)
+        # The light comes from the tile that the card opened from; the assistant doesn't open from one.
+        origin = QPointF(self._start_geom.center() - self.pos()) if self._start_geom.isValid() else None
+        line = rect.adjusted(1, 1, -1, -1)
+        draw_border(painter, self._border_effect, line, self._border_progress, origin=origin, light=self._is_light_bg())
         painter.setOpacity(1.0)
 
-    # ── Border drawing ──
 
-    def _draw_rainbow_border(self, painter, rect):
-        self._draw_gradient_border(painter, rect, ["#4285F4", "#EA4335", "#FBBC05", "#34A853", "#4285F4"])
-
-    def _draw_aurora_border(self, painter, rect):
-        self._draw_gradient_border(painter, rect, ["#00C896", "#0078FF", "#8C00FF", "#0078FF", "#00C896"])
-
-    def _draw_prism_shard_border(self, painter, rect):
-        self._draw_gradient_border(painter, rect, ["#26C6DA", "#EC407A", "#FFCA28", "#CFD8DC", "#26C6DA"])
-
-    def _draw_liquid_mercury_border(self, painter, rect):
-        self._draw_gradient_border(
-            painter, rect, ["#37474F", "#78909C", "#CFD8DC", "#ECEFF1", "#CFD8DC", "#78909C", "#37474F"]
-        )
-
-    def _draw_gradient_border(self, painter, rect, colors):
-        speed = 0.9 if self._border_effect == 'Prism Shard' else 1.5
-        if self._border_effect == 'Liquid Mercury':
-            speed = 1.2
-        angle = self._border_progress * 360.0 * speed
-
-        opacity = 1.0
-        if self._border_progress > 0.8:
-            opacity = (1.0 - self._border_progress) / 0.2
-        painter.setOpacity(opacity)
-
-        gradient = QConicalGradient(QPointF(rect.center()), angle)
-        for i, color in enumerate(colors):
-            gradient.setColorAt(i / (len(colors) - 1), QColor(color))
-
-        pen = QPen(QBrush(gradient), 2)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
+MARGIN = 16
+HEADER_BOTTOM = 58  # where a card's own content starts
 
 
-_HVAC_MODE_ICONS = {
-    'cool': 'snowflake',
-    'heat': 'fire',
-    'off': 'power',
-    'auto': 'thermostat-auto',
-    'dry': 'water-percent',
-    'fan_only': 'fan',
-    'heat_cool': 'sun-snowflake-variant',
-}
-_FAN_SPEED_TEXT = {'low': '1', 'medium': '2', 'high': '3', 'mid': '2', 'middle': '2', 'min': '1', 'max': 'Max'}
+class CardOverlay(SliderMotion, BaseOverlay):
+    """A card that opens from a tile: the tile's icon, name and state in words, a close button, and controls.
 
-
-# The alarm keypad, row by row: (kind, digit)
-_KEYPAD_KEYS = [('digit', str(n)) for n in range(1, 10)] + [('back', None), ('digit', '0'), ('submit', None)]
-
-
-def _icon_row_layout(count: int, avail_width: float, spacing: float):
-    """(start_x, spacing) for count 32px icons right of an 80px label: centred, or squeezed to fit."""
-    total = count * 32 + (count - 1) * spacing
-    if total > avail_width:
-        return 80, (avail_width - count * 32) / (count - 1) if count > 1 else 0
-    return 80 + (avail_width - total) / 2, spacing
-
-
-class PressableOverlay(BaseOverlay):
-    """BaseOverlay plus shrink-and-bounce feedback for tapped buttons.
-
-    Call _trigger_press_anim(rect) on press and draw each button inside
-    ``with self._press_feedback(painter, rect):``.
+    Everything that can be clicked gets its rect while it is painted. _begin() clears those rects first, so a
+    control that isn't shown can't be hit.
     """
 
     PRESS_SCALE = 0.85
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setMouseTracking(True)
+        self._btn_close = QRect()
+        self._hot = []  # every rect that reacts to the mouse
+        self._hovered = QRect()
         self._press_rect = QRect()
         self._press_scale = 1.0
         self._press_anim = QPropertyAnimation(self, b"press_scale_prop")
         self._press_anim.finished.connect(self._on_press_anim_finished)
+        self._init_sliders()
+
+    # ── Mouse ──
 
     def get_press_scale(self):
         return self._press_scale
@@ -310,7 +271,7 @@ class PressableOverlay(BaseOverlay):
 
     def _on_press_anim_finished(self):
         if self._press_scale < 1.0:
-            self._press_anim.setDuration(180)
+            self._press_anim.setDuration(motion.CHANGE)
             self._press_anim.setEasingCurve(QEasingCurve.Type.OutBack)
             self._press_anim.setStartValue(self._press_scale)
             self._press_anim.setEndValue(1.0)
@@ -321,7 +282,7 @@ class PressableOverlay(BaseOverlay):
     def _trigger_press_anim(self, btn_rect: QRect):
         self._press_rect = btn_rect
         self._press_anim.stop()
-        self._press_anim.setDuration(80)
+        self._press_anim.setDuration(motion.TOUCH)
         self._press_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
         self._press_anim.setStartValue(1.0)
         self._press_anim.setEndValue(self.PRESS_SCALE)
@@ -343,495 +304,1238 @@ class PressableOverlay(BaseOverlay):
         finally:
             painter.restore()
 
+    def mousePressEvent(self, event):
+        if self._is_closing:
+            return
+        pos = event.pos()
+        pressed = next((rect for rect in self._hot if rect.contains(pos)), None)
+        if pressed is not None:
+            self._trigger_press_anim(pressed)
+        if self._btn_close.contains(pos):
+            self.close_morph()
+        else:
+            self._on_press(pos)
+
+    def _on_press(self, pos: QPoint):
+        """A click that isn't on the close button."""
+
+    def mouseMoveEvent(self, event):
+        self._hover_at(event.pos())
+
+    def leaveEvent(self, event):
+        self._hover_at(QPoint(-1, -1))
+
+    def _hover_at(self, pos: QPoint):
+        hovered = next((rect for rect in self._hot if rect.contains(pos)), QRect())
+        if hovered != self._hovered:
+            self._hovered = hovered
+            self.setCursor(Qt.CursorShape.ArrowCursor if hovered.isNull() else Qt.CursorShape.PointingHandCursor)
+            self.update()
+
+    # ── Painting ──
+
+    def _clear_rects(self):
+        self._btn_close = QRect()
+        self._hot = []
+
+    def _begin(self) -> QPainter | None:
+        """Draw the empty card. Returns the painter for its content, or None while there is nothing to see of it."""
+        self._clear_rects()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # Each text in its own direction; the places are mirrored by _place().
+        painter.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+        self._draw_close_fade(painter)
+        rect = self.rect()
+        self._draw_background(painter, rect)
+        DashboardButtonPainter.draw_button_bevel_edge(painter, QRectF(rect), 0.6, is_light=self._is_light_bg())
+        self._draw_border_animation(painter, rect)
+        shown = self._morph_progress * self._content_opacity
+        if shown < 0.04:
+            painter.end()
+            return None
+        painter.setOpacity(min(1.0, shown))
+        return painter
+
+    def _place(self, x: float, y: float, w: float, h: float) -> QRect:
+        """A rect measured from the side where reading starts."""
+        return QRect(int(self.width() - x - w if is_rtl() else x), int(y), int(w), int(h))
+
+    def _muted(self) -> QColor:
+        return QColor(SECONDARY_ON_LIGHT if self._is_light_bg() else SECONDARY_ON_DARK)
+
+    def _colour_of(self, tile_type: str, state: str) -> str | None:
+        """The colour the tile has in this state, or None for a tile without one."""
+        tone = state_tone(tile_type, state)
+        return self._color.name() if tone == 'on' else TONE_COLOURS.get(tone)
+
+    def _draw_picture(self, painter, rect: QRect, picture, radius: int, stops=()):
+        """A picture that covers rect, darkened from top to bottom by stops."""
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect), radius, radius)
+        scaled, x, y = cover_crop(picture, rect.width(), rect.height())
+        painter.save()
+        painter.setClipPath(path)
+        painter.drawPixmap(rect.x(), rect.y(), scaled, x, y, rect.width(), rect.height())
+        if stops:
+            shade_picture(painter, rect, stops)
+        painter.restore()
+
+    def _draw_text(self, painter, rect: QRect, text: str, pixels: int, color: QColor, weight=QFont.Weight.Normal):
+        font = tile_text.text_font(pixels, weight)
+        painter.setFont(font)
+        painter.setPen(color)
+        side = Qt.AlignmentFlag.AlignRight if is_rtl() else Qt.AlignmentFlag.AlignLeft
+        text = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, rect.width())
+        painter.drawText(rect, side | Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignAbsolute, text)
+
+    def _draw_icon(self, painter, rect: QRect, icon: str, pixels: int, color: QColor, font: QFont | None = None):
+        if font is None:
+            font = get_mdi_font(pixels)
+        painter.setFont(font)
+        painter.setPen(color)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, icon)
+
+    def _draw_header(
+        self,
+        painter,
+        icon: str,
+        name: str,
+        states,
+        color: str | None = None,
+        end: int = 0,
+        icon_font=None,
+        start=0,
+        top=0,
+    ):
+        """An icon in the tile's colour, its name and the state in words.
+
+        `start`, `end` and `top` are the room that something before, after and above them takes.
+
+        states are from long to short: the longest that fits is shown.
+        """
+        badge = self._place(start + MARGIN, top + 14, 36, 36)
+        fill, ink = self._button_colors(color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawEllipse(badge)
+        self._draw_icon(painter, badge, icon, 22, ink, icon_font)
+
+        self._btn_close = self._place(self.width() - MARGIN - 28, top + 18, 28, 28)
+        self._draw_round(painter, self._btn_close, get_icon('close'), 16)
+
+        x = start + MARGIN + 36 + 10
+        width = self.width() - x - MARGIN - 28 - 10 - end
+        self._draw_text(painter, self._place(x, top + 13, width, 20), name, 14, self._fg_color(), QFont.Weight.DemiBold)
+        state = tile_text.fit(tuple(filter(None, states)), QFontMetrics(tile_text.text_font(13)), width)[0]
+        self._draw_text(painter, self._place(x, top + 32, width, 19), state, 13, self._muted())
+
+    def _button_colors(self, color: str | None, strong: bool = False, hovered: bool = False) -> tuple[QColor, QColor]:
+        """(fill, text) of a button: a colour, or a grey that is stronger when it is the chosen one."""
+        if color:
+            shade, dark_text = readable(color)
+            shade = QColor(shade)
+            return QColor(hover_fill(shade)) if hovered else shade, QColor('#1e1e1e' if dark_text else '#ffffff')
+        return self._fg_color((62 if strong else 26) + (18 if hovered else 0)), self._fg_color()
+
+    def _draw_round(self, painter, rect: QRect, icon: str, pixels: int, flat=False, color: str | None = None):
+        """A round button; a flat one lies on something that is grey already, and gets its circle under the mouse."""
+        self._hot.append(rect)
+        fill, ink = self._button_colors(color, hovered=rect == self._hovered)
+        if flat and rect != self._hovered:
+            fill = Qt.BrushStyle.NoBrush
+        with self._press_feedback(painter, rect):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawEllipse(rect)
+            self._draw_icon(painter, rect, icon, pixels, ink)
+
+    def _draw_button(self, painter, rect: QRect, icon: str, label: str, color: str | None = None, strong=False):
+        """An icon with a label, which is below it in a tall button.
+
+        A label that doesn't fit is left out; without an icon it is cut.
+        """
+        self._hot.append(rect)
+        fill, ink = self._button_colors(color, strong, rect == self._hovered)
+        with self._press_feedback(painter, rect):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(QRectF(rect), 10, 10)
+            tall = rect.height() > _ONE_LINE
+            icon_w = _ICON_W if icon and not tall else 0
+            room = rect.width() - 8 - icon_w
+            for pixels in (13, 12, 11):
+                font = tile_text.text_font(pixels, QFont.Weight.DemiBold)
+                width = QFontMetrics(font).horizontalAdvance(label)
+                if width <= room:
+                    break
+            if width > room:
+                label = '' if icon else QFontMetrics(font).elidedText(label, Qt.TextElideMode.ElideRight, room)
+                width = QFontMetrics(font).horizontalAdvance(label)
+            if not label:
+                self._draw_icon(painter, rect, icon, 20, ink)
+                return
+            if icon and tall:
+                middle = rect.center().y()
+                self._draw_icon(painter, QRect(rect.x(), middle - 23, rect.width(), 24), icon, 22, ink)
+                icon, rect = '', QRect(rect.x(), middle + 4, rect.width(), 18)
+            start = rect.x() + (rect.width() - icon_w - width) / 2
+            text_x, icon_x = (start, start + width + _ICON_W - 18) if is_rtl() else (start + icon_w, start)
+            if icon:
+                self._draw_icon(painter, QRect(int(icon_x), rect.y(), 18, rect.height()), icon, 18, ink)
+            painter.setFont(font)
+            painter.setPen(ink)
+            painter.drawText(
+                QRectF(text_x, rect.y(), width + 2, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute,
+                label,
+            )
+
+    # ── Sliders ──
+
+    def close_morph(self):
+        self._let_go()  # Escape, with the mouse still down
+        super().close_morph()
+
+    def _rest_grip(self, track: QRect) -> float:
+        return 0.2 if self._hovered.contains(track) else 0.0
+
+    def _draw_filled_slider(self, painter, name: str, track: QRect, color: str | None):
+        shape, grown = self._held_track(name, track)
+        done = QRectF(shape)
+        done.setWidth(2 * KNOB + self._shown_part(name) * (shape.width() - 2 * KNOB))
+        if is_rtl():
+            done.moveRight(shape.right())
+        fill, ink = self._button_colors(color, strong=True)
+        whole, filled = QPainterPath(), QPainterPath()
+        whole.addRoundedRect(shape, 10, 10)
+        filled.addRoundedRect(done, 10, 10)
+        painter.fillPath(whole, self._button_colors(None)[0])
+        painter.fillPath(filled, fill)
+        knob = QRectF(0, 0, 4 + 2 * grown, track.height() * (0.45 + 0.2 * grown))
+        knob.moveCenter(QPointF(done.left() + KNOB if is_rtl() else done.right() - KNOB, done.center().y()))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        painter.drawRoundedRect(knob, knob.width() / 2, knob.width() / 2)
+
+    def _draw_row(self, painter, y: float, height: float, buttons, x: float = MARGIN) -> list[QRect]:
+        """Buttons that fill the width from x on; each is (icon, label, colour, chosen). Returns their rects.
+
+        The buttons are equally wide, or wider for wider labels where that doesn't fit. Where the labels don't all
+        fit, only the chosen button keeps its own.
+        """
+        gap = 6 if len(buttons) > 4 else 8
+        avail = self.width() - x - MARGIN - gap * (len(buttons) - 1)
+        metrics = QFontMetrics(tile_text.text_font(12, QFont.Weight.DemiBold))
+        icon_w = 0 if height > _ONE_LINE else _ICON_W
+        widths = [metrics.horizontalAdvance(label) + 14 + (icon_w if icon else 0) for icon, label, *_ in buttons]
+        if sum(widths) > avail and all(icon for icon, *_ in buttons):
+            buttons = [(icon, label if chosen else '', color, chosen) for icon, label, color, chosen in buttons]
+            widths = [width if chosen else 34 for width, (*_, chosen) in zip(widths, buttons, strict=True)]
+        if sum(widths) > avail:
+            widths = [width * avail / sum(widths) for width in widths]
+        elif max(widths) * len(widths) <= avail:
+            widths = [max(widths)] * len(widths)
+        extra = (avail - sum(widths)) / len(widths)
+        rects = []
+        for width, (icon, label, color, chosen) in zip(widths, buttons, strict=True):
+            rects.append(self._place(round(x), y, round(width + extra), height))
+            self._draw_button(painter, rects[-1], icon, label, color, chosen)
+            x += width + extra + gap
+        return rects
+
+
+_BOLD = QFont.Weight.DemiBold
+_ICON_W = 18 + 6  # an icon in a button and the gap to its label
+_ONE_LINE = 50  # a button higher than this has its label below the icon
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class DimmerOverlay(BaseOverlay):
-    """Overlay slider that morphs from a button."""
+# A light says which it has in supported_color_modes; the others are 'onoff', 'brightness', 'color_temp' and 'white'.
+_COLOUR_MODES = frozenset({'hs', 'xy', 'rgb', 'rgbw', 'rgbww'})
+_WHITE = 0.08  # of the colours is white, for a light that has no warmth to go back to
 
-    value_changed = pyqtSignal(int)  # 0-100
+
+class DimmerOverlay(CardOverlay):
+    """A light's brightness, warmth and colour, a cover's position or a fan's speed.
+
+    Only what the device can do is shown.
+    """
+
+    value_changed = pyqtSignal(str, object)  # 'level', 'warmth' or 'hue', and the value as Home Assistant wants it
+    power_changed = pyqtSignal(bool)
+
+    # Home Assistant still reports the old value for a moment, or those on the way to the new one.
+    KEEP_OWN = 3000  # ms
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._value = 0
         self._text = "Dimmer"
+        self._icon = ''
+        self._type = 'switch'
         self._color = QColor("#FFD700")
-        self._base_color = QColor("#2d2d2d")
+        self._state_obj = {}
+        self._on = False
+        self._parts = {}  # what it can do: 0 to 1, or None when that isn't what it shows now
+        self._kelvins = (2000, 6500)
+        self._own = set()  # the parts the user has just set
+        self._newer_state = False
+        self._own_timer = QTimer(self)
+        self._own_timer.setSingleShot(True)
+        self._own_timer.setInterval(self.KEEP_OWN)
+        self._own_timer.timeout.connect(self._release_own)
+        self._tracks = {}
+        self._btn_power = QRect()
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._tracks = {}
+        self._btn_power = QRect()
 
     def start_morph(
         self,
         start_geo: QRect,
         target_geo: QRect,
-        initial_value: int,
+        state: dict,
         text: str,
+        tile_type: str = 'switch',
         color: QColor = None,
         base_color: QColor = None,
+        icon: str = '',
     ):
-        self._value = initial_value
+        self._own_timer.stop()
+        self._own = set()
+        self._type = tile_type
         self._text = text
+        self._icon = icon
         self._color = color or QColor("#FFD700")
         self._base_color = base_color or QColor("#2d2d2d")
+        self._parts = {}
+        self._state_obj = state
+        self._show_state()
+        self._rest_sliders()
         self._start_morph_animations(start_geo, target_geo)
-        self.grabMouse()
 
-    def close_morph(self):
-        self.releaseMouse()
-        super().close_morph()
+    def _slider_parts(self) -> dict:
+        return {**self._parts, self.sliding: self._held_at} if self.sliding else self._parts
 
-    def mousePressEvent(self, event):
-        event.accept()
-        self.grabMouse()
-        self.mouseMoveEvent(event)
+    @property
+    def _has_power(self) -> bool:
+        return self._type != 'curtain'
+
+    # ── State ──
+
+    def update_state(self, state: dict):
+        if state:
+            self._state_obj, self._newer_state = state, True
+            self._show_state()
+
+    def _show_state(self):
+        """What Home Assistant reports, except for what the user has just set."""
+        parts = self._read(self._state_obj)
+        self._own &= parts.keys()  # a device that went offline has none
+        if self.sliding not in parts:
+            self._let_go()
+        with self._gliding():
+            self._parts = {name: self._parts.get(name) if name in self._own else part for name, part in parts.items()}
+        self._on = self._parts['level'] > 0 if 'level' in self._own else self._state_obj.get('state') == 'on'
+        self.update()
+
+    def _release_own(self):
+        self._own = {self.sliding} - {''}
+        if self._newer_state:  # else a slow device would be set back
+            self._show_state()
+
+    def _read(self, state_obj: dict) -> dict:
+        state, attrs = state_obj.get('state'), state_obj.get('attributes') or {}
+        if state in (None, 'unknown', 'unavailable'):
+            return {}
+        percent = tile_text.percent(self._type, attrs)
+        if self._type == 'curtain':
+            return {'level': float(state == 'open') if percent is None else percent / 100}
+        if self._type == 'fan':
+            return {'level': (percent or 0) / 100 if state == 'on' else 0.0} if 'percentage' in attrs else {}
+        modes = set(attrs.get('supported_color_modes') or ('brightness',))
+        parts = {}
+        if modes != {'onoff'}:
+            parts['level'] = (1.0 if percent is None else percent / 100) if state == 'on' else 0.0
+        if 'color_temp' in modes:
+            low, high = attrs.get('min_color_temp_kelvin') or 2000, attrs.get('max_color_temp_kelvin') or 6500
+            self._kelvins = low, max(high, low + 1)
+            kelvin = attrs.get('color_temp_kelvin')
+            parts['warmth'] = kelvin and max(0.0, min(1.0, (kelvin - low) / (self._kelvins[1] - low)))
+        if modes & _COLOUR_MODES:
+            hue, saturation = attrs.get('hs_color') or (0, 0)
+            white = self._white_part(parts)
+            parts['hue'] = (
+                (white + hue / 360 * (1 - white) if saturation > 5 else 0.0)
+                if (attrs.get('color_mode') in _COLOUR_MODES)
+                else None
+            )
+        return parts
+
+    @staticmethod
+    def _white_part(parts: dict) -> float:
+        return 0.0 if 'warmth' in parts else _WHITE
+
+    def _value(self, name: str):
+        part = self._parts[name]
+        if name == 'level':
+            return round(part * 100)
+        if name == 'warmth':
+            low, high = self._kelvins
+            return round(low + part * (high - low))
+        return self._hue_at(part)
+
+    def _hue_at(self, part: float) -> list:
+        """[hue, saturation] as Home Assistant has them."""
+        white = self._white_part(self._parts)
+        return [round((part - white) / (1 - white) * 360), 100] if part >= white else [0, 0]
+
+    def _hue_colour(self, part: float) -> QColor:
+        hue, saturation = self._hue_at(part)
+        return QColor.fromHsvF(hue / 360, saturation / 100, 1.0)
+
+    def _warmth_colour(self, part: float) -> QColor:
+        low, high = self._kelvins
+        return white_of(low + part * (high - low))
+
+    # ── Mouse ──
+
+    def _on_press(self, pos: QPoint):
+        if self._btn_power.contains(pos):
+            self._own_timer.stop()
+            self._own = set()
+            self._on = not self._on
+            if not self._on and 'level' in self._parts:
+                with self._gliding():
+                    self._parts = {**self._parts, 'level': 0.0}
+            self.update()
+            self.power_changed.emit(self._on)
+            return
+        name = next((name for name, track in self._tracks.items() if track.contains(pos)), None)
+        if name:
+            with self._gliding():
+                self._hold_slider(name)
+                self._slide_to(pos.x())
 
     def mouseMoveEvent(self, event):
-        rect = self.rect()
-        if rect.width() == 0:
-            return
-        local_pos = self.mapFromGlobal(event.globalPosition().toPoint())
-        pct = max(0.0, min(1.0, local_pos.x() / rect.width()))
-        new_val = int(pct * 100)
-        if new_val != self._value:
-            self._value = new_val
-            self.update()
-            self.value_changed.emit(self._value)
+        if self.sliding:
+            self._slide_to(event.pos().x())
+        else:
+            super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        self.close_morph()
+        if self.sliding:
+            self._let_go()
+            self._hover_at(event.pos())
+
+    def _slide_to(self, x: int):
+        name = self.sliding
+        self._held_at = part = self._part_at(self._tracks[name], x)
+        step = (self._state_obj.get('attributes') or {}).get('percentage_step')
+        if self._type == 'fan' and step:
+            # Rounded down as Home Assistant does it: 67% of a fan with three speeds would be the third.
+            part = min(100, int(round(part * 100 / step) * step + 1e-6)) / 100
+        self._parts[name] = part
+        self._own.add(name)
+        other = {'warmth': 'hue', 'hue': 'warmth'}.get(name)
+        if other in self._parts:  # a light is either white or coloured
+            self._parts[other] = None
+            self._own.add(other)
+        self._on = self._parts[name] > 0 if name == 'level' else True
+        self._newer_state = False
+        self._own_timer.start()
+        self.update()
+        self.value_changed.emit(name, self._value(name))
+
+    # ── Painting ──
+
+    def _states(self) -> tuple:
+        """('On · 62%', 'On')"""
+        state = self._state_obj.get('state')
+        if self._type == 'curtain' and state in ('open', 'closed') and self._parts:
+            state = 'open' if self._parts['level'] > 0 else 'closed'
+        elif self._has_power and state in ('on', 'off'):
+            state = 'on' if self._on else 'off'
+        word = tile_text.state_word(state)
+        percent = round(self._parts.get('level', 0) * 100)
+        return (f"{word} · {percent}%", word) if percent else (word,)
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._draw_close_fade(painter)
+        painter = self._begin()
+        if painter is None:
+            return
+        power = self._has_power
+        color = self._color.name() if power and self._on else None
+        top = 0 if self._parts else (self.height() - 64) // 2  # the header alone is in the middle
+        end = 0
+        if power and self._state_obj.get('state') in ('on', 'off'):
+            end = 36 + 12
+            self._btn_power = self._place(self.width() - MARGIN - 28 - end, top + 14, 36, 36)
+            self._draw_round(painter, self._btn_power, get_icon('power'), 20, color=color)
+        state = ('on' if self._on else 'off') if power else self._state_obj.get('state', 'unknown')
+        icon = self._icon or get_icon_for_type(self._type, state)
+        self._draw_header(painter, icon, self._text, self._states(), color, end=end, top=top)
+        self._draw_sliders(painter, lit=self._on or not power)
+        painter.end()
 
-        rect = self.rect()
-        self._draw_background(painter, rect)
-
-        fill_width = int(rect.width() * (self._value / 100.0))
-        if fill_width > 0:
-            grad = QLinearGradient(0, 0, rect.width(), 0)
-            grad.setColorAt(0, self._color.darker(120))
-            grad.setColorAt(1, self._color)
-            painter.setBrush(grad)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(rect), OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
-            painter.setClipPath(path)
-            painter.drawRect(QRect(0, 0, fill_width, rect.height()))
-
-        painter.setClipping(False)
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
-        self._draw_border_animation(painter, rect)
-
-        painter.setClipping(False)
-        alpha = max(0, int(255 * self._morph_progress))
-
-        font_label = QFont(SYSTEM_FONT, 11, QFont.Weight.DemiBold)
-        font_label.setCapitalization(QFont.Capitalization.AllUppercase)
-        painter.setFont(font_label)
-        text_rect = rect.adjusted(16, 0, -16, 0)
-        painter.setPen(self._fg_color(int(alpha * 0.7)))
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._text)
-
-        painter.setFont(QFont(SYSTEM_FONT, 20, QFont.Weight.Light))
-        painter.setPen(self._fg_color(alpha))
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{self._value}%")
+    def _draw_sliders(self, painter, lit: bool):
+        """The level on top, and thinner ones for the warmth and the colour below it."""
+        room, gap = self.height() - HEADER_BOTTOM - 10 - MARGIN, 8
+        extra = len(self._parts) - 1
+        thin = 20 if extra == 2 else 32
+        height = min(room - extra * (thin + gap), 64)
+        y = self.height() - MARGIN - height - extra * (thin + gap)
+        opacity = painter.opacity()
+        for name, part in self._parts.items():
+            track = self._place(MARGIN, y, self.width() - 2 * MARGIN, height if name == 'level' else thin)
+            y += track.height() + gap
+            self._tracks[name] = track.adjusted(0, -gap // 2, 0, gap // 2)
+            self._hot.append(self._tracks[name])
+            if name == 'level':
+                self._draw_filled_slider(painter, name, track, self._color.name() if lit else None)
+                continue
+            colour_at = self._hue_colour if name == 'hue' else self._warmth_colour
+            painter.setOpacity(opacity * (1 if lit else 0.4))
+            self._draw_colour_slider(
+                painter, name, track, colour_at, knob=lit and part is not None, outline=self._is_light_bg()
+            )
+            painter.setOpacity(opacity)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class ClimateOverlay(PressableOverlay):
-    """Overlay for climate control with +/- buttons."""
+# What a media player can do, as Home Assistant numbers it (MediaPlayerEntityFeature).
+_PAUSE, _SET_VOLUME, _PREVIOUS, _NEXT, _TURN_ON = 1, 4, 16, 32, 128
+_SELECT_SOURCE, _STOP, _PLAY = 2048, 4096, 16384
 
-    value_changed = pyqtSignal(float)  # Temperature value
+
+class SpeakerOverlay(DimmerOverlay):
+    """A media player: its album cover, how far the song is, its controls, volume and sources.
+
+    Without a cover, the moving light of its tile is in that place. Only what the player can do is shown.
+    """
+
+    command_requested = pyqtSignal(str, dict)  # a service of media_player and its data
+
+    SMALL_COVER = 40
+    ROW = 44  # from one row of sources to the next
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._config = {}
+        self._slot = 0
+        self._cover = None
+        self._cover_rect = QRect()
+        self._light = {}
+        self._frame = 0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._buttons = []  # (rect, what a click on it does)
+        self._choosing = False  # a source, instead of the controls
+        self._scroll = 0.0
+        self._scroll_to = None  # None: to the source it plays now
+        self._scroll_end = 0
+        self._scroll_anim = QPropertyAnimation(self, b"scroll")
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._buttons = []
+
+    def start_morph(self, start_geo, target_geo, state, text, config=None, slot=0, cover=None, frame=0, **look):
+        """`frame` is how far the light on the tile has moved: it goes on from there."""
+        self._config, self._slot, self._cover, self._frame = config or {}, slot, cover, frame
+        self._choosing = False
+        super().start_morph(start_geo, target_geo, state, text, tile_type='media_player', **look)
+
+    def set_cover(self, pixmap):
+        self._cover = pixmap
+        self._run_timer()
+        self.update()
+
+    # ── State ──
+
+    @property
+    def _state(self) -> str:
+        return self._state_obj.get('state') or 'unknown'
+
+    @property
+    def _attrs(self) -> dict:
+        return self._state_obj.get('attributes') or {}
+
+    @property
+    def _offline(self) -> bool:
+        return self._state in ('unknown', 'unavailable')
+
+    def _can(self, features: int) -> bool:
+        return bool(int(self._attrs.get('supported_features') or 0) & features)
+
+    def _show_state(self):
+        super()._show_state()
+        self._run_timer()
+
+    def _read(self, state_obj: dict) -> dict:
+        if self._offline or self._state == 'off' or not self._can(_SET_VOLUME):
+            return {}
+        return {'level': self._attrs.get('volume_level') or 0.0}
+
+    def _value(self, name: str) -> float:
+        return round(self._parts[name], 2)
+
+    def _states(self) -> tuple:
+        title, artist = self._attrs.get('media_title'), self._attrs.get('media_artist')
+        if title and self._state in ('playing', 'paused', 'buffering'):
+            return (f"{title} · {artist}", title) if artist else (title,)
+        return (tile_text.state_word(self._state),)
+
+    def _progress(self) -> float | None:
+        """0 to 1: how far the song is. Home Assistant only says where it was at some moment."""
+        try:
+            length, at = float(self._attrs['media_duration']), float(self._attrs['media_position'])
+            if self._state == 'playing':
+                since = datetime.fromisoformat(self._attrs['media_position_updated_at'])
+                at += (datetime.now(timezone.utc) - since).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return None
+        known = length > 0 and self._state in ('playing', 'paused', 'buffering')
+        return max(0.0, min(1.0, at / length)) if known else None
+
+    # ── Movement ──
+
+    def _shown_cover(self):
+        """The album cover, when the tile shows it too; the last one stays in memory after the music stopped."""
+        on = state_tone('media_player', self._state) == 'on'
+        wanted = on and self._attrs.get('entity_picture') and self._config.get('show_album_art', True)
+        return self._cover if wanted and self._cover is not None and not self._cover.isNull() else None
+
+    def _light_moves(self) -> bool:
+        still = self._offline or self._shown_cover() is not None or not self._config.get('animated_bg', True)
+        return motion.decorate and not still
+
+    def _run_timer(self):
+        moves = self._light_moves()
+        if self.isVisible() and (moves or (self._state == 'playing' and self._progress() is not None)):
+            self._timer.start(33 if moves else 1000)
+        else:
+            self._timer.stop()
+
+    def _tick(self):
+        if not self.isVisible():
+            self._timer.stop()
+        self._frame += 1
+        if self._light_moves() and self._frame % 30:
+            self.update(self._cover_rect)
+        else:
+            self.update()  # the song moves on too
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._run_timer()
+
+    def get_scroll(self):
+        return self._scroll
+
+    def set_scroll(self, v):
+        self._scroll = v
+        self.update()
+
+    scroll = pyqtProperty(float, get_scroll, set_scroll)
+
+    # ── Mouse ──
+
+    def _on_press(self, pos: QPoint):
+        for rect, action in self._buttons:
+            if rect.contains(pos):
+                action()
+                return
+        super()._on_press(pos)
+
+    def mouseReleaseEvent(self, event):
+        self._send_volume()
+        super().mouseReleaseEvent(event)
+
+    def close_morph(self):
+        self._send_volume()  # Escape, with the mouse still down
+        super().close_morph()
+
+    def _send_volume(self):
+        if self.sliding:
+            self.command_requested.emit('volume_set', {'volume_level': self._value('level')})
+
+    def wheelEvent(self, event):
+        if self._choosing and self._scroll_to is not None:
+            to = self._scroll_to - event.angleDelta().y() / 120 * self.ROW
+            self._scroll_to = max(0, min(self._scroll_end, to))
+            self._animate(self._scroll_anim, self._scroll, self._scroll_to, motion.CHANGE)
+        event.accept()
+
+    def go_back(self):
+        if self._choosing:
+            self._choose(False)
+        else:
+            super().go_back()
+
+    def _choose(self, choosing: bool):
+        self._scroll_anim.stop()
+        self._choosing, self._scroll_to = choosing, None
+        self.update()
+
+    def _select_source(self, source: str):
+        self._choose(False)
+        self.command_requested.emit('select_source', {'source': source})
+
+    # ── Painting ──
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        icon = self._icon or get_icon('speaker')
+        if self._offline:
+            self._draw_header(painter, icon, self._text, self._states(), top=(self.height() - 64) // 2)
+            painter.end()
+            return
+        top, bottom = 10, self.height() - 10
+        side = min(bottom - top, self.width() - 236)
+        if side >= 100:  # beside the controls, as high as the card
+            song = x = 10 + side + 14
+            self._cover_rect = self._place(10, top, side, bottom - top)
+        else:
+            x, song = MARGIN, MARGIN + self.SMALL_COVER + 10
+            self._cover_rect = self._place(MARGIN, top, self.SMALL_COVER, self.SMALL_COVER)
+        self._draw_cover(painter, icon)
+        self._draw_song(painter, song, top)
+        if self._choosing:
+            self._draw_sources(painter, self._place(x, top + 50, self.width() - x - MARGIN, bottom - top - 50))
+        else:
+            self._draw_controls(painter, x, bottom)
+        painter.end()
+
+    def _draw_cover(self, painter, icon: str):
+        rect, cover = self._cover_rect, self._shown_cover()
+        if cover is not None:
+            self._draw_picture(painter, rect, cover, 8)
+            return
+        seed = light_seed(self._state_obj, self._slot)
+        if self._light.get('seed') != seed:
+            self._light = BackgroundGenerator.generate_layers(rect.width(), rect.height(), seed=seed)
+        frame = self._frame if self._config.get('animated_bg', True) else seed % 1000
+        light = BackgroundGenerator.render_frame(rect.width(), rect.height(), self._light, frame)
+        self._draw_picture(painter, rect, light, 8)
+        self._draw_icon(painter, rect, icon, 24 if rect.width() == self.SMALL_COVER else 48, QColor(255, 255, 255, 230))
+
+    def _draw_song(self, painter, x: float, top: float):
+        """The player's name and what it plays, and the button to close the card, or to go back to the controls."""
+        corner = self._place(self.width() - MARGIN - 28, top + 4, 28, 28)
+        if self._choosing:
+            self._buttons.append((corner, partial(self._choose, False)))
+            self._draw_round(painter, corner, get_icon('arrow-right' if is_rtl() else 'arrow-left'), 16)
+        else:
+            self._btn_close = corner
+            self._draw_round(painter, corner, get_icon('close'), 16)
+        width = self.width() - x - MARGIN - 28 - 8
+        self._draw_text(painter, self._place(x, top - 1, width, 20), self._text, 14, self._fg_color(), _BOLD)
+        song = tile_text.fit(self._states(), QFontMetrics(tile_text.text_font(13)), width)[0]
+        self._draw_text(painter, self._place(x, top + 18, width, 19), song, 13, self._muted())
+
+    def _playing_color(self) -> str | None:
+        """Paused is grey here, to tell it from playing; the tile has only one look for both."""
+        return self._color.name() if self._state in ('playing', 'buffering', 'on') else None
+
+    def _controls(self) -> list:
+        """(icon, service) of what can be pressed now; previous is on the left in every language."""
+        active = self._state in ('playing', 'paused', 'buffering', 'on')
+        controls = [('skip-previous', 'media_previous_track')] if active and self._can(_PREVIOUS) else []
+        if self._state in ('playing', 'buffering'):
+            if self._can(_PAUSE | _STOP):
+                pause = self._can(_PAUSE)
+                controls.append(('pause', 'media_pause') if pause else ('stop', 'media_stop'))
+        elif self._state == 'off' and self._can(_TURN_ON):
+            controls.append(('power', 'turn_on'))
+        elif self._can(_PLAY):
+            controls.append(('play', 'media_play'))
+        if active and self._can(_NEXT):
+            controls.append(('skip-next', 'media_next_track'))
+        return controls[::-1] if is_rtl() else controls
+
+    def _draw_controls(self, painter, x: float, bottom: float):
+        """From the bottom up: the volume, the buttons and how far the song is."""
+        color, width = self._playing_color(), self.width() - x - MARGIN
+        controls = self._controls()
+        sources = self._can(_SELECT_SOURCE) and self._attrs.get('source_list')
+        if 'level' in self._parts:
+            height = 32 if controls or sources else 56
+            bottom -= height
+            volume = 'volume-off' if self._attrs.get('is_volume_muted') else 'volume-high'
+            self._draw_icon(painter, self._place(x, bottom, 24, height), get_icon(volume), 20, self._muted())
+            track = self._place(x + 32, bottom, width - 32, height)
+            self._tracks['level'] = track
+            self._hot.append(track)
+            self._draw_filled_slider(painter, 'level', track, color)
+            bottom -= 12
+        actions = [partial(self.command_requested.emit, service, {}) for _, service in controls]
+        row = []
+        for icon, service in controls:
+            main = 'track' not in service
+            row.append((get_icon(icon), '', color if main else None, main))
+        if sources:
+            actions.append(partial(self._choose, True))
+            row.append((get_icon('login-variant'), '', None, False))
+        if row:
+            bottom -= 36
+            self._buttons += zip(self._draw_row(painter, bottom, 36, row, x=x), actions, strict=True)
+            bottom -= 11
+        progress = self._progress()
+        if progress is not None:
+            line = QRectF(self._place(x, bottom - 5, width, 5))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._fg_color(50))
+            painter.drawRoundedRect(line, 2.5, 2.5)
+            line.setWidth(max(5.0, width * progress))
+            painter.setBrush(QColor(color) if color else self._muted())
+            painter.drawRoundedRect(line, 2.5, 2.5)
+
+    def _draw_sources(self, painter, area: QRect):
+        """Two columns that scroll with the wheel; a row that is cut off shows that there is more."""
+        sources, playing = self._attrs.get('source_list') or [], self._attrs.get('source')
+        gap, height = 8, self.ROW - 8
+        used = (len(sources) + 1) // 2 * self.ROW - gap
+        self._scroll_end = max(0, used - area.height())
+        if self._scroll_to is None:
+            row = sources.index(playing) // 2 if playing in sources else 0
+            self._scroll = self._scroll_to = float(min(self._scroll_end, row * self.ROW))
+        top = area.y() + max(0, area.height() - used) - self._scroll
+        width = (area.width() - gap) // 2
+        painter.save()
+        painter.setClipRect(area)
+        for i, source in enumerate(sources):
+            row, column = divmod(i, 2)
+            x = area.x() + (column != is_rtl()) * (width + gap)
+            rect = QRect(x, round(top + row * self.ROW), width, height)
+            if rect.intersects(area):
+                chosen = source == playing
+                self._draw_button(painter, rect, '', source, self._playing_color() if chosen else None, chosen)
+                self._buttons.append((rect.intersected(area), partial(self._select_source, source)))
+        painter.restore()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+_HVAC_MODE_ICONS = {
+    'cool': 'snowflake',
+    'heat': 'fire',
+    'off': 'power',
+    'auto': 'thermostat-auto',
+    'dry': 'water-percent',
+    'fan_only': 'fan',
+    'heat_cool': 'sun-snowflake-variant',
+}
+_FAN_WORDS = {
+    'auto': 'overlay.climate.auto',
+    'low': 'overlay.climate.fan_low',
+    'medium': 'overlay.climate.fan_medium',
+    'mid': 'overlay.climate.fan_medium',
+    'middle': 'overlay.climate.fan_medium',
+    'high': 'overlay.climate.fan_high',
+}
+
+
+class StepperOverlay(CardOverlay):
+    """A card for something with a value: - and + around it, beside the close button."""
+
+    value_changed = pyqtSignal(tuple)  # one value, or the lowest and the highest
+
+    # After a press, Home Assistant still reports the old target for a moment.
+    KEEP_OWN_TARGET = 3000  # ms
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._targets = ()
+        self._reported_targets = None  # what came in while the own target was kept
+        self._own_target_timer = QTimer(self)
+        self._own_target_timer.setSingleShot(True)
+        self._own_target_timer.setInterval(self.KEEP_OWN_TARGET)
+        self._own_target_timer.timeout.connect(self._show_reported_targets)
+        self._low, self._high, self._step = 5.0, 35.0, 0.5
+        self._btn_minus_click = QRect()
+        self._btn_plus_click = QRect()
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._btn_minus_click = QRect()
+        self._btn_plus_click = QRect()
+
+    def _start_with(self, targets: tuple):
+        self._own_target_timer.stop()
+        self._targets, self._reported_targets = tuple(targets), None
+
+    def _report_targets(self, targets: tuple):
+        self._reported_targets = tuple(targets)
+        if not self._own_target_timer.isActive():
+            self._show_reported_targets()
+
+    def _show_reported_targets(self):
+        """Home Assistant can have rounded or refused what was set."""
+        if self._reported_targets is not None:
+            self._targets, self._reported_targets = self._reported_targets, None
+            self.update()
+
+    def _set_targets(self, targets: tuple):
+        """What the user chose; it is shown until Home Assistant has had time to take it."""
+        self._targets, self._reported_targets = targets, None
+        self._own_target_timer.start()
+        self.update()
+
+    def adjust(self, delta: float):
+        """Move the target; a range moves as a whole."""
+        if not self._targets:
+            return
+        delta = max(self._low - self._targets[0], min(self._high - self._targets[-1], delta))
+        if abs(delta) > 1e-9:
+            self._set_targets(tuple(round(target + delta, 6) for target in self._targets))
+            self.value_changed.emit(self._targets)
+
+    def _on_press(self, pos: QPoint):
+        if self._btn_minus_click.contains(pos):
+            self.adjust(-self._step)
+        elif self._btn_plus_click.contains(pos):
+            self.adjust(self._step)
+
+    def _target_text(self) -> str:
+        raise NotImplementedError
+
+    def _widest_target(self) -> str:
+        """As wide as the target can get: the buttons and the name stay where they are while it changes."""
+        raise NotImplementedError
+
+    def _draw_stepper(self, painter, top: int) -> int:
+        """- target + beside the close button; returns the room it takes. Nothing while there is no target."""
+        text, size = self._target_text(), 36
+        if not text:
+            return 0
+        widest = self._widest_target()
+        font = tile_text.text_font(tile_text.fit_large((widest,), self.width() - 280, 24)[1] or 20)
+        width = 2 * size + 4 + QFontMetrics(font).horizontalAdvance(widest)
+        block = self._place(self.width() - MARGIN - 28 - 12 - width, top + 14, width, size)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._button_colors(None)[0])
+        painter.drawRoundedRect(QRectF(block), size / 2, size / 2)
+        self._btn_minus_click = QRect(block.x(), block.y(), size, size)
+        self._btn_plus_click = QRect(block.right() + 1 - size, block.y(), size, size)
+        self._draw_round(painter, self._btn_minus_click, get_icon('minus'), 20, flat=True)
+        self._draw_round(painter, self._btn_plus_click, get_icon('plus'), 20, flat=True)
+        painter.setFont(font)
+        painter.setPen(self._fg_color())
+        painter.drawText(block, Qt.AlignmentFlag.AlignCenter, text)
+        return width + 12
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class NumberOverlay(StepperOverlay):
+    """A number: its value with - and +, and a slider. Sliding only counts when the mouse is let go."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ''
+        self._icon = ''
+        self._color = QColor("#0078d4")
+        self._state_obj = {}
+        self._temperature_unit_preference = 'celsius'
+        self._slider = QRect()
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._slider = QRect()
+
+    def set_temperature_unit_preference(self, preference: str):
+        self._temperature_unit_preference = preference
+
+    def update_state(self, state: dict):
+        if state:
+            self._report_targets(self._read(state))
+            self.update()
+
+    def _read(self, state: dict) -> tuple:
+        """The range, and the value when it has one."""
+        self._state_obj = state
+        attrs = state.get('attributes') or {}
+        try:
+            self._low, self._high = float(attrs.get('min', 0.0)), float(attrs.get('max', 100.0))
+            self._step = float(attrs.get('step', 1.0)) or 1.0
+            value = float(state.get('state'))
+        except (TypeError, ValueError):
+            return ()
+        return (value,) if math.isfinite(value) else ()
+
+    def start_morph(
+        self,
+        start_geo: QRect,
+        target_geo: QRect,
+        state: dict,
+        text: str,
+        icon: str = '',
+        color: QColor = None,
+        base_color: QColor = None,
+    ):
+        self._start_with(self._read(state))
+        self._text, self._icon = text, icon
+        self._color = color or QColor("#0078d4")
+        self._base_color = base_color or QColor("#2d2d2d")
+        self._rest_sliders()
+        self._start_morph_animations(start_geo, target_geo)
+
+    def _show_reported_targets(self):
+        if not self.sliding:  # it would pull the slider out from under the mouse
+            with self._gliding():
+                super()._show_reported_targets()
+
+    def _slider_parts(self) -> dict:
+        if not self._targets:
+            return {}
+        span = self._high - self._low
+        part = max(0.0, min(1.0, (self._targets[0] - self._low) / span)) if span > 0 else 1.0
+        return {'value': self._held_at if self.sliding else part}
+
+    # ── Mouse ──
+
+    def _on_press(self, pos: QPoint):
+        with self._gliding():
+            if self._slider.contains(pos):
+                self._hold_slider('value')
+                self._slide_to(pos.x())
+            else:
+                super()._on_press(pos)
+
+    def mouseMoveEvent(self, event):
+        if self.sliding:
+            self._slide_to(event.pos().x())
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.sliding:
+            self._let_go()
+            self._hover_at(event.pos())
+            self.value_changed.emit(self._targets)
+
+    def _slide_to(self, x: int):
+        self._held_at = part = self._part_at(self._slider, x)
+        steps = round(part * (self._high - self._low) / self._step)
+        # The highest value can lie between two steps.
+        value = self._high if part >= 1.0 else min(self._high, self._low + steps * self._step)
+        self._set_targets((round(value, 6),))
+
+    # ── Painting ──
+
+    def _in_words(self, value: float) -> str:
+        return tile_text.number_text(value, self._state_obj.get('attributes') or {}, self._temperature_unit_preference)
+
+    def _target_text(self) -> str:
+        # A long unit is only in the line below the name.
+        return tile_text.split_unit(self._in_words(self._targets[0]))[0] if self._targets else ''
+
+    def _widest_target(self) -> str:
+        ends = (
+            tile_text.split_unit(self._in_words(value))[0]
+            for value in (self._low, self._low + self._step, self._high - self._step, self._high)
+        )
+        return max((re.sub(r'\d', '0', end) for end in ends), key=len)
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        if self._targets:
+            low, unit = tile_text.split_unit(self._in_words(self._low))
+            states = (f"{low if unit else self._in_words(self._low)} – {self._in_words(self._high)}",)
+        else:
+            states = (tile_text.state_word(str(self._state_obj.get('state', 'unknown'))),)
+        top = 0 if self._targets else (self.height() - 64) // 2  # the header alone is in the middle
+        taken = self._draw_stepper(painter, top)
+        self._draw_header(painter, self._icon, self._text, states, end=taken, top=top)
+        if self._targets:
+            self._draw_slider(painter)
+        painter.end()
+
+    def _draw_slider(self, painter):
+        height = min(self.height() - HEADER_BOTTOM - 10 - MARGIN, 64)
+        self._slider = track = self._place(MARGIN, self.height() - MARGIN - height, self.width() - 2 * MARGIN, height)
+        self._hot.append(track)
+        self._draw_filled_slider(painter, 'value', track, self._color.name())
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class ClimateOverlay(StepperOverlay):
+    """A thermostat: the room, the target with - and +, the modes and, where it has them, the fan speeds."""
+
     mode_changed = pyqtSignal(str)  # HVAC mode
     fan_changed = pyqtSignal(str)  # Fan mode
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._value = 20.0
         self._text = "Climate"
         self._color = QColor("#EA4335")
-        self._base_color = QColor("#2d2d2d")
+        self._own_color = False  # _color for everything, instead of one for heating and one for cooling
 
-        self._min_temp = 5.0
-        self._max_temp = 35.0
-        self._step = 0.5
         self._display_temp_unit = 'C'
+        self._state_obj = {}
         self._current_hvac_mode = 'off'
-        self._current_fan_mode = 'auto'
+        self._current_fan_mode = ''
         self._hvac_modes = []
         self._fan_modes = []
 
-        self._btn_minus = QRect()
-        self._btn_plus = QRect()
-        self._btn_close = QRect()
-        self._btn_minus_click = QRect()
-        self._btn_plus_click = QRect()
+        self._mode_btns = []
+        self._fan_btns = []
+
+    def _clear_rects(self):
+        super()._clear_rects()
         self._mode_btns = []
         self._fan_btns = []
 
     def configure_temperature_range(
         self, min_temp: float, max_temp: float, step: float, display_unit: str | None = None
     ):
-        self._min_temp = min_temp
-        self._max_temp = max_temp
+        self._low, self._high = min_temp, max_temp
         self._step = step if step and step > 0 else 0.5
         if display_unit:
             self._display_temp_unit = display_unit
 
-    def update_state(self, current_state: dict):
+    def update_state(self, current_state: dict, targets: tuple | None = None):
+        """What the thermostat reports, and its target(s) in the unit shown: none, one, or lowest and highest."""
         if not current_state:
             return
+        attrs = current_state.get('attributes') or {}
+        self._state_obj = current_state
         self._current_hvac_mode = current_state.get('state', 'off')
-        attrs = current_state.get('attributes', {})
-        self._current_fan_mode = attrs.get('fan_mode', 'auto')
-        if attrs.get('hvac_modes'):
-            self._hvac_modes = attrs.get('hvac_modes')
-        if attrs.get('fan_modes'):
-            self._fan_modes = attrs.get('fan_modes')
+        self._current_fan_mode = attrs.get('fan_mode') or ''
+        self._hvac_modes = attrs.get('hvac_modes') or []
+        self._fan_modes = attrs.get('fan_modes') or []
+        if targets is not None:
+            self._report_targets(targets)
         self.update()
 
     def start_morph(
         self,
         start_geo: QRect,
         target_geo: QRect,
-        initial_value: float,
+        targets: tuple,
         text: str,
         color: QColor = None,
         base_color: QColor = None,
         current_state: dict | None = None,
+        own_color: bool = False,
     ):
-        self._hvac_modes = ['off', 'heat', 'cool', 'auto']
-        self._fan_modes = ['auto', 'low', 'medium', 'high']
-        if current_state:
-            self.update_state(current_state)
-        self._value = initial_value
+        self._start_with(targets)
+        self._state_obj, self._hvac_modes, self._fan_modes = {}, [], []
+        self._current_hvac_mode, self._current_fan_mode = 'off', ''
+        self.update_state(current_state or {})
         self._text = text
         self._color = color or QColor("#EA4335")
+        self._own_color = own_color
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
-    def adjust_temp(self, delta: float):
-        new_val = max(self._min_temp, min(self._max_temp, self._value + delta))
-        if new_val != self._value:
-            self._value = new_val
-            self.update()
-            self.value_changed.emit(self._value)
-
-    def mousePressEvent(self, event):
-        pos = event.pos()
-        if self._btn_close.contains(pos):
-            self.close_morph()
-        elif self._btn_minus_click.contains(pos):
-            self.adjust_temp(-self._step)
-        elif self._btn_plus_click.contains(pos):
-            self.adjust_temp(self._step)
-        for rect_btn, mode in self._mode_btns:
-            if rect_btn.contains(pos):
-                self._trigger_press_anim(rect_btn)
+    def _on_press(self, pos: QPoint):
+        super()._on_press(pos)
+        for rect, mode in self._mode_btns:
+            if rect.contains(pos):
                 self._current_hvac_mode = mode
+                self._own_target_timer.stop()  # each mode can have its own target
                 self.mode_changed.emit(mode)
-                self.update()
-                return
-        for rect_btn, mode in self._fan_btns:
-            if rect_btn.contains(pos):
-                self._trigger_press_anim(rect_btn)
+        for rect, mode in self._fan_btns:
+            if rect.contains(pos):
                 self._current_fan_mode = mode
                 self.fan_changed.emit(mode)
-                self.update()
-                return
+        self.update()
+
+    def _target_text(self) -> str:
+        return '–'.join(f"{target:.1f}".removesuffix('.0') for target in self._targets) + '°' if self._targets else ''
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._draw_close_fade(painter)
-
-        rect = self.rect()
-        self._draw_background(painter, rect)
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
-        self._draw_border_animation(painter, rect)
-
-        base_alpha = int(255 * self._morph_progress)
-        alpha = int(base_alpha * self._content_opacity)
-        if alpha < 10:
+        painter = self._begin()
+        if painter is None:
             return
+        state = {**self._state_obj, 'state': self._current_hvac_mode}
+        activity = tile_text.climate_activity(state)
+        icon = {'heating': Icons.FIRE, 'cooling': Icons.SNOWFLAKE}.get(activity, Icons.THERMOMETER)
+        modes = [self._mode_button(mode) for mode in self._hvac_modes]
+        if self._hvac_modes == [self._current_hvac_mode]:
+            modes = []  # nothing to choose from
+        fans = [self._fan_button(mode) for mode in self._fan_modes]
+        rows = [row for row in (modes, fans) if row]
+        top = 0 if rows else (self.height() - 64) // 2  # the header alone is in the middle
+        taken = self._draw_stepper(painter, top)
+        states = tile_text.climate_card_text(state, self._target_text(), self._display_temp_unit)
+        color = self._color.name() if self._own_color and activity != 'off' else TONE_COLOURS.get(activity)
+        self._draw_header(painter, icon, self._text, states, color, end=taken, top=top)
 
-        is_wide = rect.width() > 420
-        if is_wide:
-            self._draw_split_layout(painter, rect, alpha)
-        else:
-            self._draw_stacked_layout(painter, rect, alpha)
+        gap = 8
+        room = self.height() - HEADER_BOTTOM - 10 - MARGIN - gap * (len(rows) - 1)
+        height = min(room / len(rows), 64 if rows == [modes] else 44) if rows else 0
+        y = self.height() - MARGIN - len(rows) * height - gap * (len(rows) - 1)
+        if modes:
+            self._mode_btns = list(zip(self._draw_row(painter, y, height, modes), self._hvac_modes, strict=True))
+            y += height + gap
+        if fans:
+            self._draw_icon(painter, self._place(MARGIN, y, 24, height), Icons.FAN, 20, self._muted())
+            rects = self._draw_row(painter, y, height, fans, x=MARGIN + 24 + 8)
+            self._fan_btns = list(zip(rects, self._fan_modes, strict=True))
+        painter.end()
 
-    def _draw_stacked_layout(self, painter, rect, alpha):
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - 12, 8, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
+    def _widest_target(self) -> str:
+        degrees = '0' * max(2, len(str(int(self._high)))) + '.0'
+        return '–'.join([degrees] * len(self._targets)) + '°'
 
-        title_rect = QRect(20, 8, rect.width() - 80, 20)
-        font_title = QFont(SYSTEM_FONT, 8, QFont.Weight.Bold)
-        font_title.setCapitalization(QFont.Capitalization.AllUppercase)
-        painter.setFont(font_title)
-        painter.setPen(self._fg_color(int(alpha * 0.4)))
-        painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._text)
+    def _mode_button(self, mode: str) -> tuple:
+        chosen = mode == self._current_hvac_mode
+        known = mode in _HVAC_MODE_ICONS
+        key = 'tile_state.off' if mode == 'off' else f'overlay.climate.{mode}'
+        color = None if mode == 'off' else self._color.name()
+        if not self._own_color:
+            color = {'heat': TONE_COLOURS['heating'], 'cool': TONE_COLOURS['cooling']}.get(mode, color)
+        icon = get_icon(_HVAC_MODE_ICONS.get(mode, 'help-circle-outline'))
+        return icon, t(key) if known else tile_text.state_word(mode), color if chosen else None, chosen
 
-        self._draw_control_pill(painter, rect.center().x(), 48, alpha, compact=True)
-
-        if self._content_opacity > 0.01:
-            self._draw_advanced_controls(painter, rect, int(alpha * self._content_opacity), start_y=78)
-
-    def _draw_split_layout(self, painter, rect, alpha):
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - 12, 8, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        title_rect = QRect(20, 8, rect.width() - 80, 20)
-        font_title = QFont(SYSTEM_FONT, 8, QFont.Weight.Bold)
-        font_title.setCapitalization(QFont.Capitalization.AllUppercase)
-        painter.setFont(font_title)
-        painter.setPen(self._fg_color(int(alpha * 0.4)))
-        painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._text)
-
-        mid_x = int(rect.width() * 0.40)
-        painter.setPen(QPen(self._fg_color(int(alpha * 0.1)), 1))
-        painter.drawLine(mid_x, 20, mid_x, rect.height() - 20)
-
-        self._draw_control_pill(painter, mid_x // 2, rect.height() // 2 + 5, alpha)
-
-        if self._content_opacity > 0.01:
-            right_rect = QRect(mid_x, 0, rect.width() - mid_x, rect.height())
-            self._draw_advanced_controls_split(painter, right_rect, int(alpha * self._content_opacity))
-
-    def _draw_control_pill(self, painter, cx, cy, alpha, compact=False):
-        btn_radius = 10 if compact else 13
-        spacing = 12 if compact else 16
-
-        font_val = QFont(SYSTEM_FONT, 13 if compact else 16, QFont.Weight.Light)
-        painter.setFont(font_val)
-        fm = painter.fontMetrics()
-        val_str = f"{self._value:.1f}".replace('.0', '')
-        val_str = f"{val_str}°{self._display_temp_unit}"
-        text_w = fm.horizontalAdvance(val_str)
-
-        inner_w = btn_radius * 2 + spacing + text_w + 10 + spacing + btn_radius * 2
-        pill_h = 36 if compact else 46
-        pill_rect = QRect(0, 0, inner_w + 24, pill_h)
-        pill_rect.moveCenter(QPoint(cx, cy))
-
-        pill_path = QPainterPath()
-        pill_path.addRoundedRect(QRectF(pill_rect), pill_h // 2, pill_h // 2)
-        painter.fillPath(pill_path, QColor(0, 0, 0, int(alpha * 0.18)))
-        painter.setPen(QPen(QColor(255, 255, 255, int(alpha * 0.12)), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(pill_rect), pill_h // 2, pill_h // 2)
-
-        text_left = cx - text_w // 2
-        text_right = cx + text_w // 2
-
-        btn_x_minus = text_left - spacing - btn_radius
-        self._btn_minus_click = QRect(btn_x_minus - btn_radius, cy - btn_radius, btn_radius * 2, btn_radius * 2)
-        btn_x_plus = text_right + spacing + btn_radius
-        self._btn_plus_click = QRect(btn_x_plus - btn_radius, cy - btn_radius, btn_radius * 2, btn_radius * 2)
-
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(66, 133, 244, int(alpha * 0.85)))
-        painter.drawEllipse(QPoint(btn_x_minus, cy), btn_radius, btn_radius)
-
-        painter.setBrush(QColor(234, 67, 53, int(alpha * 0.85)))
-        painter.drawEllipse(QPoint(btn_x_plus, cy), btn_radius, btn_radius)
-
-        painter.setFont(get_mdi_font(16))
-        painter.setPen(QColor(255, 255, 255, alpha))
-        painter.drawText(self._btn_minus_click, Qt.AlignmentFlag.AlignCenter, get_icon('minus'))
-        painter.drawText(self._btn_plus_click, Qt.AlignmentFlag.AlignCenter, get_icon('plus'))
-
-        # Baseline position so text is visually centered at cy
-        baseline_y = cy + (fm.ascent() - fm.descent()) / 2.0
-        painter.setFont(font_val)
-        painter.setPen(self._fg_color(alpha))
-        painter.drawText(QPointF(text_left, baseline_y), val_str)
-
-    def _draw_icon_pill(self, painter, btn_rect, is_active, alpha):
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(btn_rect), 10, 10)
-        if is_active:
-            painter.fillPath(path, QColor(255, 255, 255, int(alpha * 0.14)))
-            painter.setPen(QPen(QColor(255, 255, 255, int(alpha * 0.22)), 1))
-        else:
-            painter.fillPath(path, QColor(255, 255, 255, int(alpha * 0.06)))
-            painter.setPen(QPen(QColor(255, 255, 255, int(alpha * 0.08)), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(btn_rect), 10, 10)
-
-    def _draw_advanced_controls_split(self, painter, rect, alpha):
-        self._mode_btns = []
-        self._fan_btns = []
-
-        modes = self._hvac_modes or ['off', 'heat', 'cool']
-        fan_modes = self._fan_modes or ['auto', 'low', 'high']
-
-        margin_left = 20
-        y_mode = 45
-        icon_size = 36
-        spacing = 16
-        y_fan = y_mode + icon_size + 30
-
-        painter.setFont(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        painter.setPen(self._fg_color(int(alpha * 0.4)))
-        painter.drawText(
-            QRect(rect.left() + margin_left, y_mode - 25, 60, 20),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            t("overlay.climate.mode_label"),
-        )
-
-        start_x = rect.left() + margin_left
-        mode_icons = {
-            'cool': 'snowflake',
-            'heat': 'fire',
-            'off': 'power',
-            'auto': 'thermostat-auto',
-            'dry': 'water-percent',
-            'fan_only': 'fan',
-            'heat_cool': 'sun-snowflake-variant',
-        }
-
-        painter.setFont(get_mdi_font(22))
-        for i, mode in enumerate(modes):
-            x = start_x + (i * (icon_size + spacing))
-            if x + icon_size > rect.right() - 10:
-                break
-            btn_rect = QRect(x, y_mode, icon_size, icon_size)
-            self._mode_btns.append((btn_rect, mode))
-            is_active = mode == self._current_hvac_mode
-            with self._press_feedback(painter, btn_rect):
-                self._draw_icon_pill(painter, btn_rect, is_active, alpha)
-                painter.setPen(self._fg_color(alpha if is_active else int(alpha * 0.4)))
-                painter.setFont(get_mdi_font(22))
-                painter.drawText(
-                    btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon(mode_icons.get(mode, 'help-circle-outline'))
-                )
-
-        painter.setFont(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        painter.setPen(self._fg_color(int(alpha * 0.4)))
-        painter.drawText(
-            QRect(rect.left() + margin_left, y_fan - 25, 60, 20),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            t("overlay.climate.fan_label"),
-        )
-
-        fan_map = {'low': '1', 'medium': '2', 'high': '3', 'mid': '2', 'min': '1', 'max': 'Max'}
-
-        for i, mode in enumerate(fan_modes):
-            x = start_x + (i * (icon_size + spacing))
-            if x + icon_size > rect.right() - 10:
-                break
-            btn_rect = QRect(x, y_fan, icon_size, icon_size)
-            self._fan_btns.append((btn_rect, mode))
-            is_active = mode == self._current_fan_mode
-            with self._press_feedback(painter, btn_rect):
-                self._draw_icon_pill(painter, btn_rect, is_active, alpha)
-                painter.setPen(self._fg_color(alpha if is_active else int(alpha * 0.4)))
-                mode_lower = mode.lower()
-                if mode_lower == 'auto':
-                    painter.setFont(get_mdi_font(22))
-                    painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon('fan-auto'))
-                else:
-                    painter.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.Bold))
-                    painter.drawText(
-                        btn_rect, Qt.AlignmentFlag.AlignCenter, fan_map.get(mode_lower, mode_lower.capitalize()[:1])
-                    )
-
-    def _draw_advanced_controls(self, painter, rect, alpha, start_y=78):
-        """Two rows of round buttons: HVAC modes, then fan modes."""
-        self._mode_btns = []
-        self._fan_btns = []
-        modes = self._hvac_modes or ['off', 'heat', 'cool']
-        fan_modes = self._fan_modes or ['auto', 'low', 'high']
-        icon_size = 32
-        avail_width = rect.width() - 80 - 20  # right of the 80px row labels
-
-        self._draw_row_label(painter, start_y, t("overlay.climate.mode_label"), alpha)
-        start_x, spacing = _icon_row_layout(len(modes), avail_width, 12)
-        painter.setFont(get_mdi_font(20))
-        for i, mode in enumerate(modes):
-            btn_rect = QRect(int(start_x + i * (icon_size + spacing)), start_y, icon_size, icon_size)
-            self._mode_btns.append((btn_rect, mode))
-            self._draw_mode_button(painter, btn_rect, mode, mode == self._current_hvac_mode, alpha)
-
-        fan_y = start_y + icon_size + 12
-        self._draw_row_label(painter, fan_y, t("overlay.climate.fan_label"), alpha)
-        # The fan row starts from the mode row's spacing, which may already be squeezed.
-        start_x, fan_spacing = _icon_row_layout(len(fan_modes), avail_width, spacing)
-        for i, mode in enumerate(fan_modes):
-            btn_rect = QRect(int(start_x + i * (icon_size + fan_spacing)), fan_y, icon_size, icon_size)
-            self._fan_btns.append((btn_rect, mode))
-            self._draw_fan_button(painter, btn_rect, mode, mode == self._current_fan_mode, alpha)
-
-    def _draw_row_label(self, painter, y: int, text: str, alpha: int):
-        painter.setFont(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        painter.setPen(self._fg_color(int(alpha * 0.4)))
-        painter.drawText(QRect(20, y, 60, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-
-    def _draw_mode_button(self, painter, btn_rect: QRect, mode: str, is_active: bool, alpha: int):
-        with self._press_feedback(painter, btn_rect):
-            self._draw_icon_pill(painter, btn_rect, is_active, alpha)
-            painter.setPen(self._fg_color(alpha if is_active else int(alpha * 0.5)))
-            painter.setFont(get_mdi_font(20))
-            painter.drawText(
-                btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon(_HVAC_MODE_ICONS.get(mode, 'help-circle-outline'))
-            )
-
-    def _draw_fan_button(self, painter, btn_rect: QRect, mode: str, is_active: bool, alpha: int):
-        """'auto' as an icon; speeds as 1/2/3/Max, other names as short text."""
-        with self._press_feedback(painter, btn_rect):
-            self._draw_icon_pill(painter, btn_rect, is_active, alpha)
-            painter.setPen(self._fg_color(alpha if is_active else int(alpha * 0.5)))
-            mode_lower = mode.lower()
-            if mode_lower == 'auto':
-                painter.setFont(get_mdi_font(20))
-                painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon('fan-auto'))
-                return
-            text = _FAN_SPEED_TEXT.get(mode_lower) or (mode_lower.capitalize() if len(mode) > 3 else mode.upper())
-            painter.setFont(QFont(SYSTEM_FONT, 12, QFont.Weight.DemiBold))
-            painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, text)
+    def _fan_button(self, mode: str) -> tuple:
+        key, chosen = _FAN_WORDS.get(mode.lower()), mode == self._current_fan_mode
+        color = self._mode_button(self._current_hvac_mode)[2] if chosen else None  # one colour for all that is chosen
+        return '', t(key) if key else tile_text.state_word(mode), color, chosen
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class PrinterOverlay(BaseOverlay):
-    """Overlay for 3D Printer telemetry and controls."""
+class PrinterOverlay(CardOverlay):
+    """A 3D printer: its camera, how far the print is, the temperatures, and pause and stop."""
 
-    action_requested = pyqtSignal(str)  # 'pause', 'stop'
+    action_requested = pyqtSignal(str)  # 'pause', 'resume', 'stop'
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = "3D Printer"
         self._color = QColor("#FF6D00")
-        self._base_color = QColor("#2d2d2d")
 
         self._state = "unknown"
-        self._hotend_actual = 0.0
-        self._hotend_target = 0.0
-        self._bed_actual = 0.0
-        self._bed_target = 0.0
+        self._hotend_actual = None
+        self._hotend_target = None
+        self._bed_actual = None
+        self._bed_target = None
         self._progress = 0.0
         self._time_remaining = ""
         self._camera_pixmap = None
         self._temperature_unit_preference = "celsius"
         self._printer_source_unit = None
+        self._can_pause = self._can_stop = True
 
-        self._btn_close = QRect()
         self._btn_pause = QRect()
         self._btn_stop = QRect()
 
@@ -841,23 +1545,17 @@ class PrinterOverlay(BaseOverlay):
         self._confirm_timer.setInterval(3000)
         self._confirm_timer.timeout.connect(self._reset_confirm_mode)
 
-        self.setMouseTracking(True)
-        self._hover_pause = False
-        self._hover_stop = False
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._btn_pause = QRect()
+        self._btn_stop = QRect()
 
-    def _state_color(self) -> QColor:
-        s = self._state.lower()
-        if s in ('printing', 'heating'):
-            return QColor("#4CAF50")
-        elif s == 'paused':
-            return QColor("#FF9800")
-        elif s in ('error', 'offline', 'unknown'):
-            return QColor("#F44336")
-        else:
-            return QColor("#2196F3")
+    def configure_actions(self, can_pause: bool, can_stop: bool):
+        """Whether this printer has something to press for pausing and stopping."""
+        self._can_pause, self._can_stop = can_pause, can_stop
 
     def _is_active_state(self) -> bool:
-        return self._state.lower() in ('printing', 'heating', 'paused')
+        return tile_text.printer_state(self._state) in ('printing', 'heating', 'preparing', 'paused')
 
     def _reset_confirm_mode(self):
         self._confirm_stop_mode = False
@@ -867,19 +1565,19 @@ class PrinterOverlay(BaseOverlay):
         self._state = current_state.get('state', 'unknown')
         attrs = current_state.get('attributes', {})
 
-        def safe_float(val):
+        def number(key):
             try:
-                return float(val)
+                return float(attrs.get(key))
             except (ValueError, TypeError):
-                return 0.0
+                return None
 
-        self._hotend_actual = safe_float(attrs.get('hotend_actual', 0.0))
-        self._hotend_target = safe_float(attrs.get('hotend_target', 0.0))
-        self._bed_actual = safe_float(attrs.get('bed_actual', 0.0))
-        self._bed_target = safe_float(attrs.get('bed_target', 0.0))
+        self._hotend_actual = number('hotend_actual')
+        self._hotend_target = number('hotend_target')
+        self._bed_actual = number('bed_actual')
+        self._bed_target = number('bed_target')
         self._printer_source_unit = attrs.get('temperature_unit')
-        self._progress = safe_float(attrs.get('progress', 0.0))
-        self._time_remaining = attrs.get('time_remaining', '')
+        self._progress = number('progress') or 0.0
+        self._time_remaining = str(attrs.get('time_remaining') or '')
         self.update()
 
     def set_camera_pixmap(self, pixmap):
@@ -907,13 +1605,12 @@ class PrinterOverlay(BaseOverlay):
         self._confirm_stop_mode = False
         self._start_morph_animations(start_geo, target_geo)
 
-    def mousePressEvent(self, event):
-        pos = event.pos()
-        if self._btn_close.contains(pos):
-            self.close_morph()
-        elif self._btn_pause.contains(pos):
-            action = 'resume' if self._state.lower() == 'paused' else 'pause'
-            self.action_requested.emit(action)
+    def _is_paused(self) -> bool:
+        return tile_text.printer_state(self._state) == 'paused'
+
+    def _on_press(self, pos: QPoint):
+        if self._btn_pause.contains(pos):
+            self.action_requested.emit('resume' if self._is_paused() else 'pause')
         elif self._btn_stop.contains(pos):
             if not self._confirm_stop_mode:
                 self._confirm_stop_mode = True
@@ -925,533 +1622,126 @@ class PrinterOverlay(BaseOverlay):
                 self.action_requested.emit('stop')
                 self.close_morph()
 
-    def mouseMoveEvent(self, event):
-        pos = event.pos()
-        new_hover_pause = self._btn_pause.contains(pos) if hasattr(self, '_btn_pause') else False
-        new_hover_stop = self._btn_stop.contains(pos) if hasattr(self, '_btn_stop') else False
-        if new_hover_pause != self._hover_pause or new_hover_stop != self._hover_stop:
-            self._hover_pause = new_hover_pause
-            self._hover_stop = new_hover_stop
-            self.update()
-
-    def leaveEvent(self, event):
-        self._hover_pause = False
-        self._hover_stop = False
-        self.update()
-
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._draw_close_fade(painter)
-
-        rect = self.rect()
-        self._draw_background(painter, rect)
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
-        self._draw_border_animation(painter, rect)
-
-        base_alpha = int(255 * self._morph_progress)
-        alpha = int(base_alpha * self._content_opacity)
-        if alpha < 10:
+        painter = self._begin()
+        if painter is None:
             return
+        state = tile_text.printer_state(self._state)
+        word, active = tile_text.state_word(state), self._is_active_state()
+        percent = f"{self._progress:.0f}%"
+        states = (word,)
+        if active:
+            states = (' · '.join(filter(None, (word, percent, self._time_remaining))), f"{word} · {percent}", percent)
 
-        is_wide = rect.width() > rect.height() * 1.2
-        if is_wide:
-            self._draw_split_layout(painter, rect, alpha)
-        else:
-            self._draw_stacked_layout(painter, rect, alpha)
-
-    def _draw_split_layout(self, painter, rect, alpha):
-        pad = 14
-        mid_x = int(rect.width() * 0.6)
-
-        # Camera (left 60%)
-        cam_rect = QRect(pad, pad, mid_x - pad * 2, rect.height() - pad * 2)
-        self._draw_camera(painter, cam_rect, alpha)
-
-        # Close button anchored top-right of whole overlay
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - pad, pad, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        # Right panel
-        rx = mid_x
-        rw = rect.width() - mid_x - pad
-        ry = pad
-
-        # Header: title left, compact state badge right (before close)
-        _badge_pad = 12
-        badge_label = self._state.upper()
-        fm_badge = QFontMetrics(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        badge_w = fm_badge.horizontalAdvance(badge_label) + _badge_pad
-        badge_x = max(rx + 4, rect.width() - close_size - pad - 4 - badge_w)
-        self._draw_state_badge(painter, badge_x, ry + 1, alpha, pill_pad=_badge_pad)
-
-        title_w = badge_x - rx - 4
-        if title_w > 20:
-            title_font = QFont(SYSTEM_FONT, 10, QFont.Weight.Bold)
-            fm_title = QFontMetrics(title_font)
-            painter.setFont(title_font)
-            painter.setPen(self._fg_color(alpha))
-            elided = fm_title.elidedText(self._text, Qt.TextElideMode.ElideRight, title_w)
-            painter.drawText(
-                QRect(rx, ry, title_w, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided
-            )
-        ry += 26  # header (22px) + gap (4px)
-
-        # Progress bar — always visible; green when printing, yellow otherwise
-        _active = self._is_active_state()
-        bar_color = QColor("#4CAF50") if self._state.lower() in ('printing', 'heating') else QColor("#FF9800")
-        track_col = QColor(bar_color)
-        track_col.setAlpha(45)
-        fill_col = QColor(bar_color)
-        fill_col.setAlpha(220)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(track_col)
-        painter.drawRoundedRect(QRect(rx, ry, rw, 6), 3, 3)
-        fill_w = int(rw * (self._progress / 100.0))
-        if fill_w > 0:
-            painter.setBrush(fill_col)
-            painter.drawRoundedRect(QRect(rx, ry, fill_w, 6), 3, 3)
-        ry += 10  # bar + gap
-
-        if _active:
-            # Time remaining + percentage
-            painter.setFont(QFont(SYSTEM_FONT, 8))
-            painter.setPen(self._fg_color(int(alpha * 0.6)))
-            painter.drawText(QRect(rx, ry, rw, 16), Qt.AlignmentFlag.AlignLeft, self._time_remaining)
-            painter.drawText(QRect(rx, ry, rw, 16), Qt.AlignmentFlag.AlignRight, f"{self._progress:.0f}%")
-
-        # Decide whether to use side-by-side cards or inline temps
-        use_cards = (rw - 8) // 2 >= 52
-        card_h = 40 if use_cards else 28
-
-        if _active:
-            # Anchored to bottom when active
-            btn_y = rect.height() - pad - 36
-            card_y = btn_y - 8 - card_h
-        else:
-            # Center cards+buttons in remaining space below the bar
-            content_h = card_h + 8 + 36
-            avail = rect.height() - ry - pad
-            start_y = ry + max(4, (avail - content_h) // 2)
-            card_y = start_y
-            btn_y = start_y + card_h + 8
-
-        if use_cards:
-            self._draw_temp_cards(painter, rx, card_y, rw, card_h, alpha)
-        else:
-            self._draw_inline_temps(painter, rx, card_y, rw, card_h, alpha)
-        self._draw_action_buttons(painter, rx, btn_y, rw, 36, alpha)
-
-    def _draw_stacked_layout(self, painter, rect, alpha):
-        if rect.height() < 210:
-            self._draw_compact_stacked(painter, rect, alpha)
-        else:
-            self._draw_full_stacked(painter, rect, alpha)
-
-    def _draw_full_stacked(self, painter, rect, alpha):
-        pad = 12
-        sw = rect.width() - pad * 2
-
-        # Close button
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - pad, pad, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        # State badge right of title in the same header row
-        badge_label = self._state.upper()
-        fm_badge = QFontMetrics(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        badge_w = fm_badge.horizontalAdvance(badge_label) + 18
-        badge_x = rect.width() - close_size - pad - 6 - badge_w
-        self._draw_state_badge(painter, badge_x, pad + 1, alpha)
-
-        painter.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.Bold))
-        painter.setPen(self._fg_color(alpha))
-        painter.drawText(
-            QRect(pad, pad, badge_x - pad - 4, 22),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            self._text,
-        )
-
-        # Bottom section (anchored from bottom upward)
-        _active = self._is_active_state()
-        btn_y = rect.height() - pad - 36
-        card_y = btn_y - 8 - 44
-        cam_top = pad + 22 + 8
-        bar_color = QColor("#4CAF50") if self._state.lower() in ('printing', 'heating') else QColor("#FF9800")
-
-        # Bar and optional time row sit between camera and temp cards
-        if _active:
-            time_y = card_y - 4 - 16
-            bar_y = time_y - 4 - 6
-        else:
-            bar_y = card_y - 10  # bar flush above cards
-
-        # Camera fills space between header and bar
-        cam_h = bar_y - 8 - cam_top
-        if cam_h > 24:
-            self._draw_camera(painter, QRect(pad, cam_top, sw, cam_h), alpha)
-
-        # Progress bar — always visible
-        track_col = QColor(bar_color)
-        track_col.setAlpha(45)
-        fill_col = QColor(bar_color)
-        fill_col.setAlpha(220)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(track_col)
-        painter.drawRoundedRect(QRect(pad, bar_y, sw, 6), 3, 3)
-        fill_w = int(sw * (self._progress / 100.0))
-        if fill_w > 0:
-            painter.setBrush(fill_col)
-            painter.drawRoundedRect(QRect(pad, bar_y, fill_w, 6), 3, 3)
-
-        if _active:
-            # Time remaining + percentage
-            painter.setFont(QFont(SYSTEM_FONT, 8))
-            painter.setPen(self._fg_color(int(alpha * 0.6)))
-            painter.drawText(QRect(pad, time_y, sw, 16), Qt.AlignmentFlag.AlignLeft, self._time_remaining)
-            painter.drawText(QRect(pad, time_y, sw, 16), Qt.AlignmentFlag.AlignRight, f"{self._progress:.0f}%")
-
-        self._draw_temp_cards(painter, pad, card_y, sw, 44, alpha)
-        self._draw_action_buttons(painter, pad, btn_y, sw, 36, alpha)
-
-    def _draw_compact_stacked(self, painter, rect, alpha):
-        pad = 12
-        sw = rect.width() - pad * 2
-        y = 10
-
-        # Title + close button
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - pad, y, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        painter.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.Bold))
-        painter.setPen(self._fg_color(alpha))
-        painter.drawText(
-            QRect(pad, y, sw - close_size - 4, 22),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            self._text,
-        )
-        y += 28
-
-        # State badge
-        self._draw_state_badge(painter, pad, y, alpha)
-        y += 28  # 16px badge + 12px margin before bar
-
-        # Progress bar — always visible; green when printing, yellow otherwise
-        _active = self._is_active_state()
-        bar_color = QColor("#4CAF50") if self._state.lower() in ('printing', 'heating') else QColor("#FF9800")
-        track_col = QColor(bar_color)
-        track_col.setAlpha(45)
-        fill_col = QColor(bar_color)
-        fill_col.setAlpha(220)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(track_col)
-        painter.drawRoundedRect(QRect(pad, y, sw, 6), 3, 3)
-        fill_w = int(sw * (self._progress / 100.0))
-        if fill_w > 0:
-            painter.setBrush(fill_col)
-            painter.drawRoundedRect(QRect(pad, y, fill_w, 6), 3, 3)
-        y += 10  # bar + gap
-
-        if _active:
-            # Time remaining + percentage
-            painter.setFont(QFont(SYSTEM_FONT, 8))
-            painter.setPen(self._fg_color(int(alpha * 0.6)))
-            painter.drawText(QRect(pad, y, sw, 16), Qt.AlignmentFlag.AlignLeft, self._time_remaining)
-            painter.drawText(QRect(pad, y, sw, 16), Qt.AlignmentFlag.AlignRight, f"{self._progress:.0f}%")
-            y += 20
-        else:
-            y += 4
-
-        # Inline temp row
-        self._draw_inline_temps(painter, pad, y, sw, 28, alpha)
-        y += 32
-
-        # Action buttons
-        self._draw_action_buttons(painter, pad, y, sw, 36, alpha)
-
-    def _draw_camera(self, painter, rect, alpha):
-        painter.setBrush(QColor(0, 0, 0, int(alpha * 0.4)))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(rect, 8, 8)
-
-        if self._camera_pixmap and not self._camera_pixmap.isNull():
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(rect), 8, 8)
-            painter.setClipPath(path)
-
-            scale = max(rect.width() / self._camera_pixmap.width(), rect.height() / self._camera_pixmap.height())
-            pw = self._camera_pixmap.width() * scale
-            ph = self._camera_pixmap.height() * scale
-            px = rect.x() + (rect.width() - pw) / 2
-            py = rect.y() + (rect.height() - ph) / 2
-
-            painter.setOpacity(alpha / 255.0)
-            painter.drawPixmap(QRectF(px, py, pw, ph), self._camera_pixmap, QRectF(self._camera_pixmap.rect()))
-            painter.setOpacity(1.0)
-            painter.setClipping(False)
-
-            scaled_pixmap = self._camera_pixmap.scaled(
-                int(pw),
-                int(ph),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x_off = (pw - rect.width()) / 2
-            y_off = (ph - rect.height()) / 2
-
-            if self._is_active_state():
-                painter.translate(rect.x(), rect.y())
-                DashboardButtonPainter._draw_pill_label(
-                    painter,
-                    QRect(0, 0, rect.width(), rect.height()),
-                    f"{self._progress:.0f}%",
-                    background_pixmap=scaled_pixmap,
-                    x_off=x_off,
-                    y_off=y_off,
-                    position='top-right',
-                )
-                painter.translate(-rect.x(), -rect.y())
-        else:
-            painter.setPen(self._fg_color(int(alpha * 0.3)))
-            painter.setFont(get_mdi_font(32))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, get_icon("video-off"))
-            painter.setFont(QFont(SYSTEM_FONT, 10))
-            painter.drawText(rect.adjusted(0, 40, 0, 0), Qt.AlignmentFlag.AlignCenter, t("overlay.printer.no_feed"))
-
-            if self._is_active_state():
-                painter.translate(rect.x(), rect.y())
-                DashboardButtonPainter._draw_pill_label(
-                    painter,
-                    QRect(0, 0, rect.width(), rect.height()),
-                    f"{self._progress:.0f}%",
-                    background_pixmap=None,
-                    x_off=0,
-                    y_off=0,
-                    position='top-right',
-                )
-                painter.translate(-rect.x(), -rect.y())
-
-    def _draw_state_badge(self, painter, x, y, alpha, pill_pad: int = 18):
-        state_color = self._state_color()
-        state_color.setAlpha(min(255, int(alpha * 0.9)))
-
-        label = self._state.upper()
-        fm = QFontMetrics(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        pill_w = fm.horizontalAdvance(label) + pill_pad
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(state_color)
-        painter.drawRoundedRect(QRect(x, y, pill_w, 16), 8, 8)
-
-        painter.setFont(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-        painter.setPen(QColor(255, 255, 255, alpha))
-        painter.drawText(QRect(x, y, pill_w, 16), Qt.AlignmentFlag.AlignCenter, label)
-
-    def _draw_temp_cards(self, painter, x, y, w, h, alpha):
-        def _fmt(value):
-            return format_temperature(
-                value, self._printer_source_unit, self._temperature_unit_preference, precision=0, fallback="0"
-            )
-
-        gap = 8
-        card_w = (w - gap) // 2
-        icon_colors = [QColor("#FF6D00"), QColor("#42A5F5")]  # orange nozzle, blue bed
-
-        for i, (icon_name, actual, target) in enumerate(
-            [
-                ('printer-3d-nozzle', self._hotend_actual, self._hotend_target),
-                ('square-medium', self._bed_actual, self._bed_target),
-            ]
-        ):
-            cx = x + i * (card_w + gap)
-            card_rect = QRect(cx, y, card_w, h)
-            ic = icon_colors[i]
-
-            # Card with colored tint matching its icon
-            border_col = QColor(ic)
-            border_col.setAlpha(130)
-            bg_col = QColor(ic)
-            bg_col.setAlpha(35)
-            painter.setPen(QPen(border_col, 1.5))
-            painter.setBrush(bg_col)
-            painter.drawRoundedRect(card_rect, 8, 8)
-
-            ic_pen = QColor(ic)
-            ic_pen.setAlpha(min(255, int(alpha * 0.95)))
-            font_val = QFont(SYSTEM_FONT, 9, QFont.Weight.Bold)
-            tx = cx + 8 + 22
-            tw = card_w - 8 - 22 - 4
-
-            if target > 5:
-                half = h // 2
-                painter.setFont(get_mdi_font(15))
-                painter.setPen(ic_pen)
-                painter.drawText(
-                    QRect(cx + 8, y, 22, half),
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    get_icon(icon_name),
-                )
-                painter.setFont(font_val)
-                painter.setPen(self._fg_color(alpha))
-                painter.drawText(
-                    QRect(tx, y, tw, half), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, _fmt(actual)
-                )
-                painter.setFont(QFont(SYSTEM_FONT, 8))
-                painter.setPen(self._fg_color(int(alpha * 0.55)))
-                painter.drawText(
-                    QRect(tx, y + half, tw, half),
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    f"→ {_fmt(target)}",
-                )
+        beside = above = 0  # the camera has the whole height, or the top of a card that is tall and narrow
+        if self._camera_pixmap is not None and not self._camera_pixmap.isNull() and self.width() >= 300:
+            height = self.height() - 20
+            width = int(min(height * 16 / 9, self.width() - 240))
+            wide, low = self.width() - 20, self.height() - 160
+            if low / wide > width / height:  # shows more of the picture
+                width, height = wide, low
+                above = 10 + low
             else:
-                painter.setFont(get_mdi_font(14))
-                painter.setPen(ic_pen)
-                painter.drawText(
-                    QRect(cx + 8, y, 22, h),
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    get_icon(icon_name),
-                )
-                painter.setFont(font_val)
-                painter.setPen(self._fg_color(alpha))
-                painter.drawText(
-                    QRect(tx, y, tw, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, _fmt(actual)
-                )
+                beside = 10 + width
+            self._draw_picture(painter, self._place(10, 10, width, height), self._camera_pixmap, 8)
+        color = self._colour_of('3d_printer', state)
+        self._draw_header(painter, Icons.PRINTER_3D, self._text, states, color, start=beside, top=above)
+        self._draw_details(painter, beside + MARGIN, above + HEADER_BOTTOM, self.height() - MARGIN, active)
+        painter.end()
 
-    def _draw_inline_temps(self, painter, x, y, w, h, alpha):
-        # Strip trailing letter from unit ("205°C" → "205°") to save space in compact layout
-        def _fmt_short(v):
-            s = format_temperature(
-                v, self._printer_source_unit, self._temperature_unit_preference, precision=0, fallback="0"
+    def _draw_details(self, painter, x: float, top: float, bottom: float, active: bool):
+        """The progress line, the temperatures and the buttons, as one group in the middle of the height.
+
+        Without a print there are only the temperatures, which are larger then.
+        """
+        width = self.width() - x - MARGIN
+        temperatures = [
+            (icon, part, actual, target)
+            for icon, part, actual, target in (
+                (Icons.PRINTER_3D_NOZZLE, 'nozzle', self._hotend_actual, self._hotend_target),
+                (get_icon('heating-coil'), 'bed', self._bed_actual, self._bed_target),
             )
-            return s[:-1] if s and s[-1].isalpha() else s
+            if actual is not None
+        ]
+        values = [self._temperature_text(actual, target) for *_, actual, target in temperatures]
+        if not active:
+            y, cell_w = (top + bottom) / 2 - 27, width / max(1, len(temperatures))
+            metrics = QFontMetrics(tile_text.text_font(24))
+            if any(metrics.horizontalAdvance(text) > cell_w - 4 for text in values):  # no room for the targets
+                values = [self._temperature_text(actual, None) for *_, actual, _ in temperatures]
+            for i, ((icon, part, *_), text) in enumerate(zip(temperatures, values, strict=True)):
+                cell, name = x + i * cell_w, t(f'button_editor.printer.{part}_label').rstrip(' :：')
+                self._draw_icon(painter, self._place(cell, y, 18, 20), icon, 16, self._muted())
+                self._draw_text(painter, self._place(cell + 22, y, cell_w - 26, 20), name, 12, self._muted())
+                self._draw_text(painter, self._place(cell, y + 21, cell_w - 4, 33), text, 24, self._fg_color())
+            return
+        buttons = []
+        if self._can_pause:
+            paused = self._is_paused()
+            label = t("overlay.printer.resume_btn") if paused else t("overlay.printer.pause_btn")
+            buttons.append(('_btn_pause', (get_icon('play' if paused else 'pause'), label, None, False)))
+        if self._can_stop:
+            sure = self._confirm_stop_mode
+            label = t("overlay.printer.confirm_stop") if sure else t("overlay.printer.stop_btn")
+            color = TONE_COLOURS['alert'] if sure else None
+            buttons.append(('_btn_stop', (get_icon('stop'), label, color, False)))
 
-        painter.setPen(QPen(self._fg_color(50), 1.5))
-        painter.setBrush(self._fg_color(20))
-        painter.drawRoundedRect(QRect(x, y, w, h), 8, 8)
+        parts = [5, 20 if temperatures else 0, 40 if buttons else 0]
+        spare = bottom - top - sum(parts)
+        gap = min(14.0, spare / max(1, sum(part > 0 for part in parts)))
+        y = top + (spare - gap * (sum(part > 0 for part in parts) - 1)) / 2
+        done = self._place(x, y, max(5.0, width * min(self._progress, 100) / 100), 5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._fg_color(50))
+        painter.drawRoundedRect(QRectF(self._place(x, y, width, 5)), 2.5, 2.5)
+        painter.setBrush(self._color)
+        painter.drawRoundedRect(QRectF(done), 2.5, 2.5)
+        y += parts[0] + gap
+        for i, ((icon, *_), text) in enumerate(zip(temperatures, values, strict=True)):
+            cell = x + i * width / len(temperatures)
+            self._draw_icon(painter, self._place(cell, y, 18, 20), icon, 16, self._muted())
+            text_w = width / len(temperatures) - 20
+            self._draw_text(painter, self._place(cell + 20, y, text_w, 20), text, 12, self._fg_color())
+        y += parts[1] + (gap if temperatures else 0)
+        if buttons:
+            rects = self._draw_row(painter, y, 40, [button for _, button in buttons], x=x)
+            for (name, _), rect in zip(buttons, rects, strict=True):
+                setattr(self, name, rect)
 
-        # Vertical divider
-        mid_x = x + w // 2
-        painter.setPen(QPen(self._fg_color(35), 1))
-        painter.drawLine(mid_x, y + 4, mid_x, y + h - 4)
+    def _temperature_text(self, actual: float, target: float | None) -> str:
+        """'215°/220°', or '215°C' when the heater is off."""
 
-        icon_colors = [QColor("#FF6D00"), QColor("#42A5F5")]  # orange nozzle, blue bed
-        half_w = w // 2
-        for i, (icon_name, actual, target) in enumerate(
-            [
-                ('printer-3d-nozzle', self._hotend_actual, self._hotend_target),
-                ('square-medium', self._bed_actual, self._bed_target),
-            ]
-        ):
-            hx = x + i * half_w
-            ic_pen = QColor(icon_colors[i])
-            ic_pen.setAlpha(min(255, int(alpha * 0.95)))
+        def degrees(value):
+            unit, preference = self._printer_source_unit, self._temperature_unit_preference
+            return format_temperature(value, unit, preference, precision=0, fallback="--")
 
-            painter.setFont(get_mdi_font(12))
-            painter.setPen(ic_pen)
-            painter.drawText(
-                QRect(hx + 4, y, 16, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, get_icon(icon_name)
-            )
-
-            # "205°/210°" or just "205°" when target is off/idle
-            if target > 5:
-                val_text = f"{_fmt_short(actual)}/{_fmt_short(target)}"
-            else:
-                val_text = _fmt_short(actual)
-            painter.setFont(QFont(SYSTEM_FONT, 8, QFont.Weight.Bold))
-            painter.setPen(self._fg_color(alpha))
-            painter.drawText(
-                QRect(hx + 20, y, half_w - 22, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, val_text
-            )
-
-    def _draw_action_buttons(self, painter, x, y, w, h, alpha):
-        """Pause/resume and stop side by side; stop turns red and asks again before acting."""
-        btn_w = (w - 8) // 2
-        is_paused = self._state.lower() == 'paused'
-        self._btn_pause = QRect(x, y, btn_w, h)
-        pause_label = t("overlay.printer.resume_btn") if is_paused else t("overlay.printer.pause_btn")
-        self._draw_action_button(painter, self._btn_pause, 'play' if is_paused else 'pause', pause_label, False, alpha)
-        self._btn_stop = QRect(x + btn_w + 8, y, btn_w, h)
-        self._draw_action_button(painter, self._btn_stop, 'stop', t("overlay.printer.stop_btn"), True, alpha)
-
-    def _action_button_colors(self, is_stop: bool):
-        """(background, border): blue pause, red stop, solid red while confirming a stop; brighter on hover."""
-        if is_stop and self._confirm_stop_mode:
-            return QColor("#C62828"), QColor(255, 110, 110, 220)
-        if is_stop:
-            hover = self._hover_stop
-            return QColor(200, 60, 60, 70 if hover else 45), QColor(220, 80, 80, 160 if hover else 110)
-        hover = self._hover_pause
-        return QColor(60, 110, 200, 70 if hover else 45), QColor(80, 140, 230, 160 if hover else 110)
-
-    def _draw_action_button(self, painter, btn_rect: QRect, icon_name: str, label: str, is_stop: bool, alpha: int):
-        bg, border = self._action_button_colors(is_stop)
-        painter.setPen(QPen(border, 1.5))
-        painter.setBrush(bg)
-        painter.drawRoundedRect(btn_rect, 8, 8)
-        painter.setPen(self._fg_color(alpha))
-
-        font_text = QFont(SYSTEM_FONT, 10, QFont.Weight.Bold)
-        if is_stop and self._confirm_stop_mode:
-            painter.setFont(font_text)
-            painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, t("overlay.printer.confirm_stop"))
-        elif btn_rect.width() >= 80:
-            # Icon and label; the MDI glyph is about 20px wide at 15pt
-            icon_w, icon_gap = 20, 6
-            painter.setFont(get_mdi_font(15))
-            painter.drawText(
-                QRect(btn_rect.x() + 8, btn_rect.y(), icon_w, btn_rect.height()),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                get_icon(icon_name),
-            )
-            painter.setFont(font_text)
-            painter.drawText(
-                QRect(
-                    btn_rect.x() + 8 + icon_w + icon_gap,
-                    btn_rect.y(),
-                    btn_rect.width() - 8 - icon_w - icon_gap - 4,
-                    btn_rect.height(),
-                ),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                label,
-            )
-        else:
-            painter.setFont(get_mdi_font(16))
-            painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon(icon_name))
+        if target is None or target <= 5:
+            return degrees(actual)
+        return f"{degrees(actual).rstrip('CF')}/{degrees(target).rstrip('CF')}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class WeatherOverlay(BaseOverlay):
-    """Overlay for weather forecasts."""
+class WeatherOverlay(CardOverlay):
+    """The weather now and the coming days."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = "Weather"
-        self._color = QColor("#4285F4")
-        self._base_color = QColor("#2d2d2d")
-
+        self._color = QColor("#0078d4")
         self._current_state = {}
-        self._forecasts = []
+        self._forecasts = None  # None while they are being fetched
         self._temperature_unit_preference = "celsius"
-        self._btn_close = QRect()
 
     def update_state(self, current_state: dict):
         if not current_state:
             return
         self._current_state = current_state
+        self.update()
+
+    def set_forecasts(self, forecasts: list | None):
+        self._forecasts = forecasts
         self.update()
 
     def set_temperature_unit_preference(self, preference: str):
@@ -1463,165 +1753,53 @@ class WeatherOverlay(BaseOverlay):
         start_geo: QRect,
         target_geo: QRect,
         current_state: dict,
-        forecasts: list,
+        forecasts: list | None,
         text: str,
         color: QColor = None,
         base_color: QColor = None,
     ):
         self.update_state(current_state)
-        self._forecasts = forecasts or []
+        self._forecasts = forecasts
         self._text = text
-        self._color = color or QColor("#4285F4")
+        self._color = color or QColor("#0078d4")
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
-    def mousePressEvent(self, event):
-        if self._btn_close.contains(event.pos()):
-            self.close_morph()
-
-    def _get_weather_emoji(self, state: str) -> str:
-        if sys.platform.startswith('linux'):
-            mapping = {
-                'clear-night': Icons.WEATHER_NIGHT,
-                'cloudy': Icons.WEATHER_CLOUDY,
-                'fog': Icons.WEATHER_FOG,
-                'hail': Icons.WEATHER_HAIL,
-                'lightning': Icons.WEATHER_LIGHTNING,
-                'lightning-rainy': Icons.WEATHER_LIGHTNING_RAINY,
-                'partlycloudy': Icons.WEATHER_PARTLY_CLOUDY,
-                'pouring': Icons.WEATHER_POURING,
-                'rainy': Icons.WEATHER_RAINY,
-                'snowy': Icons.WEATHER_SNOWY,
-                'snowy-rainy': Icons.WEATHER_SNOWY_RAINY,
-                'sunny': Icons.WEATHER_SUNNY,
-                'windy': Icons.WEATHER_WINDY,
-                'windy-variant': Icons.WEATHER_WINDY_VARIANT,
-                'exceptional': Icons.ALERT_CIRCLE,
-            }
-            return mapping.get(state, Icons.WEATHER_CLOUDY)
-        else:
-            mapping = {
-                'clear-night': '🌙',
-                'cloudy': '☁️',
-                'fog': '🌫️',
-                'hail': '🌨️',
-                'lightning': '🌩️',
-                'lightning-rainy': '⛈️',
-                'partlycloudy': '⛅',
-                'pouring': '🌧️',
-                'rainy': '🌧️',
-                'snowy': '❄️',
-                'snowy-rainy': '🌨️',
-                'sunny': '☀️',
-                'windy': '💨',
-                'windy-variant': '🌬️',
-                'exceptional': '⚠️',
-            }
-            return mapping.get(state, 'Unknown')
-
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._draw_close_fade(painter)
-
-        rect = self.rect()
-        self._draw_background(painter, rect)
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
-        self._draw_border_animation(painter, rect)
-
-        alpha = int(int(255 * self._morph_progress) * self._content_opacity)
-        if alpha < 10:
+        painter = self._begin()
+        if painter is None:
             return
-
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - 12, 8, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        font_title = QFont(SYSTEM_FONT, 8, QFont.Weight.Bold)
-        font_title.setCapitalization(QFont.Capitalization.AllUppercase)
-        painter.setFont(font_title)
-        painter.setPen(self._fg_color(int(alpha * 0.4)))
-        painter.drawText(
-            QRect(20, 8, rect.width() - 80, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._text
-        )
-
-        # Today on the left third, the forecast to the right of a thin divider
-        mid_x = int(rect.width() * 0.3)
-        painter.setPen(QPen(self._fg_color(int(alpha * 0.1)), 1))
-        painter.drawLine(mid_x, 20, mid_x, rect.height() - 20)
-        source_unit = self._current_state.get('attributes', {}).get('temperature_unit')
-        self._draw_current_weather(painter, rect, mid_x, alpha, source_unit)
-        self._draw_forecast(painter, rect, mid_x, alpha, source_unit)
-
-    def _draw_current_weather(self, painter, rect, mid_x: int, alpha: int, source_unit):
         attrs = self._current_state.get('attributes', {})
-        temp_str = format_temperature(
-            attrs.get('temperature', '--'), source_unit, self._temperature_unit_preference, precision=1
-        )
-        # MDI glyphs on Linux, emoji elsewhere
-        painter.setFont(get_mdi_font(36) if sys.platform.startswith('linux') else QFont(SYSTEM_FONT, 32))
-        painter.setPen(self._fg_color(alpha))
-        icon_h = painter.fontMetrics().height()
-        painter.drawText(
-            QRect(0, rect.height() // 2 - icon_h // 2 - 12, mid_x, icon_h),
-            Qt.AlignmentFlag.AlignCenter,
-            self._get_weather_emoji(self._current_state.get('state', 'unknown')),
-        )
-        painter.setFont(QFont(SYSTEM_FONT, 14, QFont.Weight.DemiBold))
-        painter.drawText(QRect(0, rect.height() // 2 + 18, mid_x, 30), Qt.AlignmentFlag.AlignCenter, temp_str)
+        unit, preference = attrs.get('temperature_unit'), self._temperature_unit_preference
+        now = format_temperature(attrs.get('temperature', '--'), unit, preference, precision=1)
+        days = tile_text.forecast_days(self._forecasts, unit, preference)
+        today = next((day for day in days if day.is_today and day.high), None)
+        span = ' / '.join(filter(None, (today.high, today.low))) if today else ''
 
-    def _draw_forecast(self, painter, rect, mid_x: int, alpha: int, source_unit):
-        """As many 65px day columns as fit, centred right of the divider."""
-        if not self._forecasts:
-            return
-        item_w = 65
-        avail_w = rect.width() - mid_x - 20
-        display_count = min(len(self._forecasts), avail_w // item_w)
-        start_x = mid_x + (avail_w - (display_count * item_w)) // 2 + 10
-        fy = rect.height() // 2 - 35
-        for i, forecast in enumerate(self._forecasts[:display_count]):
-            self._draw_forecast_day(painter, forecast, start_x + i * item_w, fy, item_w, alpha, source_unit)
+        readings = tile_text.weather_readings(attrs)
+        if attrs.get('pressure') is not None:
+            readings.append((Icons.GAUGE, f"{attrs['pressure']} {attrs.get('pressure_unit', '')}".strip()))
+        beside = QRectF(self._place(MARGIN, 22, self.width() - 2 * MARGIN - 28 - 14, 20))
+        taken = draw_readings(painter, readings, beside, self.width() * 0.45, self._muted())
+        icon = weather_icon(self._current_state.get('state', 'unknown'))
+        states = (f"{now} · {span}" if span else now, now)
+        self._draw_header(painter, icon, self._text, states, end=int(taken) + 10, icon_font=weather_font(22))
 
-    def _draw_forecast_day(self, painter, forecast: dict, fx: int, fy: int, item_w: int, alpha: int, source_unit):
-        """Weekday, condition icon, high and (when known) low."""
-        try:
-            day_str = datetime.fromisoformat(forecast.get('datetime', '')).strftime("%a")
-        except (TypeError, ValueError):
-            day_str = "-"
-        pref = self._temperature_unit_preference
-        high = format_temperature(forecast.get('temperature', '--'), source_unit, pref, precision=1)
-        low = format_temperature(forecast.get('templow', '--'), source_unit, pref, precision=1, fallback='--')
-
-        painter.setFont(QFont(SYSTEM_FONT, 9, QFont.Weight.DemiBold))
-        painter.setPen(self._fg_color(int(alpha * 0.6)))
-        painter.drawText(QRect(fx, fy, item_w, 15), Qt.AlignmentFlag.AlignCenter, day_str.upper())
-
-        painter.setFont(get_mdi_font(20) if sys.platform.startswith('linux') else QFont(SYSTEM_FONT, 16))
-        painter.setPen(self._fg_color(alpha))
-        painter.drawText(
-            QRect(fx, fy + 18, item_w, 30),
-            Qt.AlignmentFlag.AlignCenter,
-            self._get_weather_emoji(forecast.get('condition', 'unknown')),
-        )
-
-        painter.setFont(QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold))
-        painter.setPen(self._fg_color(int(alpha * 0.95)))
-        painter.drawText(QRect(fx, fy + 50, item_w, 16), Qt.AlignmentFlag.AlignCenter, high)
-        if not str(low).startswith('--'):
-            painter.setFont(QFont(SYSTEM_FONT, 9, QFont.Weight.Medium))
-            painter.setPen(self._fg_color(int(alpha * 0.4)))
-            painter.drawText(QRect(fx, fy + 68, item_w, 16), Qt.AlignmentFlag.AlignCenter, low)
+        area = self.rect().adjusted(MARGIN, HEADER_BOTTOM, -MARGIN, -MARGIN)
+        if days:
+            draw_forecast(painter, QRectF(area), days[: area.width() // 48], self._fg_color(), self._muted())
+        elif self._forecasts is not None:
+            painter.setFont(tile_text.text_font(13))
+            painter.setPen(self._muted())
+            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, t('overlay.weather.no_forecast'))
+        painter.end()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class CameraOverlay(BaseOverlay):
-    """Dynamic overlay for full camera view."""
+class CameraOverlay(CardOverlay):
+    """A camera in full; the name and the buttons lie on the picture, as on the tile."""
 
     pip_requested = pyqtSignal()  # pop the feed out into picture-in-picture
 
@@ -1630,10 +1808,12 @@ class CameraOverlay(BaseOverlay):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._camera_pixmap = None
         self._text = "Camera"
-        self._base_color = QColor("#2d2d2d")
-        self._btn_close = QRect()
         self._btn_pip = QRect()
         self._pip_available = False
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._btn_pip = QRect()
 
     def on_anim_finished(self):
         if self._is_closing:
@@ -1652,115 +1832,67 @@ class CameraOverlay(BaseOverlay):
         self._base_color = base_color or QColor("#2d2d2d")
         # Only camera.* entities have a stream; image.* tiles get no PiP button.
         self._pip_available = pip_available
-        self._btn_pip = QRect()
         self._start_morph_animations(start_geo, target_geo)
 
     def paintEvent(self, event):
+        self._clear_rects()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
         self._draw_close_fade(painter)
-
         rect = self.rect()
         self._draw_background(painter, rect)
 
-        bg_pix = None
-        x_bg = 0
-        y_bg = 0
-
-        if self._camera_pixmap and not self._camera_pixmap.isNull():
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(rect), OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
-            painter.setClipPath(path)
-
-            w = rect.width()
-            h = rect.height()
-            scaled_cam = self._camera_pixmap.scaled(
-                int(w),
-                int(h),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x_off = (scaled_cam.width() - w) / 2
-            y_off = (scaled_cam.height() - h) / 2
-
-            painter.drawPixmap(0, 0, scaled_cam, int(x_off), int(y_off), int(w), int(h))
-
-            bg_pix = scaled_cam
-            x_bg = int(x_off)
-            y_bg = int(y_off)
-
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
+        has_picture = self._camera_pixmap is not None and not self._camera_pixmap.isNull()
+        if has_picture:
+            height = rect.height()
+            stops = ((height - 72, 0), (height - 38, 145), (height, 200))
+            self._draw_picture(painter, rect, self._camera_pixmap, OVERLAY_CORNER_RADIUS, stops)
+        DashboardButtonPainter.draw_button_bevel_edge(painter, QRectF(rect), 0.6, is_light=self._is_light_bg())
         self._draw_border_animation(painter, rect)
 
-        rect_int = rect.toRect() if isinstance(rect, QRectF) else rect
-        alpha = int(255 * self._morph_progress)
-        if alpha < 10:
-            return
+        if self._morph_progress >= 0.04:
+            painter.setOpacity(min(1.0, self._morph_progress))
+            ink = QColor('#ffffff') if has_picture else self._fg_color()
+            name = self._place(14, rect.height() - 38, rect.width() - 28, 24)
+            self._draw_text(painter, name, self._text, 15, ink, QFont.Weight.DemiBold)
+            self._btn_close = self._place(rect.width() - 12 - 32, 12, 32, 32)
+            self._draw_control(painter, self._btn_close, 'close')
+            if self._pip_available:
+                self._btn_pip = self._place(rect.width() - 12 - 32 - 8 - 32, 12, 32, 32)
+                self._draw_control(painter, self._btn_pip, 'picture-in-picture-bottom-right')
+        painter.end()
 
-        painter.setOpacity(alpha / 255.0)
+    def _draw_control(self, painter, rect: QRect, icon: str):
+        """White on a dark circle, which stands out from any picture."""
+        self._hot.append(rect)
+        with self._press_feedback(painter, rect):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 190 if rect == self._hovered else 150))
+            painter.drawEllipse(rect)
+            self._draw_icon(painter, rect, get_icon(icon), 18, QColor('#ffffff'))
 
-        is_light = self._is_light_bg()
-        pill_bg = QColor(255, 255, 255) if is_light else QColor(30, 30, 30)
-        pill_fg = QColor(30, 30, 30) if is_light else QColor(255, 255, 255)
-
-        DashboardButtonPainter._draw_pill_label(
-            painter,
-            rect_int,
-            self._text,
-            background_pixmap=bg_pix,
-            x_off=x_bg,
-            y_off=y_bg,
-            position='top-left',
-            forced_bg_color=pill_bg,
-            forced_text_color=pill_fg,
-        )
-
-        close_size = 28
-        close_x = rect_int.width() - close_size - 12
-        close_y = 12
-        self._btn_close = QRect(close_x, close_y, close_size, close_size)
-        if self._pip_available:
-            self._btn_pip = QRect(close_x - close_size - 8, close_y, close_size, close_size)
-
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(pill_bg)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(QRectF(self._btn_close), 14, 14)
-        if self._pip_available:
-            painter.drawRoundedRect(QRectF(self._btn_pip), 14, 14)
-        painter.restore()
-
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(pill_fg)
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-        if self._pip_available:
-            painter.setFont(get_mdi_font(16))
-            painter.drawText(self._btn_pip, Qt.AlignmentFlag.AlignCenter, get_icon('picture-in-picture-bottom-right'))
-
-    def mousePressEvent(self, event):
-        if self._btn_close.contains(event.pos()):
-            self.close_morph()
-        elif self._pip_available and self._btn_pip.contains(event.pos()):
+    def _on_press(self, pos: QPoint):
+        if self._btn_pip.contains(pos):
             self.pip_requested.emit()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class RobotOverlay(BaseOverlay):
+class RobotOverlay(CardOverlay):
     """
     Base class for robot device overlays (lawn mower, vacuum, etc.).
 
     Subclasses declare domain-specific constants:
+        TILE_TYPE      – the type of the tile it opens from
         ACTIVE_STATES  – tuple of HA states that trigger "Pause" mode
         START_ACTION   – service action string emitted when starting
         DOCK_ACTION    – service action string emitted for dock button
         DEFAULT_LABEL  – fallback label when none is provided
     """
 
+    TILE_TYPE: str = ''
     ACTIVE_STATES: tuple = ()
     START_ACTION: str = ''
     DOCK_ACTION: str = ''
@@ -1772,26 +1904,19 @@ class RobotOverlay(BaseOverlay):
         super().__init__(parent)
         self._text = self.DEFAULT_LABEL
         self._color = QColor("#4CAF50")
-        self._base_color = QColor("#2d2d2d")
-
         self._state = "unknown"
-        self._battery_level = -1.0
-
-        self._btn_close = QRect()
+        self._attributes = {}
         self._btn_start_pause = QRect()
         self._btn_dock = QRect()
 
-        self.setMouseTracking(True)
-        self._hover_start_pause = False
-        self._hover_dock = False
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._btn_start_pause = QRect()
+        self._btn_dock = QRect()
 
     def update_state(self, state_dict: dict):
         self._state = state_dict.get('state', 'unknown')
-        attrs = state_dict.get('attributes', {})
-        try:
-            self._battery_level = float(attrs.get('battery_level', -1))
-        except (ValueError, TypeError):
-            self._battery_level = -1.0
+        self._attributes = state_dict.get('attributes', {})
         self.update()
 
     def start_morph(
@@ -1810,151 +1935,40 @@ class RobotOverlay(BaseOverlay):
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
-    def mousePressEvent(self, event):
-        pos = event.pos()
-        if self._btn_close.contains(pos):
-            self.close_morph()
-        elif self._btn_start_pause.contains(pos):
-            if self._state in self.ACTIVE_STATES:
-                self.action_requested.emit('pause')
-            else:
-                self.action_requested.emit(self.START_ACTION)
+    def _on_press(self, pos: QPoint):
+        if self._btn_start_pause.contains(pos):
+            self.action_requested.emit('pause' if self._state in self.ACTIVE_STATES else self.START_ACTION)
         elif self._btn_dock.contains(pos):
             self.action_requested.emit(self.DOCK_ACTION)
 
-    def mouseMoveEvent(self, event):
-        pos = event.pos()
-        new_sp = self._btn_start_pause.contains(pos)
-        new_dk = self._btn_dock.contains(pos)
-        if new_sp != self._hover_start_pause or new_dk != self._hover_dock:
-            self._hover_start_pause = new_sp
-            self._hover_dock = new_dk
-            self.update()
-
-    def leaveEvent(self, event):
-        self._hover_start_pause = False
-        self._hover_dock = False
-        self.update()
-
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._draw_close_fade(painter)
-
-        rect = self.rect()
-        self._draw_background(painter, rect)
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
-        self._draw_border_animation(painter, rect)
-
-        base_alpha = int(255 * self._morph_progress)
-        alpha = int(base_alpha * self._content_opacity)
-        if alpha < 10:
+        painter = self._begin()
+        if painter is None:
             return
-
-        padding = 16
-        fg = self._fg_color(alpha)
-        dim_fg = self._fg_color(int(alpha * 0.5))
-
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - padding, padding, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(dim_fg)
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        state_display = self._state.replace('_', ' ').capitalize()
-        painter.setFont(QFont(SYSTEM_FONT, 13, QFont.Weight.Bold))
-        painter.setPen(fg)
-        state_rect = QRectF(padding, padding, rect.width() - padding * 2 - close_size, 24)
-        painter.drawText(state_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, state_display)
-
-        btn_h = 36
-        gap = 8
-        pill_h = 22
-        pill_gap = 10
-        avail_w = rect.width() - padding * 2
-        btn_w = (avail_w - gap) / 2
-        total_group_h = btn_h + pill_gap + pill_h
-        btn_y = padding + 24 + 4 + (rect.height() - padding * 2 - 24 - 4 - total_group_h) / 2
-        pill_y = btn_y + btn_h + pill_gap
-        pill_rect = QRectF(padding, pill_y, avail_w, pill_h)
-
-        is_active = self._state in self.ACTIVE_STATES
-        sp_rect = QRectF(padding, btn_y, btn_w, btn_h)
-        self._btn_start_pause = sp_rect.toAlignedRect()
-
-        sp_color = QColor(self._color)
-        if self._hover_start_pause:
-            sp_color = sp_color.lighter(120)
-        sp_color.setAlpha(alpha)
-
-        path_sp = QPainterPath()
-        path_sp.addRoundedRect(sp_rect, OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(sp_color)
-        painter.drawPath(path_sp)
-
-        sp_icon = get_icon('pause') if is_active else get_icon('play')
-        sp_label = t("overlay.robot.pause_btn") if is_active else t("overlay.robot.start_btn")
-        painter.setPen(self._fg_color(alpha))
-        icon_x = sp_rect.x() + 12
-        painter.setFont(get_mdi_font(16))
-        painter.drawText(
-            QRectF(icon_x, sp_rect.y(), 20, btn_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sp_icon
+        beside = QRectF(self._place(MARGIN, 22, self.width() - 2 * MARGIN - 28 - 14, 20))
+        battery = tile_text.battery_reading(self._attributes)
+        taken = draw_readings(painter, battery, beside, beside.width(), self._muted())
+        self._draw_header(
+            painter,
+            get_icon_for_type(self.TILE_TYPE, self._state),
+            self._text,
+            (tile_text.state_word(self._state),),
+            self._colour_of(self.TILE_TYPE, self._state),
+            end=int(taken) + 10,
         )
-        painter.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.DemiBold))
-        painter.drawText(
-            QRectF(icon_x + 22, sp_rect.y(), btn_w - 34, btn_h),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            sp_label,
+        active = self._state in self.ACTIVE_STATES
+        label = t("overlay.robot.pause_btn") if active else t("overlay.robot.start_btn")
+        height = 44
+        y = (HEADER_BOTTOM + self.height() - MARGIN - height) / 2
+        self._btn_start_pause, self._btn_dock = self._draw_row(
+            painter,
+            y,
+            height,
+            (
+                (get_icon('pause' if active else 'play'), label, self._color.name(), False),
+                (get_icon('home'), t("overlay.robot.dock_btn"), None, False),
+            ),
         )
-
-        dk_rect = QRectF(padding + btn_w + gap, btn_y, btn_w, btn_h)
-        self._btn_dock = dk_rect.toAlignedRect()
-
-        dk_fill = self._fg_color(int(alpha * 0.20) if self._hover_dock else int(alpha * 0.12))
-        path_dk = QPainterPath()
-        path_dk.addRoundedRect(dk_rect, OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(dk_fill)
-        painter.drawPath(path_dk)
-
-        painter.setPen(self._fg_color(alpha))
-        icon_x2 = dk_rect.x() + 12
-        painter.setFont(get_mdi_font(16))
-        painter.drawText(
-            QRectF(icon_x2, dk_rect.y(), 20, btn_h),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            get_icon('home'),
-        )
-        painter.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.DemiBold))
-        painter.drawText(
-            QRectF(icon_x2 + 22, dk_rect.y(), btn_w - 34, btn_h),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            t("overlay.robot.dock_btn"),
-        )
-
-        if self._battery_level >= 0:
-            if self._battery_level > 50:
-                bar_color = QColor("#34A853")
-            elif self._battery_level > 20:
-                bar_color = QColor("#FBBC05")
-            else:
-                bar_color = QColor("#EA4335")
-            bar_color.setAlpha(alpha)
-
-            DashboardButtonPainter.draw_horizontal_bar_pill(
-                painter,
-                pill_rect,
-                fraction=self._battery_level / 100.0,
-                fill_color=bar_color,
-                track_color=self._fg_color(int(alpha * 0.12)),
-                text=f"{int(self._battery_level)}%",
-                font=QFont(SYSTEM_FONT, 9, QFont.Weight.Bold),
-                text_color=self._fg_color(alpha),
-            )
-
         painter.end()
 
 
@@ -1964,6 +1978,7 @@ class RobotOverlay(BaseOverlay):
 class MowerOverlay(RobotOverlay):
     """Lawn mower control overlay."""
 
+    TILE_TYPE = 'lawn_mower'
     ACTIVE_STATES = ('mowing', 'returning')
     START_ACTION = 'start_mowing'
     DOCK_ACTION = 'dock'
@@ -1973,6 +1988,7 @@ class MowerOverlay(RobotOverlay):
 class VacuumOverlay(RobotOverlay):
     """Vacuum control overlay."""
 
+    TILE_TYPE = 'vacuum'
     ACTIVE_STATES = ('cleaning', 'returning')
     START_ACTION = 'start'
     DOCK_ACTION = 'return_to_base'
@@ -1982,7 +1998,11 @@ class VacuumOverlay(RobotOverlay):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class AlarmOverlay(PressableOverlay):
+# The alarm keypad, row by row: (kind, digit)
+_KEYPAD_KEYS = [('digit', str(n)) for n in range(1, 10)] + [('back', None), ('digit', '0'), ('submit', None)]
+
+
+class AlarmOverlay(CardOverlay):
     """
     Overlay for alarm_control_panel: arm-mode selection, a Disarm button, and an
     optional numeric keypad when the panel requires a code.
@@ -2013,24 +2033,11 @@ class AlarmOverlay(PressableOverlay):
         'disarming',
         'triggered',
     )
-    STATE_LABEL_KEYS = {
-        'disarmed': 'overlay.alarm.state_disarmed',
-        'armed_home': 'overlay.alarm.state_armed_home',
-        'armed_away': 'overlay.alarm.state_armed_away',
-        'armed_night': 'overlay.alarm.state_armed_night',
-        'armed_vacation': 'overlay.alarm.state_armed_vacation',
-        'armed_custom_bypass': 'overlay.alarm.state_armed_bypass',
-        'arming': 'overlay.alarm.state_arming',
-        'pending': 'overlay.alarm.state_pending',
-        'disarming': 'overlay.alarm.state_disarming',
-        'triggered': 'overlay.alarm.state_triggered',
-    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = 'Alarm'
-        self._color = QColor("#4285F4")
-        self._base_color = QColor("#2d2d2d")
+        self._color = QColor("#0078d4")
 
         self._state = 'unknown'
         self._available_modes = []  # e.g. ['arm_home', 'arm_away']
@@ -2040,10 +2047,15 @@ class AlarmOverlay(PressableOverlay):
         self._pending_action = None  # action awaiting code confirmation, or None
         self._entered_code = ''
 
-        self._btn_close = QRect()
         self._mode_btns = []  # [(QRect, action)]
         self._btn_disarm = QRect()
         self._keypad_btns = []  # [(QRect, 'digit'|'back'|'submit', value)]
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._mode_btns = []
+        self._btn_disarm = QRect()
+        self._keypad_btns = []
 
     # ── Configuration ──
 
@@ -2076,13 +2088,11 @@ class AlarmOverlay(PressableOverlay):
     ):
         self._pending_action = None
         self._entered_code = ''
-        self._btn_disarm = QRect()
-        self._mode_btns = []
-        self._keypad_btns = []
+        self._clear_rects()
         if current_state:
             self.update_state(current_state)
         self._text = label
-        self._color = color or QColor("#4285F4")
+        self._color = color or QColor("#0078d4")
         self._base_color = base_color or QColor("#2d2d2d")
         self._start_morph_animations(start_geo, target_geo)
 
@@ -2111,27 +2121,37 @@ class AlarmOverlay(PressableOverlay):
 
     # ── Interaction ──
 
-    def mousePressEvent(self, event):
-        pos = event.pos()
-        if self._btn_close.contains(pos):
-            self.close_morph()
-            return
-
+    def go_back(self):
         if self._pending_action:
-            key = next(((rect, kind, value) for rect, kind, value in self._keypad_btns if rect.contains(pos)), None)
-            if key:
-                self._trigger_press_anim(key[0])
-                self._press_keypad_key(key[1], key[2])
-            return
+            self._entered_code = ''
+            self._set_pending_action(None)
+        else:
+            super().go_back()
 
+    def take_key(self, event) -> bool:
+        """The number row, the number pad, Backspace and Enter work the keypad while it shows."""
+        if not self._pending_action:
+            return False
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._press_keypad_key('submit', None)
+        elif event.key() == Qt.Key.Key_Backspace:
+            self._press_keypad_key('back', None)
+        elif event.text() in tuple('0123456789'):
+            self._press_keypad_key('digit', event.text())
+        else:
+            return False
+        return True
+
+    def _on_press(self, pos: QPoint):
+        for rect, kind, value in self._keypad_btns:
+            if rect.contains(pos):
+                self._press_keypad_key(kind, value)
+                return
         if self._btn_disarm.contains(pos):
-            self._trigger_press_anim(self._btn_disarm)
             self._request_action('disarm')
             return
-
-        for rect_btn, action in self._mode_btns:
-            if rect_btn.contains(pos):
-                self._trigger_press_anim(rect_btn)
+        for rect, action in self._mode_btns:
+            if rect.contains(pos):
                 self._request_action(action)
                 return
 
@@ -2155,185 +2175,54 @@ class AlarmOverlay(PressableOverlay):
     # ── Painting ──
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._draw_close_fade(painter)
-
-        rect = self.rect()
-        self._draw_background(painter, rect)
-        DashboardButtonPainter.draw_image_edge_effects(
-            painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-        )
-        self._draw_border_animation(painter, rect)
-
-        base_alpha = int(255 * self._morph_progress)
-        alpha = int(base_alpha * self._content_opacity)
-        if alpha < 10:
+        painter = self._begin()
+        if painter is None:
             return
-
-        padding = 16
-        fg = self._fg_color(alpha)
-
-        close_size = 20
-        self._btn_close = QRect(rect.width() - close_size - padding, padding, close_size, close_size)
-        painter.setFont(get_mdi_font(18))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(self._btn_close, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
-
-        is_triggered = self._state == 'triggered'
-        header_color = QColor('#EA4335') if is_triggered else fg
-        header_color.setAlpha(alpha)
-        label_key = self.STATE_LABEL_KEYS.get(self._state)
-        state_label = t(label_key) if label_key else self._state.replace('_', ' ').capitalize()
-
-        painter.setFont(QFont(SYSTEM_FONT, 13, QFont.Weight.Bold))
-        painter.setPen(header_color)
-        header_rect = QRectF(padding, padding, rect.width() - padding * 2 - close_size, 24)
-        painter.drawText(header_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, state_label)
-
-        content_top = padding + 24 + 10
+        state = tile_text.state_word(self._state)
+        if self._pending_action:
+            verb = 'disarm' if self._pending_action == 'disarm' else 'arm'
+            state = t(f'overlay.alarm.enter_code_{verb}')
+        color = self._colour_of('alarm_control_panel', self._state)
+        self._draw_header(painter, get_icon_for_type('alarm_control_panel', self._state), self._text, (state,), color)
 
         if self._pending_action:
-            self._draw_keypad(painter, rect, alpha, content_top)
+            self._draw_keypad(painter)
         elif self._state in self.ARMED_STATES:
-            self._draw_disarm_button(painter, rect, alpha, content_top, is_triggered)
+            alert = TONE_COLOURS['alert'] if self._state == 'triggered' else None
+            button = (get_icon('shield-off-outline'), t("overlay.alarm.disarm_btn"), alert, False)
+            y = (HEADER_BOTTOM + self.height() - MARGIN - 44) / 2
+            self._btn_disarm = self._draw_row(painter, y, 44, [button])[0]
         else:
-            self._draw_mode_buttons(painter, rect, alpha, content_top)
-
+            self._draw_modes(painter)
         painter.end()
 
-    def _draw_disarm_button(self, painter, rect, alpha, top, is_triggered):
-        padding = 16
-        btn_h = 40
-        btn_rect = QRect(padding, top, rect.width() - padding * 2, btn_h)
-        self._btn_disarm = btn_rect
-        self._mode_btns = []  # hit rects are only valid for the view that was just drawn
-
-        with self._press_feedback(painter, btn_rect):
-            fill = QColor('#EA4335') if is_triggered else QColor(255, 255, 255, int(alpha * 0.14))
-            if is_triggered:
-                fill.setAlpha(alpha)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(btn_rect), OVERLAY_CORNER_RADIUS, OVERLAY_CORNER_RADIUS)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(fill)
-            painter.drawPath(path)
-
-            text_color = QColor(255, 255, 255, alpha) if is_triggered else self._fg_color(alpha)
-            painter.setPen(text_color)
-            painter.setFont(get_mdi_font(16))
-            icon_x = btn_rect.center().x() - 60
-            painter.drawText(
-                QRectF(icon_x, btn_rect.y(), 20, btn_h),
-                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                get_icon('shield-off-outline'),
-            )
-            painter.setFont(QFont(SYSTEM_FONT, 12, QFont.Weight.DemiBold))
-            painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, t("overlay.alarm.disarm_btn"))
-
-    def _draw_mode_buttons(self, painter, rect, alpha, top):
-        padding = 16
-        self._mode_btns = []
-        self._btn_disarm = QRect()  # no Disarm button in this view
-
+    def _draw_modes(self, painter):
         modes = self._available_modes or ['arm_home', 'arm_away']
-        gap = 8
-        btn_h = 40
-        avail_w = rect.width() - padding * 2
-        n = len(modes)
-        btn_w = (avail_w - (n - 1) * gap) / n if n else avail_w
-        show_label = btn_w >= 64
+        per_row = 3 if len(modes) > 3 else len(modes)
+        rows = [modes[i : i + per_row] for i in range(0, len(modes), per_row)]
+        height, gap = min(44, (self.height() - HEADER_BOTTOM - MARGIN - 8 * (len(rows) - 1)) / len(rows)), 8
+        y = (HEADER_BOTTOM + self.height() - MARGIN - len(rows) * height - gap * (len(rows) - 1)) / 2
+        for row in rows:
+            buttons = [(get_icon(self.MODE_META[mode][0]), t(self.MODE_META[mode][1]), None, False) for mode in row]
+            self._mode_btns += zip(self._draw_row(painter, y, height, buttons), row, strict=True)
+            y += height + gap
 
-        for i, action in enumerate(modes):
-            icon_name, label_key = self.MODE_META[action]
-            x = padding + i * (btn_w + gap)
-            btn_rect = QRect(int(x), top, int(btn_w), btn_h)
-            self._mode_btns.append((btn_rect, action))
-
-            with self._press_feedback(painter, btn_rect):
-                path = QPainterPath()
-                path.addRoundedRect(QRectF(btn_rect), 10, 10)
-                painter.fillPath(path, QColor(255, 255, 255, int(alpha * 0.10)))
-                painter.setPen(QPen(QColor(255, 255, 255, int(alpha * 0.14)), 1))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawPath(path)
-
-                painter.setPen(self._fg_color(alpha))
-                if show_label:
-                    painter.setFont(get_mdi_font(16))
-                    icon_x = btn_rect.x() + 10
-                    painter.drawText(
-                        QRectF(icon_x, btn_rect.y(), 20, btn_h),
-                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                        get_icon(icon_name),
-                    )
-                    painter.setFont(QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold))
-                    painter.drawText(
-                        QRectF(icon_x + 22, btn_rect.y(), btn_w - 34, btn_h),
-                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                        t(label_key),
-                    )
-                else:
-                    painter.setFont(get_mdi_font(18))
-                    painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon(icon_name))
-
-    def _draw_keypad(self, painter, rect, alpha, top):
-        """The code entry: a prompt, a dot per digit typed, and a 3x4 keypad."""
-        padding = 16
-        self._mode_btns = []
-        self._btn_disarm = QRect()
-
-        prompt_key = (
-            'overlay.alarm.enter_code_disarm' if self._pending_action == 'disarm' else 'overlay.alarm.enter_code_arm'
-        )
-        painter.setFont(QFont(SYSTEM_FONT, 9, QFont.Weight.DemiBold))
-        painter.setPen(self._fg_color(int(alpha * 0.5)))
-        painter.drawText(
-            QRectF(padding, top, rect.width() - padding * 2, 16),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            t(prompt_key),
-        )
-        painter.setFont(QFont(SYSTEM_FONT, 18, QFont.Weight.Bold))
-        painter.setPen(self._fg_color(alpha))
-        painter.drawText(
-            QRectF(padding, top + 18, rect.width() - padding * 2, 22),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            ("• " * len(self._entered_code)).strip(),
-        )
+    def _draw_keypad(self, painter):
+        """A dot for each digit typed, and a 3x4 keypad."""
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(max(4, len(self._entered_code))):
+            painter.setBrush(self._fg_color(255 if i < len(self._entered_code) else 60))
+            painter.drawEllipse(self._place(MARGIN + 46 + i * 18, HEADER_BOTTOM + 2, 10, 10))
 
         cols, rows, gap = 3, 4, 6
-        grid_top = top + 46
-        cell_w = (rect.width() - padding * 2 - (cols - 1) * gap) / cols
-        cell_h = min((rect.height() - grid_top - padding - (rows - 1) * gap) / rows, 32)
-        self._keypad_btns = []
+        top = HEADER_BOTTOM + 24
+        cell_w = (self.width() - 2 * MARGIN - (cols - 1) * gap) / cols
+        cell_h = min((self.height() - top - MARGIN - (rows - 1) * gap) / rows, 40)
         for i, (kind, value) in enumerate(_KEYPAD_KEYS):
             row, col = divmod(i, cols)
-            btn_rect = QRect(
-                int(padding + col * (cell_w + gap)), int(grid_top + row * (cell_h + gap)), int(cell_w), int(cell_h)
-            )
-            self._keypad_btns.append((btn_rect, kind, value))
-            self._draw_keypad_key(painter, btn_rect, kind, value, alpha)
-
-    def _draw_keypad_key(self, painter, btn_rect: QRect, kind: str, value, alpha: int):
-        """A digit, backspace, or the green submit key."""
-        with self._press_feedback(painter, btn_rect):
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(btn_rect), 8, 8)
-            painter.setPen(Qt.PenStyle.NoPen)
-            if kind == 'submit':
-                painter.setBrush(QColor(52, 168, 83, int(alpha * 0.85)))
-            else:
-                painter.setBrush(QColor(255, 255, 255, int(alpha * 0.08)))
-            painter.drawPath(path)
-            if kind == 'digit':
-                painter.setFont(QFont(SYSTEM_FONT, 13, QFont.Weight.Medium))
-                painter.setPen(self._fg_color(alpha))
-                painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, value)
-                return
-            painter.setFont(get_mdi_font(16))
-            if kind == 'submit':
-                painter.setPen(QColor(255, 255, 255, alpha))
-                painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon('check-bold'))
-            else:
-                painter.setPen(self._fg_color(int(alpha * 0.7)))
-                painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, get_icon('backspace-outline'))
+            # A keypad has the same order in every language.
+            rect = QRect(int(MARGIN + col * (cell_w + gap)), int(top + row * (cell_h + gap)), int(cell_w), int(cell_h))
+            self._keypad_btns.append((rect, kind, value))
+            icon = {'back': 'backspace-outline', 'submit': 'check-bold'}.get(kind)
+            color = self._color.name() if kind == 'submit' else None
+            self._draw_button(painter, rect, get_icon(icon) if icon else '', value or '', color)

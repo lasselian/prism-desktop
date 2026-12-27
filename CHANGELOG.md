@@ -1,44 +1,134 @@
 # Changelog
 
-## Unreleased
+## 2.0
 
-### Clearer tiles
+Prism has a new design. Every tile says in plain words what its device is doing, colour shows what is on and what needs attention, and larger tiles make use of their space. You connect to Home Assistant with one button and your browser, and add a tile by searching for the device. The look you know is still there, as **Classic**.
 
-- Every tile now says what its device is doing in words, under its name: *On*, *Closed*, *Heating to 21.5°*, *Unlocked*, *Docked*. Names are written the way you typed them, no longer in capitals.
-- Colour now means something. A light, switch or fan that is on has the colour you chose; red needs attention, such as an unlocked door or a stuck vacuum; orange is heating and blue-green is cooling. Everything else is a calm grey. Blinds, scenes, locked doors, number tiles and thermostats that aren't heating are no longer filled with colour; the colour you chose for them still shows in their controls.
-- A thermostat tile shows the temperature in the room, and what the thermostat is doing about it.
-- Door and window sensors say *Open* and *Closed* instead of *on* and *off*. You can choose an icon for a sensor tile. Numbers never show more decimals than Home Assistant sent.
-- White text on a coloured tile is always readable: a light colour is made a little darker, and a pale one gets dark text.
-- 3D printer, media player, camera, sun, weather, number and gauge tiles have the same layout as the others: the icon on top, the name and what it is doing below. A camera picture or album art fills the tile, darker behind the text.
-- A 3D printer tile shows its name in every size, *Printing · 42%* with a line that fills up, and the nozzle and bed temperatures in full. It is red when the printer reports an error.
-- Number tiles that are larger than 1x1 have **-** and **+** buttons you can see. Before, two arrows appeared only when the mouse was over the tile.
-- A speaker that isn't playing is grey. Its song comes before the artist, so a long band name no longer hides the title.
+![The new Prism dashboard: thermostats, weather, sensors, lights, a speaker and a 3D printer](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/dashboard.png)
+
+### Choose your design
+
+![The same tiles in the New design and in Classic](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/new-and-classic.png)
+
+- Updating doesn't change how Prism looks. A card shows you a few tiles of the new design and waits until you choose **Try it** or **Not now**. New installs start with the new design.
+- Switch between **New** and **Classic** at any time under *Settings > Appearance > Design*. The change takes a restart.
+- The tiles, cards, border effects and tile search described below belong to the new design. Signing in with the browser, Arabic and the fixes are in both.
+
+### Tiles you can read at a glance
+
+- Under its name, every tile says what its device is doing: *On*, *Closed*, *Heating to 21.5°*, *Unlocked*, *Docked*. Names are written the way you typed them, no longer in capitals.
+- Colour has a meaning. A light, switch or fan that is on has the colour you chose. Heating is orange, cooling is blue-green, and red needs attention, such as an unlocked door or a stuck vacuum. Everything else is a calm grey.
+- A thermostat tile can have a colour of your own instead of orange and blue-green: turn on **Custom color** when you edit it, and it has that colour whenever the thermostat is on.
+- All tiles share one layout: the icon at the top, in the same size on every tile, and the name and state below. A camera picture or album art fills the tile, darker behind the text.
+- Text is readable on every colour. A light colour is made a little darker, and a pale one gets dark text.
+- A thermostat tile shows the temperature in the room and what the thermostat is doing about it. Before, it showed only the temperature you had set.
+- Door and window sensors say *Open* and *Closed* instead of *on* and *off*.
+- A 3D printer tile shows how far the print is, with a line that fills up, and turns red when the printer reports an error.
+- A speaker that isn't playing is grey, and the song comes before the artist, so a long band name no longer hides the title.
+
+### Larger tiles show more
+
+- From 2x2, a weather tile has a picture of the weather outside, a thermostat has a dial with a dot at the temperature you set, and the sun tile shows the time of the next sunset or sunrise.
+- When the dashboard opens, the weather on a large tile moves for a few seconds: clouds drift, rain and snow fall, and stars twinkle. It stays still if you have turned animations off on your computer.
+- On tiles that are two rows tall, sensors, number tiles, 3D printers, lights, blinds and fans have their value in large type.
+- From 2x1, a light says how bright it is, a blind how far it is open and a fan how fast it runs.
+- Number tiles larger than 1x1 have **-** and **+** buttons you can always see. Before, two arrows appeared only under the mouse.
+- Robot vacuums and lawn mowers show their battery on wide tiles, if Home Assistant still reports it with the vacuum or mower itself. Newer versions often have a separate battery sensor, which can be a tile of its own.
+
+### Sensors in five styles
+
+![Sensor tiles in the styles Normal, Gauge, Bar, Perimeter and 24-hour line, in the dark and the light theme](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/sensor-styles.png)
+
+- New style: **24-hour line** shows how a sensor went since yesterday, with a dot for now. For a meter, such as one in kWh, it shows the use in each hour. It works for sensors that Home Assistant keeps statistics for.
+- The icon, value and name are in the same place in every style. The style adds one thing: a dial, a bar, the lit edge of the tile, or the line.
+- The unit after a large number is small and grey, and numbers never have more decimals than Home Assistant sent.
+- You can choose the icon of a sensor tile.
+
+### New cards
+
+![The cards of an air conditioner, the weather, a 3D printer and a thermostat](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/cards.png)
+
+- The card that opens from a tile looks like the tile: the icon, the name and what the device is doing at the top, and clear buttons below. Cards are readable in the light theme, and mirrored in Hebrew and Arabic.
+- **Thermostat:** **-**, the temperature and **+** are one control that stays in place while you press. Every mode and fan speed is one press away, and you only see the ones your device has. If yours has a lowest and a highest temperature, both are shown and move together.
+- **Lights:** the card has a power button and sliders for brightness, warmth and colour, and shows only what your light can do. While you hold a slider, the colour under your mouse is the real one. Open it with the round button on tiles larger than 1x1, or hold the tile.
+- **Fans:** a fan that has more than one speed has the same card, with a power button and a slider that stops at the speeds your fan has. Before, Prism only showed the speed.
+- **Curtains:** the slider stays open until you close it, so you can adjust it again. Before, it closed as soon as you let go.
+- **Weather:** the card opens at once and shows up to seven days, with the chance of rain and the names of the days in your language.
+- **3D printer:** the camera has the full height of the card, and the nozzle and bed temperatures are in large type when nothing is printing. **Pause** and **Stop** are there only while there is a print to pause or stop.
+- **Numbers:** `number` entities can now be changed, not only `input_number` helpers. A number tile you already have stays a sensor until you choose *Input number* as its type. Click a number tile for a card with a slider and **-** and **+**. The value is sent when you let go of the slider. Before, you had to hold the tile and drag without seeing how far.
+- The colour slider in the tile editor looks and moves like the one for lights, and is mirrored in Hebrew and Arabic.
+
+### A card for your speakers
+
+![The card of a speaker while a song plays, and with the moving light when nothing is playing](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/speaker-card.png)
+
+- Hold a speaker's tile for its album cover, how far the song is, play and skip, the volume and the source. Before, there was only a volume slider.
+- Without an album cover, a soft moving light takes its place, also when nothing is playing.
+- The card shows only what your speaker can do.
+
+### Four new border effects
+
+![Shooting Star, Silver Thread, Lunar Halo and Fire Opal, around the window and around tiles](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/border-effects.gif)
+
+- Choose **Shooting Star**, **Silver Thread**, **Lunar Halo** or **Fire Opal** under *Settings > Appearance*. Each one plays once, and all but Fire Opal start where you pressed.
 
 ### Sign in with your browser
 
-- The first time, the dashboard shows one button: **Connect to Home Assistant**. Press it, sign in in your browser, and Prism is connected. There is no token to create or copy.
+![The first start: one button, Connect to Home Assistant](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/connect.png)
+
+- Press **Connect to Home Assistant**, sign in in your browser, and Prism is connected. There is no token to create or copy.
 - Prism looks for Home Assistant at `homeassistant.local`. If it isn't there, type the address you use in your browser.
 - Prism creates its own token, named *Prism Desktop* with the computer's name and the time. It is stored as before, and you can remove it in your Home Assistant profile under *Security*.
-- The walkthrough now starts once you are connected. You can still enter an address and a token under *Settings*, and nothing changes if you are already connected.
+- If you are already connected, nothing changes. You can still enter an address and a token under *Settings*.
 
-### Easier to add a tile
+### Add a tile by searching
 
-- Press **+** and search for the device. Prism picks the right type and name, and the tile uses the icon it has in Home Assistant. Change the name or colour if you like, and press **Save**.
+![Searching for "living" while adding a tile](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/add-tile.png)
+
+- Press **+** and search for the device. Prism picks the right type, name and icon. Change the name or colour if you like, and press **Save**.
 - Everything else, such as the type, display style and shortcut, is under **More options**. A 3D printer or *Pin Window* tile has its own button below the list.
-- Button entities (`button`) can now be tiles. Tiles for `input_button` helpers did nothing when pressed; now they press the button.
+- Button entities (`button`) can now be tiles.
+
+### The rest of the app
+
+- Settings, the tile editor, quick search, Assist, menus and notices match the tiles. Blue marks the main button and what is chosen.
+- **Esc** goes back one step: out of the alarm code, a card or Settings, and then it closes the window. As with **Cancel**, changes in Settings that you didn't save are dropped.
+- **Page Up** and **Page Down** switch pages, an alarm code can be typed on the keyboard, and with **Tab** you can see which button is chosen.
+- Prism asks before it removes a tile, and tells you when Home Assistant refuses what you asked for.
+- If you turned animations off in Windows, macOS, KDE or GNOME, Prism doesn't show them either.
+
+### Arabic
+
+- Prism is now available in Arabic, laid out from right to left. Thanks to @abdelrahmanwesamgad for the translation.
+- All other translations are complete again. Before, up to 79 texts were in English.
 
 ### Fixes
 
+- Quick presses on the **-** and **+** of a number tile are no longer dropped. Before, presses less than half a second apart changed the tile but not Home Assistant.
+- Dragging a light's slider no longer floods a slow light with commands. Prism waits for its answer, for at most a second, and then sends the latest value.
+- You can resize the same tile again right away. Before, its corner could stop working, and pressing it switched the light instead.
+- On screens scaled above 100%, a tile stays in its place while you resize it. Before, it was drawn too large until the movement ended.
+- A keyboard shortcut or quick search can no longer unlock a door; before, one key press was enough. They still lock it. To unlock, hold the lock's tile on the dashboard.
+- An unlocked door shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
+- Tiles whose device is offline no longer look switched off: they have an outline of their own. All tiles show it while Prism can't reach Home Assistant.
+- On GNOME, the window no longer disappears when it gets the focus with Glass UI off and the Blur my Shell extension set to blur app windows.
+- *Show dashboard* in the tray menu no longer closes a window that is already open.
+- Settings and the tile editor scroll when they don't fit on the screen. On a small laptop, *Open on startup* was out of reach.
 - A new tile no longer starts with the shortcut, display style and other settings of the tile you edited last.
-- A keyboard shortcut or quick search can no longer unlock a door. They still lock it; to unlock, hold the lock's tile on the dashboard. Before, one key press was enough.
-- An unlocked door now shows an open padlock on a red tile. Before, it showed a closed padlock. A lock whose state isn't known shows a question mark.
-- Tiles whose device is offline have their own look, a dashed outline and the word *Offline*, instead of looking switched off. All tiles show it while Prism can't reach Home Assistant.
-- Scripts, automations and closed blinds, and rain, pouring rain and snow on Linux, show the right icon.
-- Settings and the tile editor scroll when they don't fit on the screen. On a small laptop screen, *Open on startup* was out of reach.
-- Leaving Settings with **Back** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
-- A shortcut recorded in Settings is saved right away, without pressing **Save**.
-- The tile editor says "Edit Button" when you edit a tile, and its switches can be read in the light theme.
+- Tiles for `input_button` helpers press the button. Before, they did nothing.
+- The card of a thermostat with a lowest and a highest temperature shows and sends both. Before, it showed 20° and sent a single temperature.
+- A temperature you set just before closing the thermostat card is no longer lost.
+- The forecast shows the right day when Home Assistant sends its times in UTC. Before, every day could be one off.
 - A weather tile shows the right wind speed when Home Assistant doesn't report it in km/h.
+- Scripts, automations and closed blinds, and rain, pouring rain and snow on Linux, show the right icon.
+- A card or slider opened from a tall tile no longer leaves a black hole below it.
+- A notice that appears no longer closes the card you have open.
+- Leaving Settings with **Cancel** drops the changes you didn't save. Before, they still showed the next time you opened Settings.
+- A shortcut recorded in Settings is saved right away, without pressing **Save**.
+- The tile editor says "Edit tile" when you edit one, and its switches can be read in the light theme.
+- Editing a tile no longer clears the album art and camera pictures on the other tiles.
+- A speaker's tile with an album cover no longer keeps the processor busy while the window is open. Before, Prism redrew the window 30 times a second although nothing moved.
+- Switching pages and saving a tile are faster, most of all on a large grid. Only tiles that changed are drawn again.
 
 ## 1.9.2
 

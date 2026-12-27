@@ -1,6 +1,8 @@
+import math
+
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF
-from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap, QWheelEvent
+from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap, QWheelEvent
 
 from ui.constants import PAGE_INDICATOR_WIDTH, FOOTER_HEIGHT
 from ui.utils.glass_effect import draw_frosted_pill
@@ -96,7 +98,7 @@ def test_all_builtin_palettes_are_valid_hex():
 def test_border_effects_paint(qapp, name, progress):
     img = new_image()
     p = QPainter(img)
-    getattr(fx, name)(p, QRectF(10, 10, 140, 80), progress, width=2)
+    getattr(fx, name)(p, QRectF(10, 10, 140, 80), progress)
     p.end()
     assert alpha_count(img) > 0 or progress == 1.0
 
@@ -105,7 +107,7 @@ def test_border_effect_fades_out_near_end(qapp):
     def count(progress):
         img = new_image()
         p = QPainter(img)
-        fx.draw_rainbow_border(p, QRectF(10, 10, 140, 80), progress, width=3)
+        fx.draw_rainbow_border(p, QRectF(10, 10, 140, 80), progress)
         p.end()
         return sum(QColor.fromRgba(img.pixel(x, y)).alpha() for y in range(100) for x in range(160))
 
@@ -119,6 +121,58 @@ def test_border_effect_reactivates_inactive_painter(qapp):
     fx.draw_aurora_border(p, QRectF(10, 10, 140, 80), 0.3)
     assert alpha_count(img) > 0
     p.end()
+
+
+def border_picture(effect, progress, **kwargs):
+    img = new_image()
+    p = QPainter(img)
+    fx.draw_border(p, effect, QRectF(10, 10, 140, 80), progress, **kwargs)
+    p.end()
+    return img
+
+
+@pytest.mark.parametrize("window", [False, True])
+@pytest.mark.parametrize("effect", fx.BORDER_EFFECTS)
+def test_a_border_effect_answers_at_once_and_leaves_nothing(qapp, effect, window):
+    """A tile keeps drawing its last moment, so what is left at the end would stay there."""
+    assert alpha_count(border_picture(effect, 0.02, window=window)) > 0
+    assert alpha_count(border_picture(effect, 1.0, window=window)) == 0
+
+
+def test_an_unknown_border_effect_draws_nothing(qapp):
+    assert alpha_count(border_picture("None", 0.5)) == alpha_count(border_picture("Nope", 0.5)) == 0
+
+
+@pytest.mark.parametrize("effect", ["Shooting Star", "Silver Thread", "Lunar Halo"])
+def test_the_light_starts_where_the_tile_was_pressed(qapp, effect):
+    def sides(x):
+        img = border_picture(effect, 0.02, origin=QPointF(x, 50))
+        half = [[QColor.fromRgba(img.pixel(i, j)).alpha() for j in range(100)] for i in range(160)]
+        return sum(map(sum, half[:80])), sum(map(sum, half[80:]))
+
+    left, right = sides(20)
+    assert left > right
+    left, right = sides(140)
+    assert right > left
+
+
+@pytest.mark.parametrize("width,height", [(88, 78), (374, 78), (78, 166)])
+def test_the_light_keeps_its_speed_on_every_shape(width, height):
+    """The angles of the gradient are those of points at equal steps along the edge."""
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(-width / 2, -height / 2, width, height), 10, 10)
+    angles = fx._edge_angles(width, height, 10)
+    assert angles == sorted(angles) and (angles[0], angles[-1]) == (0.0, 1.0)
+    steps = []
+    for angle in angles[:-1]:  # where a line at this angle leaves the shape
+        far = QPointF(1000 * math.cos(angle * math.tau), 1000 * math.sin(angle * math.tau))
+        inside, outside = 0.0, 1.0
+        for _ in range(40):
+            middle = (inside + outside) / 2
+            inside, outside = (middle, outside) if path.contains(far * middle) else (inside, middle)
+        steps.append(far * inside)
+    lengths = [math.hypot((a - b).x(), (a - b).y()) for a, b in zip(steps, steps[1:], strict=False)]
+    assert max(lengths) == pytest.approx(min(lengths), rel=0.05)  # measured straight across the bends
 
 
 class FakeScreen:
@@ -310,17 +364,15 @@ def test_page_indicator_wheel_direction(pager):
     assert got == [-1, 1]
 
 
-def test_page_indicator_set_page_bounces_and_renders(pager):
+def test_page_indicator_set_page_settles_and_renders(pager):
     pager.set_page(2)
     assert pager._current_page == 2
-    pager.set_light_mode(True)
-    assert pager._is_light is True
     assert not pager.grab().isNull()
     pager.set_page_count(0)
     assert not pager.grab().isNull()
 
 
-@pytest.mark.parametrize("effect", ["None", "Rainbow", "Aurora Borealis", "Prism Shard", "Liquid Mercury"])
+@pytest.mark.parametrize("effect", ["None", *fx.BORDER_EFFECTS])
 def test_effect_combobox_modes(qtbot, effect):
     cb = EffectComboBox()
     qtbot.addWidget(cb)
@@ -328,7 +380,6 @@ def test_effect_combobox_modes(qtbot, effect):
     cb.set_effect(effect)
     animated = effect != "None"
     assert (cb.anim.state() == cb.anim.State.Running) is animated
-    assert (cb.display_timer.isActive()) is animated
     assert not cb.grab().isNull()
 
 
@@ -336,16 +387,15 @@ def test_effect_combobox_silent_update_hides_border(qtbot):
     cb = EffectComboBox()
     qtbot.addWidget(cb)
     cb.set_effect("Rainbow", animate=False)
-    assert cb.get_border_opacity() == 0.0
     assert cb.anim.state() != cb.anim.State.Running
 
 
-def test_effect_combobox_fades_out_then_stops(qtbot):
+def test_effect_combobox_plays_once(qtbot):
     cb = EffectComboBox()
     qtbot.addWidget(cb)
     cb.set_effect("Aurora Borealis")
     qtbot.waitUntil(lambda: cb.anim.state() != cb.anim.State.Running, timeout=5000)
-    assert cb.get_border_opacity() == 0.0
+    assert cb.get_border_progress() == 1.0
 
 
 def test_effect_combobox_switching_to_none_stops_everything(qtbot):
@@ -354,7 +404,6 @@ def test_effect_combobox_switching_to_none_stops_everything(qtbot):
     cb.set_effect("Rainbow")
     cb.set_effect("None")
     assert cb.anim.state() != cb.anim.State.Running
-    assert not cb.display_timer.isActive()
 
 
 def test_stable_rng_stays_in_range_and_is_reproducible():
@@ -405,3 +454,21 @@ def test_frosted_pill_without_art_uses_the_dark_fallback(qapp):
     finally:
         painter.end()
     assert color.alpha() == 220
+
+
+def test_classic_never_sees_an_effect_it_does_not_know():
+    """It would show Rainbow for it, and save that."""
+    appearance = {'border_effect': 'Prism Shard'}
+    fx.store_border(appearance, 'Shooting Star')
+    assert fx.chosen_border(appearance) == 'Shooting Star' and appearance['border_effect'] == 'Prism Shard'
+    appearance['border_effect'] = 'Rainbow'  # chosen in Classic, for Classic
+    assert fx.chosen_border(appearance) == 'Shooting Star'
+    fx.store_border(appearance, 'Aurora Borealis')
+    assert appearance == {'border_effect': 'Aurora Borealis'} and fx.chosen_border(appearance) == 'Aurora Borealis'
+    fresh = {}
+    fx.store_border(fresh, 'Fire Opal')
+    assert fresh['border_effect'] == 'Liquid Mercury'
+
+
+def test_an_effect_that_is_gone_falls_back():
+    assert fx.chosen_border({'border_effect': 'Rainbow', 'new_border_effect': 'Gone'}) == 'Rainbow'

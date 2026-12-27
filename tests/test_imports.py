@@ -46,7 +46,8 @@ def discover_modules():
             parts = list(rel.parts)
             if parts[-1] == "__init__":
                 parts = parts[:-1]
-            names.append(".".join(parts))
+            if parts[:2] != ["ui", "classic"]:  # only works with Classic chosen: see tests/ui/test_classic.py
+                names.append(".".join(parts))
     return names
 
 

@@ -4,7 +4,7 @@
 #define MyAppName "Prism Desktop"
 ; CI passes the version with /DMyAppVersion=<x>; local builds use this one.
 #ifndef MyAppVersion
-  #define MyAppVersion "1.9.2"
+  #define MyAppVersion "2.0"
 #endif
 #define MyAppPublisher "Lasse Lian"
 #define MyAppExeName "PrismDesktop.exe"

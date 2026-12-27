@@ -48,7 +48,6 @@ class NoticeCenter(QObject):
     SEEN_SECONDS = 1.5  # a toast on screen this long counts as read if the dashboard closes
     OPEN_DELAY_MS = 320  # let the dashboard's entrance animation land first
     NEXT_DELAY_MS = 90
-    SWAP_FADE_MS = 140
     DRAWER_WAIT_MS = 1500  # how long a notice waits for the dashboard to let the drawer open
 
     def __init__(self, dashboard: QWidget):
@@ -357,7 +356,7 @@ class NoticeCenter(QObject):
                 self._ride = None
                 self.drawer.animate_to(drawer_h)
                 self._place_in_drawer()
-                self.pill.fade_to(1.0, self.SWAP_FADE_MS, then=self._revealed)
+                self.pill.fade_to(1.0, then=self._revealed)
         else:
             self._mode = "float"
             self._ride = None
@@ -435,7 +434,7 @@ class NoticeCenter(QObject):
             return  # floating pill: leave() slides it away and `gone` pumps
         if self._queue and self._can_show():
             # More to come: keep the drawer out and swap in place.
-            self.pill.fade_to(0.0, self.SWAP_FADE_MS, then=self._swap_out_done)
+            self.pill.fade_to(0.0, then=self._swap_out_done)
         else:
             self.pill.claim_exit()
             self._close_drawer()

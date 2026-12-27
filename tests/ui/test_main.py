@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import runpy
 import sys
@@ -7,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtCore import QObject, QRect
+
+from ui.settings_widget import SettingsWidget
+from ui.theme_manager import ThemeManager
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +53,7 @@ class FakeDash:
         self.focus = []
         self.refreshed = 0
         self.toggled = []
+        self.raised = 0
         self.cache_applied = 0
         self._visible = False
         self.connect_screen = FakeConnectScreen()
@@ -82,6 +87,12 @@ class FakeDash:
 
     def toggle(self, geo):
         self.toggled.append(geo)
+
+    def is_open(self):
+        return self._visible
+
+    def bring_to_front(self):
+        self.raised += 1
 
     show_toast = show_confirm = lambda *a, **k: None
 
@@ -119,6 +130,8 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj.tray_manager = None
     obj._pin_lock = asyncio.Lock()
     obj._media_art_cache = {}
+    obj._forecast_times = {}
+    obj._history_times = {}
     obj._camera_cache = {}
     obj._image_pic_paths = {}
     obj._welcome_banner = None
@@ -216,6 +229,14 @@ def test_local_commands_route(app, monkeypatch):
     app._handle_local_command("assist")
     app._handle_local_command("bogus")
     assert calls == ["t", "a"]
+
+
+def test_show_in_the_tray_menu_never_closes_an_open_window(app):
+    app._show_dashboard()
+    assert len(app.dashboard.toggled) == 1
+    app.dashboard._visible = True
+    app._show_dashboard()
+    assert len(app.dashboard.toggled) == 1 and app.dashboard.raised == 1
 
 
 def test_toggle_dashboard_applies_camera_cache_only_when_hidden(app):
@@ -369,10 +390,25 @@ def test_click_blocked_for_unavailable_entities(clickable, entity, state, blocke
     assert (clickable.service_dispatcher.clicks == []) is blocked
 
 
-def test_blocked_label_falls_back_to_title_cased_entity_name(clickable):
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_slider_hears_when_its_command_is_answered(clickable, monkeypatch, fails):
+    heard = []
+
+    async def handle(config):
+        assert heard == []
+        if fails:
+            raise RuntimeError
+
+    monkeypatch.setattr(clickable, '_handle_button_click', handle)
+    with contextlib.suppress(RuntimeError):
+        run(clickable._click({'when_done': lambda: heard.append(1)}))
+    assert heard == [1]
+
+
+def test_blocked_label_falls_back_to_the_entity_name(clickable):
     clickable.ha_client = FakeClient({'state': 'unavailable'})
     run(clickable._handle_button_click({'entity_id': 'light.living_room'}))
-    assert clickable.toasts == ['Living Room']
+    assert clickable.toasts == ['Living room']
 
 
 @pytest.mark.parametrize(
@@ -398,7 +434,7 @@ def test_only_a_held_tile_can_unlock(clickable, monkeypatch, extra, state, sent)
     clickable.ha_client = FakeClient({'state': state})
     run(clickable._handle_button_click({'type': 'lock', 'entity_id': 'lock.front_door', **extra}))
     assert [c['action'] for c in clickable.service_dispatcher.clicks] == ([sent] if sent else [])
-    assert hints == ([] if sent else ['Front Door'])
+    assert hints == ([] if sent else ['Front door'])
 
 
 def test_lock_shortcut_does_nothing_when_the_state_cannot_be_read(clickable):
@@ -456,7 +492,12 @@ def test_reorder_replays_known_states_silently(app, monkeypatch):
 def test_clear_removes_only_tile_on_current_page(app):
     keep, drop, other_page = tile(0, 1), tile(0, 0), tile(0, 0, page=1)
     app.config['buttons'] = [keep, drop, other_page]
+    questions = []
+    app.dashboard.show_confirm = lambda message, on_confirm, **fields: questions.append((on_confirm, fields))
     app.on_clear_button_requested(0)
+    (on_confirm, fields) = questions.pop()
+    assert app.config['buttons'] == [keep, drop, other_page] and fields['destructive']  # asks first
+    on_confirm()
     assert app.config['buttons'] == [keep, other_page] and app.saved == 1
 
 
@@ -507,6 +548,69 @@ def test_state_change_routes_media_art_and_images(app, monkeypatch, main_mod):
     assert len(tasks) == 3
     assert app.dashboard.media == [('media_player.tv2', None)]
     assert app.dashboard.updates[-1] == ('sensor.t', False) and app.dashboard.updates[0][1] is True
+
+
+async def test_history_is_fetched_every_hour_for_the_tiles_that_show_it(app, monkeypatch, main_mod):
+    asked, shown, clock, answer = [], [], [1000.0], ([1.0, 2.0], False)
+
+    async def get_last_day(entity_id):
+        asked.append(entity_id)
+        return answer
+
+    app.ha_client = SimpleNamespace(get_last_day=get_last_day)
+    app.dashboard.set_history = lambda entity_id, history: shown.append((entity_id, history))
+    app.config['buttons'] = [
+        {'type': 'widget', 'entity_id': 'sensor.power', 'display_style': 'history'},
+        {'type': 'widget', 'entity_id': 'sensor.plain', 'display_style': 'bar'},
+    ]
+    tasks = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', tasks.append)
+    monkeypatch.setattr(main_mod.time, 'monotonic', lambda: clock[0])
+
+    async def update(after=0, entity_id='sensor.power'):
+        clock[0] += after
+        app.on_state_changed(entity_id, {'state': '5', 'attributes': {}})
+        while tasks:
+            await tasks.pop()
+        return len(asked)
+
+    assert await update(entity_id='sensor.plain') == 0
+    assert await update() == 1 and shown == [('sensor.power', answer)]
+    assert await update(after=main_mod.HISTORY_MAX_AGE - 1) == 1
+    answer = None  # the request fails: once more in a minute, not at every reading
+    assert await update(after=2) == 2 and await update(after=30) == 2 and len(shown) == 1
+    assert await update(after=31) == 3
+    monkeypatch.setattr(main_mod.ui, 'CLASSIC', True)
+    assert await update(after=2 * main_mod.HISTORY_MAX_AGE) == 3
+
+
+async def test_forecast_is_fetched_once_in_a_while(app, monkeypatch, main_mod):
+    asked, forecasts, clock = [], [{'condition': 'sunny'}], [1000.0]
+
+    async def get_weather_forecast(entity_id, kind):
+        asked.append(entity_id)
+        return forecasts
+
+    app.ha_client = SimpleNamespace(get_weather_forecast=get_weather_forecast)
+    app.dashboard.set_forecast = lambda entity_id, days: app.dashboard.updates.append((entity_id, days))
+    tasks = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', tasks.append)
+    monkeypatch.setattr(main_mod.time, 'monotonic', lambda: clock[0])
+
+    async def change(seconds_later):
+        clock[0] += seconds_later
+        app.on_state_changed('weather.home', {'state': 'sunny', 'attributes': {}})
+        while tasks:
+            await tasks.pop()
+
+    await change(0)
+    assert app.dashboard.updates[-1] == ('weather.home', forecasts)
+    await change(60)
+    assert len(asked) == 1
+    forecasts = []  # Home Assistant isn't ready
+    await change(main_mod.FORECAST_MAX_AGE)
+    await change(1)
+    assert len(asked) == 3  # so it was asked again at the next change
 
 
 async def _noop():
@@ -1035,6 +1139,15 @@ async def test_signing_in_connects_and_then_shows_the_walkthrough(signing_in):
     assert app.dashboard.connect_screen.hidden and app.welcomed == 1
 
 
+async def test_saving_settings_after_signing_in_keeps_the_sign_in(signing_in, qtbot):
+    app = signing_in
+    app.dashboard.settings_widget = settings = SettingsWidget(app.config, ThemeManager())
+    qtbot.addWidget(settings)
+    await app._sign_in('ha')
+    settings.save_settings()
+    assert app.config['home_assistant'] == {'url': 'http://ha:8123', 'token': 'long-lived'}
+
+
 @pytest.mark.parametrize("error,reason", [('timeout', 'timeout'), (None, 'failed')])
 async def test_a_failed_sign_in_says_why_and_changes_nothing(signing_in, main_mod, error, reason):
     app = signing_in
@@ -1068,3 +1181,17 @@ def test_connecting_keeps_the_grid_size_of_a_new_config(app):
     app.dashboard.set_cols, app.dashboard.set_rows = sizes.append, sizes.append
     app._apply_layout_settings()
     assert sizes == [2, 6]
+
+
+@pytest.mark.parametrize("answer,told", [(False, True), (None, False), (True, False)])
+def test_a_refused_action_is_said(app, monkeypatch, answer, told):
+    from ui import notifications
+
+    labels = []
+    monkeypatch.setattr(notifications, 'notify_action_failed', lambda d, label: labels.append(label))
+
+    async def action():
+        return answer
+
+    run(app._run_action(action(), {'entity_id': 'light.living_room'}))
+    assert labels == (['Living room'] if told else [])

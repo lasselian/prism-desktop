@@ -234,11 +234,20 @@ START = QRect(0, 0, 90, 80)
 
 def _overlay_cases():
     printer_state = {'state': 'printing', 'attributes': {}}
-    yield (
-        "dimmer",
-        lambda: ov.DimmerOverlay(),
-        lambda o: o.start_morph(START, TARGET, 40, "Lamp", color=QColor('#ffd700')),
-    )
+    modes = {'supported_color_modes': ['color_temp', 'hs'], 'color_mode': 'color_temp', 'color_temp_kelvin': 3000}
+    for name, tile_type, state in (
+        ("dimmer", 'switch', {'state': 'on', 'attributes': {'brightness': 102}}),
+        ("dimmer-colour", 'switch', {'state': 'on', 'attributes': {'brightness': 102, **modes}}),
+        ("dimmer-off", 'switch', {'state': 'off', 'attributes': {'supported_color_modes': ['rgb']}}),
+        ("dimmer-cover", 'curtain', {'state': 'open', 'attributes': {'current_position': 40}}),
+    ):
+        yield (
+            name,
+            lambda: ov.DimmerOverlay(),
+            lambda o, tile_type=tile_type, state=state: o.start_morph(
+                START, TARGET, state, "Lamp", tile_type=tile_type, color=QColor('#ffd700')
+            ),
+        )
     for mode in ('heat', 'cool', 'off'):
 
         def climate(o, mode=mode):
@@ -246,7 +255,7 @@ def _overlay_cases():
             o.start_morph(
                 START,
                 TARGET,
-                21.5,
+                (21.5,),
                 "Climate",
                 color=QColor('#ea4335'),
                 current_state={
@@ -263,12 +272,15 @@ def _overlay_cases():
 
         yield f"climate-{mode}", lambda: ov.ClimateOverlay(), climate
 
+    number = {'state': '3680', 'attributes': {'min': 0, 'max': 11000, 'step': 10, 'unit_of_measurement': 'W'}}
+    yield "number", lambda: ov.NumberOverlay(), lambda o: o.start_morph(START, TARGET, number, "Power", icon='x')
+
     def crowded_climate(o):
         o.configure_temperature_range(5, 35, 0.5, 'celsius')
         o.start_morph(
             START,
             TARGET,
-            21.5,
+            (21.5,),
             "Climate",
             current_state={
                 'state': 'dry',
@@ -287,14 +299,14 @@ def _overlay_cases():
         lambda: ov.PrinterOverlay(),
         lambda o: o.start_morph(START, TARGET, "Printer", color=QColor('#ff6d00'), current_state=printer_state),
     )
-    for variant in ("paused", "confirm", "hover", "narrow"):
+    for variant in ("paused", "confirm", "narrow"):
 
         def printer(o, variant=variant):
-            state = {'state': 'paused' if variant == 'paused' else 'printing', 'attributes': {}}
+            heat = {'hotend_actual': 215, 'hotend_target': 220, 'bed_actual': 60, 'progress': 42}
+            state = {'state': 'paused' if variant == 'paused' else 'printing', 'attributes': heat}
             target = QRect(0, 0, 200, 260) if variant == "narrow" else TARGET
             o.start_morph(START, target, "Printer", current_state=state)
             o._confirm_stop_mode = variant == "confirm"
-            o._hover_stop = o._hover_pause = variant == "hover"
 
         yield f"printer-{variant}", lambda: ov.PrinterOverlay(), printer
     yield (
@@ -303,10 +315,10 @@ def _overlay_cases():
         lambda o: o.start_morph(START, TARGET, {'state': 'sunny', 'attributes': {'temperature': 21}}, [], "Weather"),
     )
     forecasts = [
-        {'datetime': '2026-06-22T12:00:00+00:00', 'condition': 'rainy', 'temperature': 18, 'templow': 11},
-        {'datetime': '2026-06-23T12:00:00+00:00', 'condition': 'cloudy', 'temperature': 20},
+        {'datetime': '2036-06-22T12:00:00+00:00', 'condition': 'rainy', 'temperature': 18, 'templow': 11},
+        {'datetime': '2036-06-23T12:00:00+00:00', 'condition': 'cloudy', 'temperature': 20},
         {'datetime': 'not a date', 'condition': 'snowy', 'temperature': -2, 'templow': -7},
-        {'datetime': '2026-06-25T12:00:00+00:00', 'condition': 'sunny', 'temperature': 25, 'templow': 14},
+        {'datetime': '2036-06-25T12:00:00+00:00', 'condition': 'sunny', 'temperature': 25, 'templow': 14},
     ]
     for count in (2, 4):
         yield (

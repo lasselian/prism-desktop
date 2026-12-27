@@ -3,6 +3,8 @@ Theme Manager for Prism Desktop
 Handles light/dark/system theme switching with cross-platform integration.
 """
 
+import ctypes
+import os
 import platform
 import subprocess
 from PyQt6.QtWidgets import QApplication
@@ -140,3 +142,25 @@ def _macos_theme() -> str:
 
 
 _THEME_DETECTORS = {'Windows': _windows_theme, 'Linux': _linux_theme, 'Darwin': _macos_theme}
+
+
+def prefers_reduced_motion() -> bool:
+    """Whether animations are turned off in the system's own settings."""
+    system = platform.system()
+    if system == 'Windows':
+        SPI_GETCLIENTAREAANIMATION = 0x1042
+        shown = ctypes.c_int(1)  # stays 1 if the question fails
+        ctypes.windll.user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(shown), 0)
+        return not shown.value
+    if system == 'Darwin':
+        return (
+            _settings_output(['defaults', 'read', 'com.apple.universalaccess', 'reduceMotion']) or ''
+        ).strip() == '1'
+    # Only KDE's own answer when KDE is running: its setting stays behind when someone moves to another desktop.
+    on_kde = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+    for kreadconfig in ('kreadconfig6', 'kreadconfig5') if on_kde else ():
+        factor = _settings_output([kreadconfig, '--group', 'KDE', '--key', 'AnimationDurationFactor'])
+        if factor and factor.strip():
+            return factor.strip() == '0'
+    gnome = _settings_output(['gsettings', 'get', 'org.gnome.desktop.interface', 'enable-animations']) or ''
+    return gnome.strip() == 'false'

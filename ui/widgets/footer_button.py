@@ -22,12 +22,12 @@ class FooterButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Apply the shared glass edge effect using the footer's corner radius (4px)
+        # Apply the shared glass edge effect, with the corners of the button (Dimensions.RADIUS_SMALL)
         DashboardButtonPainter.draw_button_bevel_edge(
             painter,
             QRectF(self.rect()),
             intensity_modifier=0.25,
-            corner_radius=4,
+            corner_radius=6,
         )
 
         painter.end()

@@ -3,6 +3,7 @@ from PyQt6.QtCore import QRect
 from PyQt6.QtWidgets import QSystemTrayIcon
 
 from ui import tray_manager as tm_mod
+from ui.theme_manager import ThemeManager
 from ui.tray_manager import TrayManager
 
 
@@ -91,7 +92,8 @@ def test_menu_actions_emit_signals(qapp, monkeypatch):
     FakeTray.instances = []
     monkeypatch.setattr(tm_mod, 'QSystemTrayIcon', FakeTray)
     shown, quit_ = [], []
-    t = TrayManager(on_left_click=lambda: shown.append(1), on_quit=lambda: quit_.append(1))
+    t = TrayManager(on_quit=lambda: quit_.append(1))
+    t.signals.show_clicked.connect(lambda: shown.append(1))
     t.start()
     acts = [a for a in t._menu.actions() if not a.isSeparator()]
     acts[0].trigger()
@@ -159,5 +161,5 @@ def test_callbacks_wired_to_signals(qapp, qtbot):
 
 
 def test_menu_stylesheet_per_theme(qapp):
-    assert '#1e1e1e' in TrayManager(theme='dark')._menu_stylesheet()
-    assert '#d1d1d1' in TrayManager(theme='light')._menu_stylesheet()
+    assert ThemeManager.DARK_COLORS['base'] in TrayManager(theme='dark')._menu_stylesheet()
+    assert ThemeManager.LIGHT_COLORS['border'] in TrayManager(theme='light')._menu_stylesheet()

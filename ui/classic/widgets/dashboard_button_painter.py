@@ -1,0 +1,1502 @@
+import math
+import zlib
+from dataclasses import dataclass
+from datetime import datetime, timezone, timedelta
+from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QPropertyAnimation
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QBrush,
+    QLinearGradient,
+    QConicalGradient,
+    QRadialGradient,
+)
+from ui.icons import get_icon, get_mdi_font, Icons
+from core.utils import SYSTEM_FONT
+from core.localization_manager import t
+from core.temperature_utils import format_temperature
+from ui.visuals.background_generator import BackgroundGenerator
+
+_DEFAULT_SENSOR_COLOR = '#3c3c3c'
+
+
+class DashboardButtonPainter:
+    """Handles custom painting for DashboardButton."""
+
+    @staticmethod
+    def draw_bottom_bar(painter, rect, value, max_value, color, bar_height=4):
+        """Draw a horizontal fill bar at the bottom of a rect.
+
+        Reusable across entity types (3D printer progress, mower battery, etc.).
+
+        Args:
+            painter: Active QPainter instance.
+            rect: QRectF or QRect bounding the area.
+            value: Current fill value (e.g. progress or battery level).
+            max_value: Value that represents 100 % fill.
+            color: QColor for the filled portion.
+            bar_height: Pixel height of the bar (default 4).
+        """
+        if value <= 0 or max_value <= 0:
+            return
+        fraction = min(float(value) / float(max_value), 1.0)
+        bar_y = rect.y() + rect.height() - bar_height
+        fill_w = rect.width() * fraction
+        painter.fillRect(QRectF(rect.x(), bar_y, fill_w, bar_height), color)
+
+    @staticmethod
+    def draw_horizontal_bar_pill(
+        painter, rect, fraction, fill_color, track_color, text=None, font=None, text_color=None
+    ):
+        pill_rect = QRectF(rect)
+        radius = pill_rect.height() / 2.0
+
+        pill_path = QPainterPath()
+        pill_path.addRoundedRect(pill_rect, radius, radius)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track_color)
+        painter.drawPath(pill_path)
+
+        if fraction is not None:
+            frac = max(0.0, min(1.0, float(fraction)))
+            if frac > 0:
+                fill_w = pill_rect.width() * frac
+                fill_rect = QRectF(pill_rect.x(), pill_rect.y(), fill_w, pill_rect.height())
+                grad = QLinearGradient(0, fill_rect.bottom(), 0, fill_rect.top())
+                grad.setColorAt(0.0, fill_color)
+                lighter = QColor(fill_color)
+                lighter.setHsvF(
+                    lighter.hsvHueF(), max(0.0, lighter.hsvSaturationF() - 0.05), min(1.0, lighter.valueF() + 0.12)
+                )
+                grad.setColorAt(1.0, lighter)
+                painter.setClipPath(pill_path)
+                painter.setBrush(QBrush(grad))
+                painter.drawRect(fill_rect)
+                painter.setClipping(False)
+
+        if text:
+            painter.setPen(text_color)
+            painter.setFont(font)
+            painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, text)
+
+    @staticmethod
+    def _perimeter_path(rect, corner_r):
+        """Clockwise rounded-rect path starting at top-center (12 o'clock)."""
+        x0, y0, x1, y1 = rect.left(), rect.top(), rect.right(), rect.bottom()
+        cx = (x0 + x1) / 2.0
+        cr = corner_r
+        path = QPainterPath()
+        path.moveTo(cx, y0)
+        path.lineTo(x1 - cr, y0)
+        path.arcTo(x1 - 2 * cr, y0, 2 * cr, 2 * cr, 90, -90)
+        path.lineTo(x1, y1 - cr)
+        path.arcTo(x1 - 2 * cr, y1 - 2 * cr, 2 * cr, 2 * cr, 0, -90)
+        path.lineTo(x0 + cr, y1)
+        path.arcTo(x0, y1 - 2 * cr, 2 * cr, 2 * cr, 270, -90)
+        path.lineTo(x0, y0 + cr)
+        path.arcTo(x0, y0, 2 * cr, 2 * cr, 180, -90)
+        path.lineTo(cx, y0)
+        return path
+
+    @staticmethod
+    def draw_perimeter_progress(painter, rect, fraction, fill_color, track_color, thickness=3, offset=8):
+        """Draw a progress bar running around the button perimeter, inset by `offset` pixels."""
+        inset_rect = QRectF(rect).adjusted(offset, offset, -offset, -offset)
+        corner_r = max(8.0, 12.0 - offset)
+
+        path = DashboardButtonPainter._perimeter_path(inset_rect, corner_r)
+        total_len = path.length()
+        if total_len <= 0:
+            return
+
+        track_pen = QPen(track_color, thickness)
+        track_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        painter.setPen(track_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+
+        if fraction is None:
+            return
+        frac = max(0.0, min(1.0, float(fraction)))
+        if frac <= 0:
+            return
+
+        filled_len = frac * total_len
+        gap_len = max(0.001, total_len - filled_len)
+
+        grad = QLinearGradient(inset_rect.topLeft(), inset_rect.bottomLeft())
+        grad.setColorAt(0.0, fill_color)
+        lighter = QColor(fill_color)
+        lighter.setHsvF(
+            lighter.hsvHueF(),
+            max(0.0, lighter.hsvSaturationF() - 0.05),
+            min(1.0, lighter.valueF() + 0.12),
+        )
+        grad.setColorAt(1.0, lighter)
+
+        fill_pen = QPen(QBrush(grad), thickness)
+        fill_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        # setDashPattern values are in pen-width units, so divide by thickness
+        fill_pen.setDashPattern([filled_len / thickness, gap_len / thickness])
+        painter.setPen(fill_pen)
+        painter.drawPath(path)
+
+    @staticmethod
+    def draw_gauge_arc(painter, rect, fraction, fill_color, track_color, thickness=None):
+        arc_rect = QRectF(rect)
+        if thickness is None:
+            thickness = max(6.0, min(arc_rect.width(), arc_rect.height()) / 10.0)
+
+        inset = thickness / 2.0
+        arc_rect.adjust(inset, inset, -inset, -inset)
+
+        pen_track = QPen(track_color, thickness)
+        pen_track.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen_track)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(arc_rect, 0, 180 * 16)
+
+        if fraction is not None:
+            frac = max(0.0, min(1.0, float(fraction)))
+            if frac > 0:
+                grad = QLinearGradient(0, arc_rect.bottom(), 0, arc_rect.top())
+                grad.setColorAt(0.0, fill_color)
+                lighter = QColor(fill_color)
+                lighter.setHsvF(
+                    lighter.hsvHueF(), max(0.0, lighter.hsvSaturationF() - 0.05), min(1.0, lighter.valueF() + 0.12)
+                )
+                grad.setColorAt(1.0, lighter)
+                pen_fill = QPen(QBrush(grad), thickness)
+                pen_fill.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen_fill)
+                painter.drawArc(arc_rect, 180 * 16, -int(180 * 16 * frac))
+
+    @staticmethod
+    def _paint_lock_hold_ring(button):
+        """Amber ring traced around the border while a lock's unlock-hold is in progress."""
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        DashboardButtonPainter.draw_perimeter_progress(
+            painter,
+            QRectF(button.rect()),
+            fraction=button._lock_hold_progress,
+            fill_color=QColor('#F2A600'),
+            track_color=QColor(255, 255, 255, 30),
+            thickness=3,
+            offset=6,
+        )
+        painter.end()
+
+    @staticmethod
+    def paint(button, event):
+        """Main paint method."""
+        cls = DashboardButtonPainter
+        btn_type = button.config.get('type')
+        cls._paint_type_content(button, btn_type)
+        cls._paint_feedback(button, btn_type)
+        if not button.config:
+            cls._paint_empty_slot(button)
+        if button._resize_handle_opacity > 0.01:
+            cls._paint_resize_handle(button)
+        cls._paint_bevel(button, btn_type)
+
+    @staticmethod
+    def _paint_type_content(button, btn_type):
+        """What only some tile types draw themselves."""
+        cls = DashboardButtonPainter
+        if btn_type == 'lock':
+            if getattr(button, '_lock_hold_progress', 0.0) > 0.0:
+                cls._paint_lock_hold_ring(button)  # hold-to-unlock progress
+        elif button.offline:
+            return  # the labels say so; anything drawn here would be out of date
+        elif btn_type == 'media_player':
+            cls._paint_media_player(button)
+        elif btn_type == '3d_printer':
+            cls._paint_3d_printer(button)
+        elif btn_type == 'sun':
+            cls._draw_sun_button(button)
+        elif btn_type == 'widget' and button.config.get('display_style') in ('gauge', 'bar', 'perimeter'):
+            cls._paint_widget_sensor(button)
+        elif btn_type == 'camera':
+            cls._paint_camera(button)
+
+    @staticmethod
+    def _paint_camera(button):
+        """The latest camera frame, cropped to fill the tile, and the label pill over it."""
+        cached = getattr(button, '_cached_display_pixmap', None)
+        has_cached = bool(cached) and not cached.isNull()
+        raw = getattr(button, '_last_camera_pixmap', None)
+        # Without the cached rounded frame (first frame, or a resize race), scale the raw one.
+        crop = None if has_cached or not raw else _cover_crop(raw, button.width(), button.height())
+
+        if has_cached or crop:
+            painter = QPainter(button)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(button.rect()), 12, 12)
+            painter.setClipPath(path)  # also for the edge effects
+            if has_cached:
+                painter.drawPixmap(0, 0, cached)
+            else:
+                scaled, x, y = crop
+                painter.drawPixmap(0, 0, scaled, x, y, button.width(), button.height())
+            DashboardButtonPainter.draw_image_edge_effects(painter, QRectF(button.rect()), is_top_clamped=False)
+            painter.end()
+
+        label = button.config.get('label')
+        if label:
+            if has_cached:
+                bg_pix, x_off, y_off = cached, 0, 0
+            else:
+                bg_pix, x_off, y_off = crop or (None, 0, 0)
+            painter = QPainter(button)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            DashboardButtonPainter._draw_pill_label(painter, button.rect(), label, bg_pix, x_off, y_off)
+            painter.end()
+
+    @staticmethod
+    def _paint_feedback(button, btn_type):
+        """Transient overlays: script pulse, border animation, input_number blink and arrows, refresh dot."""
+        cls = DashboardButtonPainter
+        if button._pulse_opacity > 0.01:
+            cls._paint_pulse(button)
+        # Only draw special border if animating or if progress > 0
+        if button.anim.state() == QPropertyAnimation.State.Running or button._anim_progress > 0.0:
+            cls._paint_border_animation(button)
+        if btn_type == 'input_number':
+            if getattr(button, '_input_blink_opacity', 0.0) > 0.01:
+                cls._paint_input_blink(button)
+            if getattr(button, '_arrow_opacity', 0.0) > 0.01:
+                cls._paint_input_arrows(button)
+        # The opt-in refresh indicator comes last, so a full-tile flash at the
+        # same moment (script pulse, input_number blink) never hides the dot.
+        if getattr(button, '_refresh_flash_opacity', 0.0) > 0.01:
+            cls._paint_refresh_indicator(button)
+
+    @staticmethod
+    def _paint_bevel(button, btn_type):
+        """A subtle edge lip on every configured tile, so it reads as a glass/plastic tile."""
+        if not button.config or btn_type == 'forbidden' or button.offline:
+            return
+        if getattr(button, 'button_style', 'Gradient') != 'Gradient':
+            return
+        is_light = button.theme_manager and button.theme_manager.get_effective_theme() == 'light'
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        DashboardButtonPainter.draw_button_bevel_edge(
+            painter, QRectF(button.rect()), intensity_modifier=0.25, is_light=is_light
+        )
+        painter.end()
+
+    @staticmethod
+    def _paint_media_player(button):
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = button.rect()
+        w, h = rect.width(), rect.height()
+        is_huge = button.span_x >= 2 and button.span_y >= 2
+        accent = _media_accent(button)
+
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), 12, 12)
+        painter.setClipPath(clip_path)
+
+        # Album art fills every size but 1x1 (when enabled); else a generated light field.
+        has_art = button._album_art and not button._album_art.isNull()
+        art = None
+        if (button.span_x >= 2 or button.span_y >= 2) and has_art and button.config.get('show_album_art', True):
+            art = _cover_crop(button._album_art, w, h)
+            scaled, x_off, y_off = art
+            painter.drawPixmap(0, 0, scaled, x_off, y_off, w, h)
+            _fill_bottom_gradient(painter, rect, accent, 255)
+        else:
+            _draw_media_background(painter, button, rect, accent)
+
+        label = button.config.get('label')
+        if is_huge and label:
+            # With art, the frosted pill samples the part of the art behind it.
+            DashboardButtonPainter._draw_pill_label(painter, rect, label, *(art or ()))
+
+        play_icon = _media_play_icon(button._state)
+        painter.setPen(QColor("white"))
+        if is_huge:
+            # Transport controls across the middle, the song in a pill at the bottom
+            _draw_transport_row(painter, w, h // 2 - 20, 40, play_icon, 30)
+            attrs = (button._media_state or {}).get('attributes', {})
+            _draw_song_pill(painter, w, h, attrs.get('media_title', ''), attrs.get('media_artist', ''), art)
+        elif button.span_y >= 2:
+            # 1x2: play/pause in the upper half, previous | next below
+            painter.setFont(get_mdi_font(30))
+            painter.drawText(QRect(0, 0, w, h // 2), Qt.AlignmentFlag.AlignCenter, play_icon)
+            painter.setFont(get_mdi_font(24))
+            ctrl_y, ctrl_h = h // 2 + 8, h // 2 - 8
+            painter.drawText(QRect(0, ctrl_y, w // 2, ctrl_h), Qt.AlignmentFlag.AlignCenter, Icons.PREVIOUS)
+            painter.drawText(QRect(w // 2, ctrl_y, w // 2, ctrl_h), Qt.AlignmentFlag.AlignCenter, Icons.NEXT)
+        elif button.span_x >= 2:
+            _draw_transport_row(painter, w, 0, h, play_icon, 28)  # 2x1
+        else:
+            painter.setFont(get_mdi_font(28))  # 1x1: play/pause only
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, play_icon)
+        painter.end()
+
+    @staticmethod
+    def _paint_widget_sensor(button):
+        style = button.config.get('display_style')
+        if style not in ('gauge', 'bar', 'perimeter'):
+            return
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = button.rect()
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), 12, 12)
+        painter.setClipPath(clip_path)
+
+        colors = _sensor_colors(button)
+        fraction = getattr(button, '_sensor_fraction', None)
+        text = getattr(button, '_sensor_text', '') or ''
+        if style == 'bar':
+            _paint_sensor_bar(painter, button, rect, fraction, text, colors)
+        elif style == 'gauge':
+            _paint_sensor_gauge(painter, button, rect, getattr(button, '_gauge_fraction', fraction), text, colors)
+        else:
+            fill, _, track = colors
+            DashboardButtonPainter.draw_perimeter_progress(
+                painter,
+                QRectF(rect),
+                fraction=getattr(button, '_perimeter_fraction', fraction),
+                fill_color=fill,
+                track_color=track,
+            )
+        painter.end()
+
+    @staticmethod
+    def _paint_3d_printer(button):
+        view = _printer_view(button)
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if button.span_x >= 2 and button.span_y >= 2:
+            _paint_printer_huge(painter, button, view)
+        elif button.span_x >= 2:
+            _paint_printer_wide(painter, button, view)
+        elif button.span_y >= 2:
+            _paint_printer_tall(painter, button, view)
+        else:
+            _paint_printer_compact(painter, button, view)
+        painter.end()
+
+    @staticmethod
+    def _paint_pulse(button):
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Use custom color or accent
+        c = QColor("#0078d4")
+        if button.theme_manager:
+            colors = button.theme_manager.get_colors()
+            c = QColor(colors.get('accent', '#0078d4'))
+
+        # Allow custom color override
+        if button.config and 'color' in button.config:
+            c = QColor(button.config['color'])
+
+        c.setAlphaF(button._pulse_opacity)
+
+        # Draw rounded rect overlay
+        painter.setBrush(QBrush(c))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(QRectF(button.rect()), 12, 12)
+        painter.end()
+
+    @staticmethod
+    def _paint_refresh_indicator(button):
+        """Small corner dot marking a live push from Home Assistant (opt-in).
+
+        Deliberately ignores the tile's accent/custom color: unlike the
+        script pulse (a full-tile wash, where matching the tile's color
+        looks intentional), this dot has to stand out *against* the tile —
+        including tiles whose custom color equals the theme accent, where a
+        same-colored dot would be invisible. A white fill with a dark
+        outline reads on light and dark tiles alike.
+        """
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        opacity = button._refresh_flash_opacity
+        radius = 3.5
+        margin = 8.0
+        cx = button.rect().width() - margin - radius
+        cy = margin + radius
+        center = QPointF(cx, cy)
+
+        outline = QColor(0, 0, 0)
+        outline.setAlphaF(0.35 * opacity)
+        pen = QPen(outline)
+        pen.setWidthF(1.2)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(center, radius + 0.6, radius + 0.6)
+
+        fill = QColor(255, 255, 255)
+        fill.setAlphaF(opacity)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(fill))
+        painter.drawEllipse(center, radius, radius)
+
+        painter.end()
+
+    @staticmethod
+    def _paint_input_blink(button):
+        """Draw a quick white flash over the button when value changes."""
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        c = QColor(255, 255, 255)
+        c.setAlphaF(button._input_blink_opacity)
+
+        painter.setBrush(QBrush(c))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(QRectF(button.rect()), 12, 12)
+        painter.end()
+
+    @staticmethod
+    def _paint_input_arrows(button):
+        """Draw minimalist up/down arrows on hover."""
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Determine color based on theme
+        if button.theme_manager:
+            colors = button.theme_manager.get_colors()
+            base_text = colors.get('text', '#ffffff')
+            is_light = base_text == '#1e1e1e'
+            c = QColor(0, 0, 0) if is_light else QColor(255, 255, 255)
+        else:
+            c = QColor(255, 255, 255)
+
+        c.setAlphaF(getattr(button, '_arrow_opacity', 0.0) * 0.6)
+        painter.setPen(c)
+        rect = button.rect()
+        w, h = rect.width(), rect.height()
+
+        if button.span_y == 1:
+            if button.span_x == 1:
+                # No arrows for 1x1 layout - relies purely on drag
+                pass
+            else:
+                # Left and right vertical centers
+                font_size = 20 if button.span_x == 1 else 24
+                painter.setFont(get_mdi_font(font_size))
+
+                padding = 12
+                left_rect = QRectF(padding, 0, w * 0.25, h)
+                painter.drawText(
+                    left_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, Icons.CHEVRON_LEFT
+                )
+
+                right_rect = QRectF(w * 0.75 - padding, 0, w * 0.25, h)
+                painter.drawText(
+                    right_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, Icons.CHEVRON_RIGHT
+                )
+        else:
+            painter.setFont(get_mdi_font(24))
+
+            # Top quarter for Up Arrow
+            up_rect = QRectF(0, 8, w, h * 0.25)
+            painter.drawText(up_rect, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignTop, Icons.CHEVRON_UP)
+
+            # Bottom quarter for Down Arrow
+            down_rect = QRectF(0, h * 0.75 - 8, w, h * 0.25)
+            painter.drawText(down_rect, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignBottom, Icons.CHEVRON_DOWN)
+
+        painter.end()
+
+    @staticmethod
+    def _paint_border_animation(button):
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Interactive 'Press' feedback
+        speed = 0.9 if button._border_effect == 'Prism Shard' else 1.5
+        if button._border_effect == 'Liquid Mercury':
+            speed = 1.2
+        angle = button._anim_progress * 360.0 * speed
+
+        opacity = 1.0
+        if button._anim_progress > 0.8:
+            opacity = (1.0 - button._anim_progress) / 0.2
+
+        opacity = max(0.0, opacity)
+
+        painter.setOpacity(opacity)
+        rect = button.rect().adjusted(1, 1, -1, -1)
+
+        if button._border_effect == 'Rainbow':
+            DashboardButtonPainter.draw_rainbow_border(painter, rect, angle)
+        elif button._border_effect == 'Aurora Borealis':
+            DashboardButtonPainter.draw_aurora_border(painter, rect, angle)
+        elif button._border_effect == 'Prism Shard':
+            DashboardButtonPainter.draw_prism_shard_border(painter, rect, angle)
+        elif button._border_effect == 'Liquid Mercury':
+            DashboardButtonPainter.draw_liquid_mercury_border(painter, rect, angle)
+        painter.end()
+
+    @staticmethod
+    def _paint_empty_slot(button):
+        # Dashed border for empty slots (drawn over stylesheet bg)
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = button.rect().adjusted(1, 1, -1, -1)
+
+        # Theme-aware border color
+        is_light = button.theme_manager and button.theme_manager.get_effective_theme() == 'light'
+        border_color = QColor("#c0c0c0") if is_light else QColor("#555555")
+
+        if not hasattr(button, '_dashed_pen') or getattr(button, '_dashed_pen_light', None) != is_light:
+            button._dashed_pen = QPen(border_color)
+            button._dashed_pen.setStyle(Qt.PenStyle.DashLine)
+            button._dashed_pen.setWidth(2)
+            button._dashed_pen_light = is_light
+
+        painter.setPen(button._dashed_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 10, 10)
+
+        painter.end()
+
+    @staticmethod
+    def _paint_resize_handle(button):
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        painter.setOpacity(button._resize_handle_opacity)
+
+        # Bottom-right corner
+        r = button.rect()
+        radius = 12  # Match button border radius
+        handle_size = 28  # Bigger handle
+
+        path = QPainterPath()
+
+        # 1. Start on bottom edge, left of corner
+        path.moveTo(r.right() - handle_size, r.bottom())
+
+        # 2. Outer Edge: Follow the button's rounded corner exactly
+        corner_rect = QRectF(r.right() - 2 * radius, r.bottom() - 2 * radius, 2 * radius, 2 * radius)
+
+        path.lineTo(r.right() - radius, r.bottom())  # Line to start of arc
+        path.arcTo(corner_rect, 270, 90)  # The corner itself
+        path.lineTo(r.right(), r.bottom() - handle_size)  # Line to handle top
+
+        # 3. Inner Edge: Curve inward back to start
+        path.quadTo(r.right() - 4, r.bottom() - 4, r.right() - handle_size, r.bottom())
+
+        path.closeSubpath()
+
+        # Glass Style
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        # Gradient for glass/shiny look
+        grad = QLinearGradient(QPointF(r.right() - handle_size, r.bottom() - handle_size), QPointF(r.bottomRight()))
+        grad.setColorAt(0.0, QColor(255, 255, 255, 120))  # Start brighter
+        grad.setColorAt(1.0, QColor(255, 255, 255, 10))  # Fade out
+
+        painter.setBrush(QBrush(grad))
+        painter.drawPath(path)
+
+        # Accent line (Inner Edge only) for sharpness
+        pen = QPen(QColor(255, 255, 255, 70))
+        pen.setWidthF(2.0)
+        painter.strokePath(path, pen)
+        painter.end()
+
+    @staticmethod
+    def _draw_pill_label(
+        painter,
+        rect,
+        label,
+        background_pixmap=None,
+        x_off=0,
+        y_off=0,
+        position='top-center',
+        forced_bg_color=None,
+        forced_text_color=None,
+        force_dark=False,
+    ):
+        """Draws a pill label (frosted glass by default, or solid if colors provided)."""
+        if not label:
+            return
+
+        # Calculate Pill Geometry
+        if position == 'top-right':
+            font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
+            old_font = painter.font()
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+
+            text_w = fm.horizontalAdvance(label.upper())
+            painter.setFont(old_font)  # restore
+
+            pill_w = max(48, text_w + 24)
+            pill_h = 28
+            pill_x = rect.width() - pill_w - 12
+            pill_y = 12
+        elif position == 'top-left':
+            font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
+            old_font = painter.font()
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+
+            text_w = fm.horizontalAdvance(label.upper())
+            painter.setFont(old_font)  # restore
+
+            pill_w = max(48, text_w + 24)
+            pill_h = 28
+            pill_x = 12
+            pill_y = 12
+        else:  # top-center (Upper Third)
+            font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
+            old_font = painter.font()
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+
+            text_w = fm.horizontalAdvance(label.upper())
+            painter.setFont(old_font)  # restore
+
+            pill_w = min(rect.width() * 0.9, max(48, text_w + 24))  # Max width constraint
+            pill_h = 28
+            pill_x = (rect.width() - pill_w) / 2
+            pill_y = rect.height() * 0.15  # 15% from top
+
+        pill_rect = QRectF(pill_x, pill_y, pill_w, pill_h)
+
+        if forced_bg_color:
+            # Draw solid pill
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(forced_bg_color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(pill_rect, 14, 14)
+            painter.restore()
+            text_color = forced_text_color or QColor("white")
+        else:
+            # Draw the frosted background and auto-magically get the correct text color contrast
+            from ui.utils.glass_effect import draw_frosted_pill
+
+            text_color = draw_frosted_pill(
+                painter,
+                pill_rect,
+                background_pixmap=background_pixmap,
+                bg_x_offset=x_off,
+                bg_y_offset=y_off,
+                force_dark=force_dark,
+            )
+
+        font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(text_color)
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label.upper())
+
+    @staticmethod
+    def draw_rainbow_border(painter, rect, angle):
+        colors = ["#4285F4", "#EA4335", "#FBBC05", "#34A853", "#4285F4"]
+        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
+
+    @staticmethod
+    def draw_aurora_border(painter, rect, angle):
+        colors = ["#00C896", "#0078FF", "#8C00FF", "#0078FF", "#00C896"]
+        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
+
+    @staticmethod
+    def draw_prism_shard_border(painter, rect, angle):
+        # Muted jewel tones for a less "neon" look
+        colors = ["#26C6DA", "#EC407A", "#FFCA28", "#CFD8DC", "#26C6DA"]
+        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
+
+    @staticmethod
+    def draw_liquid_mercury_border(painter, rect, angle):
+        # Gunmetal Chrome: Darker, more sophisticated palette
+        colors = ["#37474F", "#78909C", "#CFD8DC", "#ECEFF1", "#CFD8DC", "#78909C", "#37474F"]
+        DashboardButtonPainter.draw_gradient_border(painter, rect, angle, colors)
+
+    @staticmethod
+    def draw_gradient_border(painter, rect, angle, colors):
+        """Draw a conical gradient border."""
+        gradient = QConicalGradient(QPointF(rect.center()), angle)
+
+        for i, color in enumerate(colors):
+            gradient.setColorAt(i / (len(colors) - 1), QColor(color))
+
+        pen = QPen()
+        pen.setWidth(2)
+        pen.setBrush(QBrush(gradient))
+
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 9, 9)
+
+    @staticmethod
+    def draw_image_edge_effects(painter, rect, is_top_clamped=False, is_light=False, corner_radius=12):
+        """Draws a soft inner vignette shadow and a bright top-left specular highlight to make camera feeds look like physical glass rather than hard stickers."""
+        painter.save()
+
+        # 1. Inner Vignette — clipped to rounded rect so Multiply mode doesn't
+        #    bleed into transparent widget corners and create a visible dark box
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, corner_radius, corner_radius)
+        painter.setClipPath(clip)
+
+        center = rect.center()
+        radius = max(rect.width(), rect.height()) / 1.5
+
+        grad = QRadialGradient(center, radius)
+        grad.setColorAt(0.7, QColor(0, 0, 0, 0))  # Transparent core
+        grad.setColorAt(1.0, QColor(0, 0, 0, 100))  # Darkened exterior edges
+
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+        painter.fillRect(rect, grad)
+
+        # Restore for the highlight pass
+        painter.setClipping(False)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        # 2. Specular Glass Highlight & Perimeter
+        DashboardButtonPainter.draw_button_bevel_edge(
+            painter,
+            rect,
+            intensity_modifier=1.3,
+            is_top_clamped=is_top_clamped,
+            is_light=is_light,
+            corner_radius=corner_radius,
+        )
+
+        painter.restore()
+
+    @staticmethod
+    def draw_button_bevel_edge(
+        painter, rect, intensity_modifier=1.0, is_top_clamped=False, corner_radius=11, is_light=False
+    ):
+        """Draws a top-left specular highlight and perimeter outline to give buttons physical depth."""
+        painter.save()
+
+        line_rect = QRectF(rect)
+
+        def make_path(adj_rect, r):
+            p = QPainterPath()
+            if is_top_clamped:
+                p.moveTo(adj_rect.bottomLeft())
+                p.lineTo(adj_rect.left(), adj_rect.top() + r)
+                p.arcTo(adj_rect.left(), adj_rect.top(), r * 2, r * 2, 180, -90)
+                p.lineTo(adj_rect.right() - r, adj_rect.top())
+                p.arcTo(adj_rect.right() - r * 2, adj_rect.top(), r * 2, r * 2, 90, -90)
+                p.lineTo(adj_rect.bottomRight())
+                p.closeSubpath()
+            else:
+                p.addRoundedRect(adj_rect, r, r)
+            return p
+
+        if is_light:
+            # Light mode: skip white highlight (invisible), just draw a visible dark perimeter
+            perimeter_pen = QPen(QColor(0, 0, 0, 28))
+            perimeter_pen.setWidthF(1.0)
+            painter.setPen(perimeter_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(make_path(line_rect.adjusted(0.5, 0.5, -0.5, -0.5), corner_radius + 0.5))
+        else:
+            # Dark mode: white top-left highlight gradient + subtle white perimeter
+            highlight_grad = QLinearGradient(line_rect.topLeft(), line_rect.topRight())
+            alpha_start = min(255, int(45 * intensity_modifier))
+            alpha_mid = min(255, int(15 * intensity_modifier))
+            highlight_grad.setColorAt(0.0, QColor(255, 255, 255, alpha_start))
+            highlight_grad.setColorAt(0.4, QColor(255, 255, 255, alpha_mid))
+            highlight_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+
+            pen = QPen(QBrush(highlight_grad), 2.0)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(make_path(line_rect.adjusted(1, 1, -1, -1), corner_radius))
+
+            perimeter_alpha = min(255, int(15 * intensity_modifier))
+            perimeter_pen = QPen(QColor(255, 255, 255, perimeter_alpha))
+            perimeter_pen.setWidthF(1.0)
+            painter.setPen(perimeter_pen)
+            painter.drawPath(make_path(line_rect.adjusted(0.5, 0.5, -0.5, -0.5), corner_radius + 0.5))
+
+        painter.restore()
+
+    @staticmethod
+    def _draw_sun_button(button):
+        """Draw the sun entity as a gauge arc (sensor-style) with the sun/moon travelling along it."""
+        painter = QPainter(button)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(button.rect())
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(rect.adjusted(1, 1, -1, -1), 12, 12)
+        painter.setClipPath(clip_path)
+
+        is_light, text_color = _sun_theme(button)
+
+        above = getattr(button, 'sun_state', 'unknown') == 'above_horizon'
+        rising_str = getattr(button, 'sun_next_rising', None)
+        setting_str = getattr(button, 'sun_next_setting', None)
+
+        arc_x, arc_y, arc_size = _sun_arc_geometry(button, rect)
+        track_color = QColor(0, 0, 0, 80) if is_light else QColor(255, 255, 255, 65)
+        arc_rect = _draw_sun_track(painter, QRectF(arc_x, arc_y, arc_size, arc_size), track_color)
+
+        phase = getattr(button, 'sun_pulse_phase', 0.0)
+        pulse = (1.0 + math.sin(phase * 2.0 * math.pi)) / 2.0
+        entry = getattr(button, '_sun_entry_fraction', 1.0)
+        if above:
+            ratio = _day_fraction(rising_str, setting_str)
+            if ratio is not None:
+                _draw_sun_dot(painter, arc_rect, ratio * entry, pulse)
+        else:
+            ratio = _night_fraction(rising_str, setting_str)
+            if ratio is not None:
+                _draw_moon(painter, arc_rect, ratio * entry, pulse)
+
+        time_str = _sun_time_remaining(setting_str if above else rising_str)
+        if time_str and button.span_x >= 2:
+            context = t("sun.until_sunset") if above else t("sun.until_sunrise")
+            _draw_sun_countdown_beside(painter, rect, arc_x + arc_size + 4, time_str, context, text_color)
+        elif time_str:
+            # Below the arc, without the "until sunset" line: there is no room
+            baseline_y = arc_y + arc_size / 2
+            painter.setFont(QFont(SYSTEM_FONT, 11))
+            painter.setPen(text_color)
+            painter.drawText(
+                QRectF(rect.x(), baseline_y + 2, rect.width(), rect.y() + rect.height() - baseline_y - 2),
+                Qt.AlignmentFlag.AlignCenter,
+                time_str,
+            )
+        painter.end()
+
+
+def _cover_crop(pixmap, width: int, height: int):
+    """(scaled, x, y): pixmap scaled to cover width x height, and the offsets that centre the crop."""
+    scaled = pixmap.scaled(
+        width, height, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+    )
+    return scaled, (scaled.width() - width) // 2, (scaled.height() - height) // 2
+
+
+# ── 3D printer tile ──
+
+
+@dataclass
+class _PrinterView:
+    """What a 3D printer tile shows, gathered from its several entities."""
+
+    state: str  # lower case: printing, paused, operational, ...
+    text_color: QColor
+    dim_text_color: QColor
+    accent: QColor
+    camera: object = None  # QPixmap or None
+    nozzle: str = "--"
+    bed: str = "--"
+    progress: float = 0.0
+
+    @property
+    def title(self) -> str:
+        return self.state.capitalize()
+
+    @property
+    def offline(self) -> bool:
+        return self.state in ("off", "unavailable")
+
+
+def _printer_accent(state: str) -> QColor:
+    if state in ('printing', 'heating'):
+        return QColor('#34A853')  # green
+    if state == 'paused':
+        return QColor('#FBBC05')  # yellow
+    if 'error' in state or state == 'offline':
+        return QColor('#EA4335')  # red
+    return QColor('#4285F4')  # blue: idle/operational
+
+
+def _printer_view(button) -> _PrinterView:
+    state = button._state.lower()
+    if button.theme_manager:
+        text_color = QColor(button.theme_manager.get_colors().get('text', '#e0e0e0'))
+        dim_text_color = text_color.darker(150)
+    else:
+        text_color, dim_text_color = QColor('#e0e0e0'), QColor('#aaaaaa')
+    view = _PrinterView(state, text_color, dim_text_color, _printer_accent(state))
+
+    # A tile binds one entity, so the printer's other entities come from the dashboard.
+    states = getattr(button.window(), '_entity_states', None)
+    if states is None:
+        return view
+    cached = getattr(button, '_cached_display_pixmap', None)
+    if cached and not cached.isNull():
+        view.camera = cached
+    elif getattr(button, '_last_camera_pixmap', None):
+        view.camera = button._last_camera_pixmap
+
+    cfg = button.config
+    view.progress = _printer_progress(cfg, states)
+    show_targets = button.span_x > 3
+    pref = getattr(button, 'temperature_unit_preference', None)
+    nozzle = states.get(cfg.get('printer_nozzle_entity'), {})
+    nozzle_unit = nozzle.get('attributes', {}).get('unit_of_measurement')
+    view.nozzle = _temperature_pair(
+        nozzle.get('state', '--'),
+        states.get(cfg.get('printer_nozzle_target_entity'), {}).get('state'),
+        nozzle_unit,
+        pref,
+        show_targets,
+    )
+    bed = states.get(cfg.get('printer_bed_entity'), {})
+    view.bed = _temperature_pair(
+        bed.get('state', '--'),
+        states.get(cfg.get('printer_bed_target_entity'), {}).get('state'),
+        bed.get('attributes', {}).get('unit_of_measurement') or nozzle_unit,
+        pref,
+        show_targets,
+    )
+    return view
+
+
+def _printer_progress(cfg: dict, states: dict) -> float:
+    """Percent done: the dedicated progress entity, else common attributes on the state entity."""
+    prog_entity = cfg.get('printer_progress_entity')
+    if prog_entity:
+        progress = states.get(prog_entity, {}).get('state', 0)
+    else:
+        attrs = states.get(cfg.get('printer_state_entity'), {}).get('attributes', {})
+        progress = attrs.get('progress', attrs.get('job_percentage', 0))
+    try:
+        return float(progress)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _temperature_pair(actual, target, unit, pref, show_target: bool) -> str:
+    """'215°' or, when there is room and a target, '215°/220°'."""
+
+    def fmt(value):
+        return format_temperature(value, unit, pref, precision=0, fallback="--")
+
+    if actual == '--':
+        return "--"
+    try:
+        value = float(actual)
+        if show_target and target and target != 'unknown':
+            return f"{fmt(value)}/{fmt(float(target))}"
+        return fmt(value)
+    except (TypeError, ValueError):
+        return fmt(actual)
+
+
+def _paint_printer_huge(painter, button, view: _PrinterView):
+    """2x2+: the camera feed fills the card; pills float over it."""
+    rect = button.rect()
+    w, h = rect.width(), rect.height()
+    cam_rect = QRectF(0, 0, w, h)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(rect), 12, 12)
+    painter.setClipPath(path)
+
+    bg = _draw_printer_camera(painter, button, view.camera, cam_rect)
+    if not view.offline:
+        DashboardButtonPainter._draw_pill_label(
+            painter, cam_rect, f"{view.progress:.0f}%", *bg, position='top-right', force_dark=True
+        )
+    if button.span_x > 2 or button.span_y > 2:
+        name = button.config.get("label", button.config.get("name", "3D Printer"))
+        DashboardButtonPainter._draw_pill_label(painter, cam_rect, name, *bg, position='top-left', force_dark=True)
+    _draw_printer_footer(painter, view, w, h, bg)
+
+
+def _draw_printer_camera(painter, button, camera, cam_rect: QRectF):
+    """Draw the feed (or a placeholder); return (pixmap, x, y) for the frosted pills to blur."""
+    w, h = cam_rect.width(), cam_rect.height()
+    if not camera or camera.isNull():
+        painter.fillRect(cam_rect.toRect(), QColor(0, 0, 0, 100))
+        painter.setFont(get_mdi_font(40))
+        painter.setPen(QColor(255, 255, 255, 100))
+        painter.drawText(cam_rect, Qt.AlignmentFlag.AlignCenter, Icons.VIDEO_OFF)
+        return None, 0, 0
+    if camera == getattr(button, '_cached_display_pixmap', None):
+        painter.drawPixmap(0, 0, camera)  # already rounded and sized
+        bg = (camera, 0, 0)
+    else:
+        scaled = camera.scaled(
+            int(w), int(h), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+        )
+        x_off = int((scaled.width() - w) / 2)
+        y_off = int((scaled.height() - h) / 2)
+        painter.drawPixmap(0, 0, scaled, x_off, y_off, int(w), int(h))
+        bg = (scaled, x_off, y_off)
+    DashboardButtonPainter.draw_image_edge_effects(painter, cam_rect, is_top_clamped=False)
+    return bg
+
+
+class _TemperatureStrip:
+    """Nozzle and bed icons with their values, laid out in one row."""
+
+    def __init__(self, nozzle: str, bed: str):
+        self.icon_font = get_mdi_font(13)
+        self.value_font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
+        self.icon_metrics = QFontMetrics(self.icon_font)
+        self.value_metrics = QFontMetrics(self.value_font)
+        # (text, is_icon, gap after it)
+        self.parts = [
+            (get_icon('printer-3d-nozzle'), True, 6),
+            (nozzle, False, 12),
+            (get_icon('square-medium'), True, 6),
+            (bed, False, 0),
+        ]
+        self.width = sum(self._advance(text, is_icon) + gap for text, is_icon, gap in self.parts)
+
+    def _advance(self, text: str, is_icon: bool) -> int:
+        return (self.icon_metrics if is_icon else self.value_metrics).horizontalAdvance(text)
+
+    def draw(self, painter, rect: QRectF, color: QColor):
+        x = rect.x() + (rect.width() - self.width) / 2
+        painter.setPen(color)
+        for text, is_icon, gap in self.parts:
+            painter.setFont(self.icon_font if is_icon else self.value_font)
+            advance = self._advance(text, is_icon)
+            painter.drawText(
+                QRectF(x, rect.y(), advance, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                text,
+            )
+            x += advance + gap
+
+
+def _draw_printer_footer(painter, view: _PrinterView, w: int, h: int, bg):
+    """Frosted pills at the bottom: state on the left, temperatures on the right.
+
+    The temperatures are sized first and take priority; the state pill only
+    appears if at least 56px remain.
+    """
+    from ui.utils.glass_effect import draw_frosted_pill
+
+    pill_h = 28
+    pill_y = h - pill_h - 12
+    pad_x = 12
+    temps = _TemperatureStrip(view.nozzle, view.bed)
+    temps_pill_w = 0 if view.offline else min(temps.width + 24, w - pad_x * 2)
+
+    state_label = view.title.upper()
+    state_font = QFont(SYSTEM_FONT, 10, QFont.Weight.DemiBold)
+    fm_state = QFontMetrics(state_font)
+    ideal_state_w = max(56, fm_state.horizontalAdvance(state_label) + 24) if state_label else 0
+    remaining_w = w - pad_x * 2 - (temps_pill_w + 8 if temps_pill_w else 0)
+    state_pill_w = min(ideal_state_w, remaining_w) if remaining_w >= 56 else 0
+
+    if state_pill_w:
+        state_rect = QRectF(pad_x, pill_y, state_pill_w, pill_h)
+        text_color = draw_frosted_pill(painter, state_rect, *bg, force_dark=True)
+        painter.setFont(state_font)
+        painter.setPen(text_color)
+        painter.drawText(
+            state_rect,
+            Qt.AlignmentFlag.AlignCenter,
+            fm_state.elidedText(state_label, Qt.TextElideMode.ElideRight, int(state_pill_w - 16)),
+        )
+    if temps_pill_w > 0:
+        temps_rect = QRectF(w - temps_pill_w - pad_x, pill_y, temps_pill_w, pill_h)
+        temps.draw(painter, temps_rect, draw_frosted_pill(painter, temps_rect, *bg, force_dark=True))
+
+
+def _paint_printer_wide(painter, button, view: _PrinterView):
+    """2x1: icon on the left, state and temperatures on the right, progress bar along the bottom."""
+    w, h = button.rect().width(), button.rect().height()
+    icon_size, icon_x = 40, 24
+    painter.setFont(get_mdi_font(28))
+    painter.setPen(view.accent)
+    painter.drawText(
+        QRectF(icon_x, (h - icon_size) // 2, icon_size, icon_size), Qt.AlignmentFlag.AlignCenter, Icons.PRINTER_3D
+    )
+
+    text_x = icon_x + icon_size + 16
+    avail_width = w - text_x - 16
+    state_font = QFont(SYSTEM_FONT, 12, QFont.Weight.Bold)
+    painter.setFont(state_font)
+    painter.setPen(view.text_color)
+    painter.drawText(
+        QRectF(text_x, 16, avail_width, 24),
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
+        QFontMetrics(state_font).elidedText(view.title, Qt.TextElideMode.ElideRight, int(avail_width)),
+    )
+    painter.setFont(QFont(SYSTEM_FONT, 10, QFont.Weight.Medium))
+    painter.setPen(view.dim_text_color)
+    painter.drawText(
+        QRectF(text_x, 44, w - text_x - 16, 24),
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+        f"N: {view.nozzle}  B: {view.bed}",
+    )
+    DashboardButtonPainter.draw_bottom_bar(painter, QRectF(0, 0, w, h), view.progress, 100.0, view.accent)
+
+
+def _paint_printer_tall(painter, button, view: _PrinterView):
+    """1x2: the icon where a 1x1 has it, then state, percent and a progress bar."""
+    w, h = button.rect().width(), button.rect().height()
+    painter.setFont(get_mdi_font(40))
+    painter.setPen(view.accent)
+    painter.drawText(QRectF(0, 0, w, 80), Qt.AlignmentFlag.AlignCenter, Icons.PRINTER_3D)
+
+    state_font = QFont(SYSTEM_FONT, 12, QFont.Weight.Bold)
+    painter.setFont(state_font)
+    painter.setPen(view.text_color)
+    painter.drawText(
+        QRectF(0, 90, w, 24),
+        Qt.AlignmentFlag.AlignCenter,
+        QFontMetrics(state_font).elidedText(view.title, Qt.TextElideMode.ElideRight, int(w - 16)),
+    )
+    if not view.offline:
+        painter.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.Medium))
+        painter.setPen(view.dim_text_color)
+        painter.drawText(QRectF(0, 116, w, 20), Qt.AlignmentFlag.AlignCenter, f"{view.progress:.0f}%")
+    DashboardButtonPainter.draw_bottom_bar(painter, QRectF(0, 0, w, h), view.progress, 100.0, view.accent)
+
+
+def _paint_printer_compact(painter, button, view: _PrinterView):
+    """1x1: the icon in the state's colour, with the percent below while printing."""
+    rect = button.rect()
+    w, h = rect.width(), rect.height()
+    painter.setFont(get_mdi_font(40))
+    painter.setPen(view.accent)
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, Icons.PRINTER_3D)
+    if 0 < view.progress < 100 and not view.offline:
+        painter.setFont(QFont(SYSTEM_FONT, 10, QFont.Weight.Bold))
+        painter.setPen(view.text_color)
+        painter.drawText(QRectF(0, h / 2 + 20, w, 20), Qt.AlignmentFlag.AlignCenter, f"{view.progress:.0f}%")
+
+
+# ── Media player tile ──
+
+
+def _media_accent(button) -> str:
+    """The tile's colour, else the theme accent."""
+    color = button.config.get('color')
+    if color:
+        return color
+    if button.theme_manager:
+        return button.theme_manager.get_colors().get('accent', '#4285F4')
+    return "#4285F4"
+
+
+def _media_play_icon(state: str) -> str:
+    if state == 'playing':
+        return Icons.PAUSE
+    if state == 'paused':
+        return Icons.PLAY
+    return Icons.PLAY_PAUSE
+
+
+def _fill_bottom_gradient(painter, rect, color: str, alpha: int):
+    """Transparent at the top to the colour at the bottom, for readable controls."""
+    grad = QLinearGradient(QPointF(rect.topLeft()), QPointF(rect.bottomLeft()))
+    grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+    bottom = QColor(color)
+    bottom.setAlpha(alpha)
+    grad.setColorAt(1.0, bottom)
+    painter.fillRect(rect, grad)
+
+
+def _draw_media_background(painter, button, rect, accent: str):
+    """A generated light field seeded by the track (or the slot), animated unless switched off."""
+    attrs = (button._media_state or {}).get('attributes', {})
+    title = attrs.get('media_title', '')
+    artist = attrs.get('media_artist', '')
+    # crc32, not hash(): str hashes change on every start, and the same track
+    # should get the same background each time.
+    seed = zlib.crc32(f"{title}{artist}".encode("utf-8")) if title or artist else button.slot
+    w, h = rect.width(), rect.height()
+    if button.config.get('animated_bg', True):
+        button._ensure_anim_bg_layers(seed)
+        bg = BackgroundGenerator.render_frame(
+            w, h, button._anim_bg_layers, button._anim_bg_frame, tiny_pixmap=button._anim_bg_tiny
+        )
+    else:
+        light_mode = bool(button.theme_manager and button.theme_manager.get_effective_theme() == 'light')
+        bg = BackgroundGenerator.generate(w, h, seed=seed, light_mode=light_mode)
+    painter.drawPixmap(0, 0, bg)
+    _fill_bottom_gradient(painter, rect, accent, 200 if button._state == "playing" else 120)
+
+
+def _draw_transport_row(painter, w: int, y: int, h: int, play_icon: str, font_size: int):
+    """Previous, play/pause and next in three equal columns."""
+    painter.setFont(get_mdi_font(font_size))
+    third = w // 3
+    for column, icon in enumerate((Icons.PREVIOUS, play_icon, Icons.NEXT)):
+        painter.drawText(QRect(third * column, y, third, h), Qt.AlignmentFlag.AlignCenter, icon)
+
+
+def _draw_song_pill(painter, w: int, h: int, title: str, artist: str, art):
+    """'Artist – Title' in a one-line pill at the bottom, frosted over the art when there is some."""
+    if not (title or artist):
+        return
+    info_text = f"{artist}  –  {title}" if artist and title else title or artist
+    info_font = QFont(SYSTEM_FONT, 8, QFont.Weight.DemiBold)
+    padding_h = 20
+    pill_w = min(QFontMetrics(info_font).horizontalAdvance(info_text) + padding_h * 2, w * 0.9)
+    pill_h = 28
+    pill_rect = QRectF((w - pill_w) / 2, h - pill_h - 8, pill_w, pill_h)
+
+    if art:
+        from ui.utils.glass_effect import draw_frosted_pill
+
+        scaled, x_off, y_off = art
+        text_color = draw_frosted_pill(
+            painter, pill_rect, background_pixmap=scaled, bg_x_offset=x_off, bg_y_offset=y_off
+        )
+    else:
+        text_color = QColor(255, 255, 255, 220)
+        pill_path = QPainterPath()
+        pill_path.addRoundedRect(pill_rect, 14, 14)
+        painter.save()
+        painter.fillPath(pill_path, QColor(0, 0, 0, 60))
+        pen = QPen(QColor(255, 255, 255, 30))
+        pen.setWidth(1)
+        painter.setPen(pen)
+        painter.drawRoundedRect(pill_rect, 14, 14)
+        painter.restore()
+
+    painter.setFont(info_font)
+    painter.setPen(text_color)
+    elided = painter.fontMetrics().elidedText(info_text, Qt.TextElideMode.ElideRight, int(pill_w - padding_h * 2))
+    painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, elided)
+
+
+# ── Sun tile ──
+
+
+def _sun_theme(button):
+    """(is_light, text colour) for the sun tile."""
+    theme = getattr(button, 'theme_manager', None)
+    is_light = theme and theme.get_effective_theme() == 'light'
+    text_hex = '#1e1e1e' if is_light else '#ffffff'
+    if theme:
+        text_hex = theme.get_colors().get('text', text_hex)
+    return is_light, QColor(text_hex)
+
+
+def _parse_iso(text: str):
+    return datetime.fromisoformat(text.replace('Z', '+00:00'))
+
+
+def _day_fraction(rising_str, setting_str):
+    """0 at sunrise, 1 at sunset; None without both times, 0.5 if they can't be read."""
+    if not (rising_str and setting_str):
+        return None
+    try:
+        now = datetime.now(timezone.utc)
+        sunrise = _parse_iso(rising_str) - timedelta(days=1)
+        total = (_parse_iso(setting_str) - sunrise).total_seconds()
+        return max(0.0, min(1.0, (now - sunrise).total_seconds() / total)) if total > 0 else 0.5
+    except (AttributeError, TypeError, ValueError, OverflowError):  # missing or malformed timestamps
+        return 0.5
+
+
+def _night_fraction(rising_str, setting_str):
+    """0 at the previous sunset, 1 at the next sunrise; like _day_fraction otherwise."""
+    if not (rising_str and setting_str):
+        return None
+    try:
+        now = datetime.now(timezone.utc)
+        prev_sunset = _parse_iso(setting_str) - timedelta(days=1)
+        total = (_parse_iso(rising_str) - prev_sunset).total_seconds()
+        return max(0.0, min(1.0, (now - prev_sunset).total_seconds() / total)) if total > 0 else 0.5
+    except (AttributeError, TypeError, ValueError, OverflowError):  # missing or malformed timestamps
+        return 0.5
+
+
+def _sun_time_remaining(until_str):
+    """'5h', '12m' or '2d' until the next sunset/sunrise; None if unknown or past."""
+    if not until_str:
+        return None
+    try:
+        secs = int((_parse_iso(until_str) - datetime.now(timezone.utc)).total_seconds())
+    except (AttributeError, TypeError, ValueError):  # missing or malformed timestamps
+        return None
+    if secs <= 0:
+        return None
+    if secs >= 86400:
+        return f"{secs // 86400}d"
+    if secs >= 3600:
+        return f"{secs // 3600}h"
+    return f"{(secs % 3600) // 60}m"
+
+
+def _sun_arc_geometry(button, rect: QRectF):
+    """(x, y, size) of the arc's square, placed like a sensor gauge for the tile's size."""
+    w, h = rect.width(), rect.height()
+    if button.span_x >= 2:
+        arc_size = max(int(min(h - 12, w // 2 - 10)), 32)
+        return rect.x() + 13, rect.y() + h / 2 - arc_size / 4, arc_size
+    if button.span_y == 1:
+        arc_size = max(int((w - 8) * 0.72), 24)
+        content_h = arc_size // 2 + 24
+        return rect.x() + (w - arc_size) / 2, rect.y() + max(6, int((h - content_h) // 2)), arc_size
+    arc_size = max(int(min(w - 16, h * 0.45)), 32)  # tall single column
+    return rect.x() + (w - arc_size) / 2, rect.y() + 12, arc_size
+
+
+def _draw_sun_track(painter, square: QRectF, color: QColor) -> QRectF:
+    """The unfilled top semicircle the sun and moon travel along; returns its rect."""
+    thickness = max(6.0, square.width() / 10.0)
+    inset = thickness / 2.0
+    arc_rect = square.adjusted(inset, inset, -inset, -inset)
+    pen = QPen(color, thickness)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawArc(arc_rect, 0, 180 * 16)
+    return arc_rect
+
+
+def _arc_point(arc_rect: QRectF, r: float):
+    """Point on the arc: 0 is the left end (sunrise), 0.5 the top (noon), 1 the right end (sunset)."""
+    theta = math.radians(180.0 - r * 180.0)
+    center = arc_rect.center()
+    return (
+        center.x() + arc_rect.width() / 2 * math.cos(theta),
+        center.y() - arc_rect.height() / 2 * math.sin(theta),
+    )
+
+
+def _draw_sun_dot(painter, arc_rect: QRectF, r: float, pulse: float):
+    """A sun that is redder and smaller near the horizon, with a softly pulsing glow."""
+    x, y = _arc_point(arc_rect, r)
+    height = math.sin(r * math.pi)
+    color = QColor(255, int(100 + 115 * height), int(20 * (1.0 - height)))
+    radius = 5.0 + 2.0 * height
+    glow = QColor(color)
+    glow.setAlpha(int(22 + 14 * pulse))
+    painter.setBrush(QBrush(glow))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(QPointF(x, y), radius + 2.5 + 1.0 * pulse, radius + 2.5 + 1.0 * pulse)
+    painter.setBrush(QBrush(color))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(QPointF(x, y), radius, radius)
+
+
+def _draw_moon(painter, arc_rect: QRectF, r: float, pulse: float):
+    x, y = _arc_point(arc_rect, r)
+    radius = 5.0
+    painter.setBrush(QBrush(QColor(200, 210, 230, int(15 + 15 * pulse))))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(QPointF(x, y), radius + 2.5, radius + 2.5)
+    sphere = QPainterPath()
+    sphere.addEllipse(QPointF(x, y), radius, radius)
+    painter.setBrush(QBrush(QColor(215, 215, 220)))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawPath(sphere)
+
+
+def _draw_sun_countdown_beside(painter, rect: QRectF, text_x: float, time_str: str, context: str, color: QColor):
+    """Wide tiles: the time left, with 'until sunset/sunrise' under it, right of the arc."""
+    right_w = rect.width() - (text_x - rect.x())
+    time_font = QFont(SYSTEM_FONT, 15, QFont.Weight.Medium)
+    ctx_font = QFont(SYSTEM_FONT, 8)
+    time_h = QFontMetrics(time_font).height()
+    ctx_h = QFontMetrics(ctx_font).height()
+    gap = 3
+    block_y = rect.y() + (rect.height() - time_h - gap - ctx_h) / 2
+
+    painter.setFont(time_font)
+    painter.setPen(color)
+    painter.drawText(QRectF(text_x, block_y, right_w, time_h), Qt.AlignmentFlag.AlignCenter, time_str)
+    ctx_color = QColor(color)
+    ctx_color.setAlphaF(color.alphaF() * 0.55)
+    painter.setFont(ctx_font)
+    painter.setPen(ctx_color)
+    painter.drawText(QRectF(text_x, block_y + time_h + gap, right_w, ctx_h), Qt.AlignmentFlag.AlignCenter, context)
+
+
+# ── Sensor widget (bar / gauge / perimeter) ──
+
+
+def _sensor_colors(button):
+    """(fill, text, track): the tile's colour fills (else the theme accent); the track is faint text colour."""
+    accent_hex, text_hex = '#4285F4', '#ffffff'
+    if button.theme_manager:
+        colors = button.theme_manager.get_colors()
+        accent_hex = colors.get('accent', accent_hex)
+        text_hex = colors.get('text', text_hex)
+    custom = button.config.get('color')
+    # _DEFAULT_SENSOR_COLOR is the "default sensor colour" sentinel, so it counts as unset.
+    fill = QColor(custom) if custom and custom.lower() != _DEFAULT_SENSOR_COLOR else QColor(accent_hex)
+    track = QColor(text_hex)
+    track.setAlpha(40)
+    return fill, QColor(text_hex), track
+
+
+def _paint_sensor_bar(painter, button, rect, fraction, text: str, colors):
+    """A pill in the upper area; the name label (a QLabel) keeps the bottom 24px when there is one."""
+    fill, text_color, track = colors
+    top_pad = 8
+    available_h = rect.height() - (24 if button.config.get('label') else 0) - top_pad
+    pill_h = int(max(12, min(available_h * 0.60, 24)))
+    margin_x = 18
+    pill_rect = QRectF(
+        rect.x() + margin_x, rect.y() + top_pad + (available_h - pill_h) / 2, rect.width() - 2 * margin_x, pill_h
+    )
+    if button.span_x == 1 and button.span_y == 1:
+        font = QFont(SYSTEM_FONT, max(6, min(9, int(pill_h * 0.4))), QFont.Weight.Bold)
+    else:
+        font = QFont(SYSTEM_FONT, max(7, min(12, int(pill_h * 0.5))), QFont.Weight.Normal)
+    DashboardButtonPainter.draw_horizontal_bar_pill(
+        painter,
+        pill_rect,
+        fraction=fraction,
+        fill_color=fill,
+        track_color=track,
+        text=text,
+        font=font,
+        text_color=text_color,
+    )
+
+
+def _paint_sensor_gauge(painter, button, rect, fraction, text: str, colors):
+    fill, text_color, track = colors
+    w, h = rect.width(), rect.height()
+    if button.span_x == 1 and button.span_y >= 2:
+        # Tall single column: arc in the upper half, value and label below
+        arc_size = int(min(w - 16, h * 0.55))
+        arc_rect = QRectF(rect.x() + (w - arc_size) / 2, rect.y() + 16, arc_size, arc_size)
+    elif button.span_x == 1:
+        # 1x1: the arc and the value under it, centred as one block
+        arc_size = max(int((w - 8) * 0.72), 24)
+        top_pad = max(6, (h - (arc_size // 2 + 24)) // 2)
+        arc_rect = QRectF(rect.x() + (w - arc_size) / 2, rect.y() + top_pad, arc_size, arc_size)
+    else:
+        # 2x1+: arc on the left, the QLabels on the right. Only the top half of
+        # arc_rect is visible, so that half is centred vertically.
+        arc_size = max(min(h - 12, w // 2 - 10), 32)
+        arc_rect = QRectF(rect.x() + 13, rect.y() + h / 2 - arc_size / 4, arc_size, arc_size)
+    DashboardButtonPainter.draw_gauge_arc(painter, arc_rect, fraction=fraction, fill_color=fill, track_color=track)
+    if button.span_x != 1:
+        return
+
+    # The value (and on tall tiles the label) sits under the arc's flat baseline.
+    baseline_y = arc_rect.y() + arc_size / 2
+    below = QRectF(rect.x(), baseline_y, w, rect.y() + h - baseline_y)
+    painter.setPen(text_color)
+    if button.span_y == 1:
+        painter.setFont(QFont(SYSTEM_FONT, 11))
+        painter.drawText(below, Qt.AlignmentFlag.AlignCenter, text)
+        return
+    label = button.config.get('label', '')
+    value_h = below.height() * 0.5 if label else below.height()
+    painter.setFont(QFont(SYSTEM_FONT, 13, QFont.Weight.Bold))
+    painter.drawText(QRectF(rect.x(), baseline_y, w, value_h), Qt.AlignmentFlag.AlignCenter, text)
+    if label:
+        label_color = QColor(text_color)
+        label_color.setAlpha(160)
+        painter.setPen(label_color)
+        painter.setFont(QFont(SYSTEM_FONT, 9, QFont.Weight.DemiBold))
+        painter.drawText(
+            QRectF(rect.x(), baseline_y + value_h, w, below.height() * 0.5), Qt.AlignmentFlag.AlignCenter, label.upper()
+        )

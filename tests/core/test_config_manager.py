@@ -121,6 +121,15 @@ def test_legacy_slot_uses_default_four_columns(config_dir, token_store):
     assert (button["row"], button["col"]) == (1, 1)
 
 
+def test_the_old_standard_blue_becomes_the_new_one(config_dir, token_store):
+    colors = ["#4285F4", "#EA4335", None]
+    write_config(
+        config_dir,
+        {"appearance": {"design": "new"}, "buttons": [{"row": 0, "col": i, "color": c} for i, c in enumerate(colors)]},
+    )
+    assert [b["color"] for b in ConfigManager().config["buttons"]] == ["#0078d4", "#EA4335", None]
+
+
 def test_existing_row_is_not_overwritten_by_slot(config_dir, token_store):
     write_config(config_dir, {"buttons": [{"slot": 9, "row": 0, "col": 0}]})
     button = ConfigManager().config["buttons"][0]

@@ -18,65 +18,86 @@ from PyQt6.QtWidgets import (
     QMenu,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QColor, QPainter, QLinearGradient, QPen
+from PyQt6.QtGui import QColor, QPainter
+from ui.widgets.effect_combobox import ComboBox
 from ui.widgets.entity_picker import EntityPicker
+from ui.widgets.sliders import SliderMotion
 from ui.widgets.toggle_switch import ToggleSwitch
-from core.quick_search import entity_domain, entity_label
+from core.quick_search import ENTITY_DOMAINS, TYPE_BY_DOMAIN, entity_domain, entity_label
 from core.localization_manager import t
-from ui.styles import Typography, Dimensions
+from ui.icons import Icons, get_mdi_font
+from ui.styles import Dimensions, focus_by_keyboard_only, page_stylesheet, rgba, round_menu
+from ui.theme_manager import ThemeManager
 
 # The record button's dot (idle); a rounded square while recording
 RECORD_ICON_IDLE_STYLE = 'background-color: white; border-radius: 6px;'
 
 SHORTCUT_RECORDING_KEY = 'settings.shortcut.recording'
 
+_STYLES = ('normal', 'gauge', 'bar', 'perimeter', 'history')  # how a sensor is shown
 
-class HueSlider(QWidget):
+DEFAULT_COLOR = ThemeManager.DARK_COLORS['accent']  # what a tile without a colour of its own shows
+
+
+class HueSlider(SliderMotion, QWidget):
+    """The hue of a tile: the same bar as on the card of a light."""
+
     hue_changed = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._init_sliders()
         self._hue = 0
-        self.setFixedHeight(18)
+        self.setFixedHeight(30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
 
     def get_hue(self):
         return self._hue
 
     def set_hue(self, hue):
-        self._hue = max(0, min(359, hue))
+        with self._gliding():
+            self._hue = max(0, min(359, hue))
         self.update()
+
+    def _slider_parts(self) -> dict:
+        return {'hue': self._hue / 359}
+
+    def _rest_grip(self, track) -> float:
+        return 0.6  # large enough to see the chosen colour in it
+
+    def _track(self):
+        return self.rect().adjusted(3, 5, -3, -5)  # it grows while it is held
+
+    @staticmethod
+    def _colour_at(part: float) -> QColor:
+        return QColor.fromHsv(round(part * 359), 255, 255)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect()
-        grad = QLinearGradient(0, 0, rect.width(), 0)
-        for i in range(7):
-            grad.setColorAt(i / 6, QColor.fromHsv((i * 60) % 360, 255, 255))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(grad)
-        painter.drawRoundedRect(rect, 4, 4)
-        x = int(self._hue / 359 * max(rect.width() - 1, 1))
-        cy = rect.height() // 2
-        painter.setPen(QPen(Qt.GlobalColor.white, 2))
-        painter.setBrush(QColor.fromHsv(self._hue, 255, 255))
-        painter.drawEllipse(x - 7, cy - 7, 14, 14)
+        if not self.isEnabled():
+            painter.setOpacity(0.4)
+        self._draw_colour_slider(painter, 'hue', self._track(), self._colour_at)
 
     def _set_from_x(self, x):
-        hue = max(0, min(359, round(x / max(self.width() - 1, 1) * 359)))
+        hue = round(self._part_at(self._track(), x) * 359)
         if hue != self._hue:
             self._hue = hue
             self.update()
             self.hue_changed.emit(self._hue)
 
     def mousePressEvent(self, e):
-        self._set_from_x(e.position().x())
+        if e.button() == Qt.MouseButton.LeftButton:
+            with self._gliding():
+                self._hold_slider('hue')
+                self._set_from_x(e.position().x())
 
     def mouseMoveEvent(self, e):
-        if e.buttons() & Qt.MouseButton.LeftButton:
+        if self.sliding:
             self._set_from_x(e.position().x())
+
+    def mouseReleaseEvent(self, e):
+        self._let_go()
 
 
 class ButtonEditWidget(QWidget):
@@ -122,6 +143,7 @@ class ButtonEditWidget(QWidget):
         'entry_animation': {'widget', 'sun'},
         'show_album_art': {'media_player'},
         'animated_bg': {'media_player'},
+        'own_color': {'climate'},
         'camera_mode': {'camera'},
         'camera_size': {'camera'},
         'printer_state_entity': {'3d_printer'},
@@ -197,152 +219,31 @@ class ButtonEditWidget(QWidget):
 
     def _update_stylesheet(self):
         """Update the stylesheet matching the active theme."""
-        if self.theme_manager:
-            colors = self.theme_manager.get_colors()
-        else:
-            # Fallback to dark theme colors
-            colors = {
-                'text': '#e0e0e0',
-                'window_text': '#ffffff',
-                'border': '#555555',
-                'base': '#2d2d2d',
-                'button': '#3d3d3d',
-                'button_text': '#ffffff',
-                'accent': '#007aff',
-            }
-
-        # Check if using light or dark text to determine background contrast
-        is_light = colors.get('text', '#ffffff') == '#1e1e1e'
-
-        # Input backgrounds: slightly darker/lighter than base
-        if is_light:
-            input_bg = "rgba(0, 0, 0, 0.05)"
-            input_border = "rgba(0, 0, 0, 0.15)"
-            input_focus_bg = "rgba(0, 0, 0, 0.08)"
-            color_btn_border = "#333"
-            section_header_color = "#666666"  # Dark gray for light mode
-            custom_btn_ring = "rgba(0, 0, 0, 0.28)"
-            pill_bg = "rgba(0, 0, 0, 0.05)"
-        else:
-            input_bg = "rgba(255, 255, 255, 0.08)"
-            input_border = "rgba(255, 255, 255, 0.1)"
-            input_focus_bg = "rgba(255, 255, 255, 0.12)"
-            color_btn_border = "white"
-            section_header_color = "#8e8e93"  # Apple gray for dark mode
-            custom_btn_ring = "rgba(255, 255, 255, 0.3)"
-            pill_bg = "rgba(255, 255, 255, 0.07)"
-
+        colors = self._colors()
+        text = colors['text']
         for toggle in self.findChildren(ToggleSwitch):
             toggle.set_accent(colors['accent'])
-            toggle.set_text_color(colors['text'])
+            toggle.set_text_color(text)
 
         self.picker.apply_theme(QColor(colors['base']), QColor(colors['accent']))
         self.setStyleSheet(f"""
-            QWidget {{ 
-                font-family: {Typography.FONT_FAMILY_UI}; 
-                font-size: {Typography.SIZE_BODY};
-                color: {colors['text']};
-            }}
-            QLabel#headerTitle {{
-                font-size: {Typography.SIZE_HEADER};
-                font-weight: {Typography.WEIGHT_SEMIBOLD};
-                color: {colors['window_text']};
-            }}
-            QLabel#sectionHeader {{
-                font-size: {Typography.SIZE_SMALL};
-                font-weight: {Typography.WEIGHT_BOLD};
-                color: {section_header_color};
-                margin-bottom: 4px;
-            }}
-            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-                background-color: {input_bg};
-                border: 1px solid {input_border};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                padding: 6px 10px;
-                color: {colors['text']};
-                selection-background-color: {colors['accent']};
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: {colors['base']};
-                border: 1px solid {colors['border']};
-                color: {colors['text']};
-                selection-background-color: {colors['accent']};
-            }}
-            QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-                border: 1px solid {colors['accent']};
-                background-color: {input_focus_bg};
-            }}
-            QPushButton {{
-                background-color: {colors['button']};
-                color: {colors['button_text']};
-                border: 1px solid {colors['border']};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                padding: {Dimensions.PADDING_MEDIUM} {Dimensions.PADDING_LARGE};
-                font-weight: {Typography.WEIGHT_MEDIUM};
-            }}
-            QPushButton:hover {{ background-color: {colors['accent']}; color: white; }}
-            QPushButton:pressed {{ background-color: {colors['accent']}; }}
-            
-            QPushButton#primaryBtn {{
-                background-color: {colors['accent']};
-                color: white;
-                border: none;
-            }}
-            QPushButton#primaryBtn:hover {{ background-color: #006ce6; }}
-            
+            {page_stylesheet(colors)}
             QPushButton#colorBtn {{
+                border: 2px solid {rgba(text, 0.12)};
                 border-radius: {Dimensions.RADIUS_SMALL};
-                border: 2px solid transparent;
-            }}
-            QPushButton#colorBtn:checked {{
-                border: 2px solid {color_btn_border};
-            }}
-
-            QPushButton#colorBtnCustom {{
-                border-radius: {Dimensions.RADIUS_SMALL};
-                border: 2px solid {custom_btn_ring};
-            }}
-            QPushButton#colorBtnCustom:checked {{
-                border: 2px solid {color_btn_border};
-            }}
-
-            QPushButton#colorSaveBtn {{
-                background-color: {colors['accent']};
-                color: white;
-                border: none;
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                font-weight: {Typography.WEIGHT_SEMIBOLD};
+                min-width: 20px;
+                max-width: 20px;
+                min-height: 20px;
+                max-height: 20px;
                 padding: 0px;
             }}
-            QPushButton#colorSaveBtn:hover {{ background-color: #006ce6; }}
-
-            QWidget#colorPickerPill {{
-                background-color: {pill_bg};
-                border-radius: 10px;
-            }}
-
-            QPushButton#recordBtn {{
-                background-color: #C62828;
-                border: none;
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-            }}
-            QPushButton#recordBtn:hover {{
-                background-color: #B71C1C;
-            }}
-            QPushButton#recordBtn:checked {{
-                background-color: #8E0000;
-            }}
-            
-            QWidget#recordIcon {{
-                background-color: white;
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-            }}
-            
-            QPushButton#friendlyToggleBtn {{
-                padding: {Dimensions.PADDING_MEDIUM} {Dimensions.PADDING_SMALL};
-                font-size: {Typography.SIZE_SMALL};
-            }}
+            QPushButton#colorBtn:checked {{ border: 2px solid {text}; }}
+            QPushButton#colorBtn:focus {{ border: 2px dotted {text}; }}
+            QWidget#colorPickerPill {{ background-color: {rgba(text, 0.07)}; border-radius: 10px; }}
         """)
+
+    def _colors(self) -> dict:
+        return self.theme_manager.get_colors() if self.theme_manager else ThemeManager.DARK_COLORS
 
     def setup_ui(self):
         # Listen for theme changes
@@ -350,14 +251,15 @@ class ButtonEditWidget(QWidget):
             self.theme_manager.theme_changed.connect(self._update_stylesheet)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
 
         # 1. Header
         header_layout = QHBoxLayout()
-        header_layout.setContentsMargins(0, 0, 0, 10)
+        header_layout.setContentsMargins(0, 0, 0, 0)
 
         self.cancel_btn = QPushButton(t("button_editor.cancel_btn"))
+        self.cancel_btn.setMinimumWidth(90)
         self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_btn.clicked.connect(self._go_back)
 
@@ -367,6 +269,7 @@ class ButtonEditWidget(QWidget):
 
         self.save_btn = QPushButton(t("button_editor.save_btn"))
         self.save_btn.setObjectName("primaryBtn")
+        self.save_btn.setMinimumWidth(90)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self.save)
         keep_place = self.save_btn.sizePolicy()
@@ -374,14 +277,14 @@ class ButtonEditWidget(QWidget):
         self.save_btn.setSizePolicy(keep_place)
 
         header_layout.addWidget(self.cancel_btn)
-        header_layout.addWidget(self.title_label)
+        header_layout.addWidget(self.title_label, 1)
         header_layout.addWidget(self.save_btn)
 
         layout.addLayout(header_layout)
 
         # 2. Search page: the first step when adding a tile
         self.picker = EntityPicker(
-            lambda entity_id: entity_domain(entity_id) in _TYPE_BY_DOMAIN, t("button_editor.search_placeholder")
+            lambda entity_id: entity_domain(entity_id) in TYPE_BY_DOMAIN, t("button_editor.search_placeholder")
         )
         self.picker.picked.connect(self._on_entity_picked)
         self.picker.closed.connect(self.cancelled)
@@ -408,7 +311,7 @@ class ButtonEditWidget(QWidget):
         self.label_input.returnPressed.connect(self.save)
         self.form.addRow(t("button_editor.label_label"), self.label_input)
 
-        self.type_combo = QComboBox()
+        self.type_combo = ComboBox()
         self.type_combo.addItems([td[0] for td in self._get_type_definitions()])
         self.type_combo.currentIndexChanged.connect(self.on_type_changed)
         self.form.addRow(t("button_editor.type_label"), self.type_combo)
@@ -419,7 +322,6 @@ class ButtonEditWidget(QWidget):
             if ButtonEditWidget._global_show_friendly_names
             else t("button_editor.show_names_btn")
         )
-        self.friendly_toggle_btn.setObjectName("friendlyToggleBtn")
         self.friendly_toggle_btn.setMinimumWidth(110)
         self.friendly_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.friendly_toggle_btn.setToolTip(t("button_editor.show_ids_tooltip"))
@@ -450,18 +352,20 @@ class ButtonEditWidget(QWidget):
         # Precision (Widget/Sensor Only)
         self.precision_spin = QSpinBox()
         self.precision_spin.setRange(0, 5)
+        self.precision_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.precision_spin.setToolTip(t("button_editor.decimals_tooltip"))
         self.precision_spin.setVisible(False)
         self.form.addRow(t("button_editor.decimals_label"), self.precision_spin)
 
-        # Display Style (Widget/Sensor Only) — Normal / Gauge / Bar
-        self.display_style_combo = QComboBox()
+        # Display Style (Widget/Sensor Only) — in the order of _STYLES
+        self.display_style_combo = ComboBox()
         self.display_style_combo.addItems(
             [
                 t("button_editor.display_style_normal"),
                 t("button_editor.display_style_gauge"),
                 t("button_editor.display_style_bar"),
                 t("button_editor.display_style_perimeter"),
+                t("button_editor.display_style_history"),
             ]
         )
         self.display_style_combo.setToolTip(t("button_editor.display_style_tooltip"))
@@ -471,6 +375,7 @@ class ButtonEditWidget(QWidget):
         self.sensor_min_spin = QDoubleSpinBox()
         self.sensor_min_spin.setRange(-1_000_000_000.0, 1_000_000_000.0)
         self.sensor_min_spin.setDecimals(2)
+        self.sensor_min_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.sensor_min_spin.setValue(0.0)
         self.sensor_min_spin.setToolTip(t("button_editor.min_tooltip"))
         self.form.addRow(t("button_editor.min_label"), self.sensor_min_spin)
@@ -479,6 +384,7 @@ class ButtonEditWidget(QWidget):
         self.sensor_max_spin = QDoubleSpinBox()
         self.sensor_max_spin.setRange(-1_000_000_000.0, 1_000_000_000.0)
         self.sensor_max_spin.setDecimals(2)
+        self.sensor_max_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.sensor_max_spin.setValue(100.0)
         self.sensor_max_spin.setToolTip(t("button_editor.max_tooltip"))
         self.form.addRow(t("button_editor.max_label"), self.sensor_max_spin)
@@ -494,13 +400,13 @@ class ButtonEditWidget(QWidget):
 
         # Service (Switches only)
         self.service_label = QLabel(t("button_editor.service_label"))
-        self.service_combo = QComboBox()
+        self.service_combo = ComboBox()
         self.service_combo.addItems(["toggle", "turn_on", "turn_off"])
         self.form.addRow(self.service_label, self.service_combo)
 
         # Automation Action (Automation Only)
         self.automation_action_label = QLabel(t("button_editor.action_label"))
-        self.automation_action_combo = QComboBox()
+        self.automation_action_combo = ComboBox()
         self.automation_action_combo.addItems(
             [t("button_editor.automation_toggle"), t("button_editor.automation_trigger")]
         )
@@ -511,7 +417,7 @@ class ButtonEditWidget(QWidget):
 
         # Lock Action (Lock Only)
         self.lock_action_label = QLabel(t("button_editor.action_label"))
-        self.lock_action_combo = QComboBox()
+        self.lock_action_combo = ComboBox()
         self.lock_action_combo.addItems(
             [t("button_editor.lock_toggle_smart"), t("button_editor.lock_lock"), t("button_editor.lock_unlock")]
         )
@@ -589,6 +495,12 @@ class ButtonEditWidget(QWidget):
         self.form.addRow(t("button_editor.icon_label"), self.icon_input)
         self.icon_label = self.form.labelForField(self.icon_input)
 
+        # Climate: a color of its own, instead of one for heating and one for cooling
+        self.own_color_toggle = ToggleSwitch(t("button_editor.color.custom_tooltip"))
+        self.own_color_toggle.setToolTip(t("button_editor.own_color_tooltip"))
+        self.own_color_toggle.toggled.connect(self._on_own_color_toggled)
+        self.form.addRow("", self.own_color_toggle)
+
         # Color Picker
         color_widget = QWidget()
         color_outer_layout = QVBoxLayout(color_widget)
@@ -603,7 +515,7 @@ class ButtonEditWidget(QWidget):
         self.color_button_row = color_btn_row_layout
 
         self.preset_colors = [
-            ("#4285F4", t("button_editor.color.blue")),
+            (DEFAULT_COLOR, t("button_editor.color.blue")),
             ("#34A853", t("button_editor.color.green")),
             ("#B71C1C", t("button_editor.color.red")),
             ("#E65100", t("button_editor.color.orange")),
@@ -614,7 +526,7 @@ class ButtonEditWidget(QWidget):
         ]
 
         self.color_buttons = []
-        self.selected_color = "#4285F4"
+        self.selected_color = DEFAULT_COLOR
 
         for color_hex, tooltip in self.preset_colors:
             btn = QPushButton()
@@ -646,7 +558,6 @@ class ButtonEditWidget(QWidget):
                 stop:0 #ff0000, stop:0.17 #ffff00, stop:0.33 #00ff00,
                 stop:0.5 #00ffff, stop:0.67 #0000ff, stop:0.83 #ff00ff,
                 stop:1 #ff0000);
-            border-radius: 4px;
         """)
         self.rainbow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rainbow_btn.toggled.connect(self._on_rainbow_toggled)
@@ -660,8 +571,8 @@ class ButtonEditWidget(QWidget):
         self.color_picker_container.setObjectName("colorPickerPill")
         self.color_picker_container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         picker_layout = QVBoxLayout(self.color_picker_container)
-        picker_layout.setContentsMargins(10, 10, 10, 10)
-        picker_layout.setSpacing(8)
+        picker_layout.setContentsMargins(10, 5, 10, 10)
+        picker_layout.setSpacing(3)
 
         self.hue_slider = HueSlider()
         picker_layout.addWidget(self.hue_slider)
@@ -678,8 +589,8 @@ class ButtonEditWidget(QWidget):
         picker_bottom_row.addStretch()
 
         self.save_color_btn = QPushButton("+")
-        self.save_color_btn.setObjectName("colorSaveBtn")
-        self.save_color_btn.setFixedSize(32, 32)
+        self.save_color_btn.setObjectName("primaryBtn")
+        self.save_color_btn.setFixedWidth(46)
         self.save_color_btn.setToolTip(t("button_editor.color.save_swatch_tooltip"))
         self.save_color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         picker_bottom_row.addWidget(self.save_color_btn)
@@ -714,7 +625,7 @@ class ButtonEditWidget(QWidget):
         self.record_btn = QPushButton()
         self.record_btn.setObjectName("recordBtn")
         self.record_btn.setCheckable(True)
-        self.record_btn.setFixedSize(40, 32)
+        self.record_btn.setFixedSize(40, 34)
         self.record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.record_btn.clicked.connect(self.toggle_recording)
 
@@ -745,11 +656,12 @@ class ButtonEditWidget(QWidget):
 
         layout.addWidget(self.form_page)
         self._update_stylesheet()
+        focus_by_keyboard_only(self)
         self.adjustSize()
 
     def _create_entity_combo(self):
         """Create a combobox configured for long entity IDs, preventing layout clipping."""
-        combo = QComboBox()
+        combo = ComboBox()
         combo.setEditable(True)
         combo.setMaxVisibleItems(15)
         combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -769,6 +681,7 @@ class ButtonEditWidget(QWidget):
     def _add_section_header(self, title):
         lbl = QLabel(title)
         lbl.setObjectName("sectionHeader")
+        lbl.setIndent(0)
         self.form.addRow(lbl)
         return lbl
 
@@ -794,6 +707,13 @@ class ButtonEditWidget(QWidget):
             self.picker.hide()
         self.size_changed.emit()
 
+    def go_back(self):
+        """Escape: stop recording a shortcut, or else what Cancel does."""
+        if self.record_btn.isChecked():
+            self._abort_recording()
+        else:
+            self._go_back()
+
     def _go_back(self):
         if self.form_page.isHidden() or self.config or not self.entities:
             self.cancelled.emit()
@@ -804,7 +724,7 @@ class ButtonEditWidget(QWidget):
     def _on_entity_picked(self, entity: dict):
         entity_id = entity['entity_id']
         # No icon: a tile without one follows the icon Home Assistant has for the entity.
-        found = {'type': _TYPE_BY_DOMAIN[entity_domain(entity_id)], 'entity_id': entity_id}
+        found = {'type': TYPE_BY_DOMAIN[entity_domain(entity_id)], 'entity_id': entity_id}
         self._start_form({**found, 'label': entity_label(entity)}, short=True)
 
     def _start_form(self, values: dict, short: bool):
@@ -826,8 +746,11 @@ class ButtonEditWidget(QWidget):
     def _apply_short_form(self):
         self.form.setRowVisible(self.more_btn, self._short_form)
         if self._short_form:
-            keep = [self.form.getWidgetPosition(w)[0] for w in (self.label_input, self.color_widget, self.more_btn)]
-            for row in set(range(self.form.rowCount())) - set(keep):
+            shown = [self.label_input, self.color_widget, self.more_btn]
+            if self._current_type() == 'climate':
+                shown.append(self.own_color_toggle)
+            keep = {self.form.getWidgetPosition(w)[0] for w in shown}
+            for row in set(range(self.form.rowCount())) - keep:
                 self.form.setRowVisible(row, False)
 
     def populate_entities(self):
@@ -852,7 +775,7 @@ class ButtonEditWidget(QWidget):
                 return
             show_friendly = ButtonEditWidget._global_show_friendly_names
             self._fill_entity_combo(
-                self.entity_combo, self._entity_items(_ENTITY_DOMAINS.get(current_type)), show_friendly
+                self.entity_combo, self._entity_items(ENTITY_DOMAINS.get(current_type)), show_friendly
             )
             self._restore_combo_selection(self.entity_combo, current_entity)
             if fill_printer:
@@ -960,6 +883,14 @@ class ButtonEditWidget(QWidget):
 
         self.size_changed.emit()
 
+    def _on_own_color_toggled(self, own: bool):
+        if self._current_type() == 'climate':
+            self.color_widget.setVisible(own)
+            self.color_label.setVisible(own)
+            if not own:
+                self.select_color(DEFAULT_COLOR)  # an idle thermostat's dial has it too
+            self.size_changed.emit()
+
     def on_type_changed(self, index):
         current_type = self.TYPE_DEFINITIONS[index][1] if 0 <= index < len(self.TYPE_DEFINITIONS) else 'switch'
 
@@ -1050,13 +981,17 @@ class ButtonEditWidget(QWidget):
         # Color Option Visibility
         # Remove for Weather, Camera, Sun, and pin_window (color is not applicable)
         show_color = current_type not in ['weather', 'camera', 'sun', 'pin_window']
+        is_climate = current_type == 'climate'
+        self.form.setRowVisible(self.own_color_toggle, is_climate)
+        if is_climate:
+            show_color = self.own_color_toggle.isChecked()
         if hasattr(self, 'color_widget'):
             self.color_widget.setVisible(show_color)
         if hasattr(self, 'color_label'):
             self.color_label.setVisible(show_color)
 
         # Default color per type when coming from the generic blue default
-        if current_type == 'widget' and self.selected_color == "#4285F4":
+        if current_type == 'widget' and self.selected_color == DEFAULT_COLOR:
             self.select_color("#3C3C3C")
 
         # Find the label associated with the widget and hide it too.
@@ -1091,8 +1026,11 @@ class ButtonEditWidget(QWidget):
         value_input.setText(value)
         row_layout.addWidget(value_input, 1)
 
-        remove_btn = QPushButton("✕")
-        remove_btn.setFixedSize(28, 28)
+        remove_btn = QPushButton(Icons.CLOSE)
+        remove_btn.setFixedWidth(34)
+        remove_btn.setStyleSheet(f"padding: 0px; font-family: '{get_mdi_font(16).family()}'; font-size: 16px;")
+        remove_btn.setAccessibleName(t("notification_banner.remove"))
+        remove_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         row_layout.addWidget(remove_btn)
 
@@ -1182,7 +1120,8 @@ class ButtonEditWidget(QWidget):
 
     def _add_custom_color_swatch(self, color_hex: str, save: bool = True):
         btn = QPushButton()
-        btn.setObjectName("colorBtnCustom")
+        btn.setObjectName("colorBtn")
+        btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         btn.setFixedSize(24, 24)
         btn.setCheckable(True)
         btn.setToolTip(color_hex)
@@ -1238,7 +1177,7 @@ class ButtonEditWidget(QWidget):
 
     def _show_custom_color_menu(self, pos, color_hex: str, btn: QPushButton):
         menu = QMenu(self)
-        menu.setStyleSheet(self._menu_stylesheet())
+        round_menu(menu, self._colors())
         edit_action = menu.addAction(t("context_menu.edit"))
         delete_action = menu.addAction(t("context_menu.clear"))
         action = menu.exec(btn.mapToGlobal(pos))
@@ -1246,19 +1185,6 @@ class ButtonEditWidget(QWidget):
             self._edit_custom_color(color_hex)
         elif action == delete_action:
             self._delete_custom_color(color_hex)
-
-    def _menu_stylesheet(self) -> str:
-        if self.theme_manager:
-            colors = self.theme_manager.get_colors()
-        else:
-            colors = {'text': '#e0e0e0', 'accent': '#007aff'}
-        is_light = colors.get('text', '#ffffff') == '#1e1e1e'
-        bg, border, text = ('#f5f5f5', '#ddd', '#1e1e1e') if is_light else ('#2b2b2b', '#3d3d3d', '#e0e0e0')
-        return f"""
-            QMenu {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; padding: 4px; }}
-            QMenu::item {{ background: transparent; padding: 6px 20px 6px 12px; color: {text}; border-radius: 4px; }}
-            QMenu::item:selected {{ background-color: #007aff; color: white; }}
-        """
 
     def _edit_custom_color(self, color_hex: str):
         self._editing_custom_hex = color_hex
@@ -1328,7 +1254,7 @@ class ButtonEditWidget(QWidget):
 
         # Display style (sensor)
         style = config.get('display_style', 'normal')
-        idx = {'normal': 0, 'gauge': 1, 'bar': 2, 'perimeter': 3}.get(style, 0)
+        idx = _STYLES.index(style) if style in _STYLES else 0
         self.display_style_combo.setCurrentIndex(idx)
         self.sensor_min_spin.setValue(float(config.get('sensor_min', 0.0)))
         self.sensor_max_spin.setValue(float(config.get('sensor_max', 100.0)))
@@ -1363,7 +1289,8 @@ class ButtonEditWidget(QWidget):
         self._restore_combo_selection(self.printer_pause_combo, config.get('printer_pause_entity', ''))
         self._restore_combo_selection(self.printer_stop_combo, config.get('printer_stop_entity', ''))
 
-        self.select_color(config.get('color', '#4285F4'))
+        self.own_color_toggle.setChecked(config.get('own_color', False))
+        self.select_color(config.get('color', DEFAULT_COLOR))
 
         # Trigger type-specific UI updates
         self.on_type_changed(self.type_combo.currentIndex())
@@ -1376,7 +1303,9 @@ class ButtonEditWidget(QWidget):
         self.shortcut_display.setEnabled(shortcut.get('enabled', False))
 
     def get_content_height(self):
-        # Force layout update to get accurate size after content changes
+        # Hidden, the form keeps the height it had for the last tile.
+        self.form.invalidate()
+        self.form.activate()
         self.adjustSize()
         return self.sizeHint().height()
 
@@ -1410,6 +1339,7 @@ class ButtonEditWidget(QWidget):
 
     def _collect_climate(self, cfg: dict):
         cfg.pop('advanced_mode', None)  # deprecated legacy key
+        cfg['own_color'] = self.own_color_toggle.isChecked()
 
     def _collect_media_player(self, cfg: dict):
         cfg['show_album_art'] = self.show_album_art_check.isChecked()
@@ -1421,7 +1351,7 @@ class ButtonEditWidget(QWidget):
 
     def _collect_widget(self, cfg: dict):
         cfg['precision'] = self.precision_spin.value()
-        cfg['display_style'] = ['normal', 'gauge', 'bar', 'perimeter'][self.display_style_combo.currentIndex()]
+        cfg['display_style'] = _STYLES[self.display_style_combo.currentIndex()]
         cfg['sensor_min'] = self.sensor_min_spin.value()
         cfg['sensor_max'] = self.sensor_max_spin.value()
         cfg['entry_animation'] = self.entry_animation_toggle.isChecked()
@@ -1529,34 +1459,11 @@ class ButtonEditWidget(QWidget):
             self.save()
             event.accept()
         elif event.key() == Qt.Key.Key_Escape:
-            self._go_back()
+            self.go_back()
             event.accept()
         else:
             super().keyPressEvent(event)
 
-
-# Entity domains offered for each tile type (types not listed accept any entity)
-_ENTITY_DOMAINS = {
-    'alarm_control_panel': {'alarm_control_panel'},
-    'automation': {'automation'},
-    'switch': {'light', 'switch', 'input_boolean', 'button', 'input_button'},
-    'widget': {'sensor', 'binary_sensor', 'number'},
-    'input_number': {'input_number'},
-    'climate': {'climate'},
-    'curtain': {'cover'},
-    'fan': {'fan'},
-    'media_player': {'media_player'},
-    'script': {'script'},
-    'scene': {'scene'},
-    'camera': {'camera', 'image'},
-    'weather': {'weather'},
-    'lock': {'lock'},
-    'lawn_mower': {'lawn_mower'},
-    'vacuum': {'vacuum'},
-    'sun': {'sun'},
-}
-
-_TYPE_BY_DOMAIN = {domain: btn_type for btn_type, domains in _ENTITY_DOMAINS.items() for domain in domains}
 
 # The 3D printer's entity fields: printer_<field>_combo widgets, printer_<field>_entity config keys
 _PRINTER_FIELDS = ('state', 'progress', 'camera', 'nozzle', 'nozzle_target', 'bed', 'bed_target', 'pause', 'stop')

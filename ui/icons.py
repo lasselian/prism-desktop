@@ -6,11 +6,12 @@ Material Design Icons via icon font.
 import json
 import logging
 import re
+import sys
 import urllib.request
 import ssl
 from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtGui import QFontDatabase, QFont
-from core.utils import get_resource_path, get_config_path
+from PyQt6.QtGui import QFont, QFontDatabase, QFontMetricsF
+from core.utils import SYSTEM_FONT, get_resource_path, get_config_path
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +58,27 @@ def load_mdi_font():
 
 
 def get_mdi_font(size: int = 24) -> QFont:
-    """Get a QFont configured for MDI icons."""
-    return QFont(MDI_FONT_FAMILY, size)
+    """The icon font, `size` pixels high."""
+    font = QFont(MDI_FONT_FAMILY)
+    font.setPixelSize(size)
+    return font
+
+
+TILE_ICON = 24  # pixels: the same on every tile, whatever its size and state
+
+
+def tile_icon(icon: str) -> tuple[QFont, int, int]:
+    """(font, blank pixels left of the icon, right of it).
+
+    Most icons leave a sixth of their box blank. The few that fill it, such as the weather, are drawn smaller.
+    """
+    font, largest = get_mdi_font(TILE_ICON), TILE_ICON * 5 / 6
+    ink = QFontMetricsF(font).tightBoundingRect(icon)
+    size = max(ink.width(), ink.height())
+    if size > largest + 0.5:
+        font.setPixelSize(round(TILE_ICON * largest / size))
+        ink = QFontMetricsF(font).tightBoundingRect(icon)
+    return font, round(ink.left()), round(QFontMetricsF(font).horizontalAdvance(icon) - ink.right())
 
 
 # MDI Icon Unicode Codepoints
@@ -285,6 +305,40 @@ def get_icon_for_type(entity_type: str, state: str = "off") -> str:
     if icon is None:
         return Icons.PLUS_CIRCLE  # default / empty slot
     return icon(state) if callable(icon) else icon
+
+
+# Home Assistant weather condition -> (icon, emoji)
+_WEATHER_ICONS = {
+    'clear-night': (Icons.WEATHER_NIGHT, '🌙'),
+    'cloudy': (Icons.WEATHER_CLOUDY, '☁️'),
+    'fog': (Icons.WEATHER_FOG, '🌫️'),
+    'hail': (Icons.WEATHER_HAIL, '🌨️'),
+    'lightning': (Icons.WEATHER_LIGHTNING, '🌩️'),
+    'lightning-rainy': (Icons.WEATHER_LIGHTNING_RAINY, '⛈️'),
+    'partlycloudy': (Icons.WEATHER_PARTLY_CLOUDY, '⛅'),
+    'pouring': (Icons.WEATHER_POURING, '🌧️'),
+    'rainy': (Icons.WEATHER_RAINY, '🌧️'),
+    'snowy': (Icons.WEATHER_SNOWY, '❄️'),
+    'snowy-rainy': (Icons.WEATHER_SNOWY_RAINY, '🌨️'),
+    'sunny': (Icons.WEATHER_SUNNY, '☀️'),
+    'windy': (Icons.WEATHER_WINDY, '💨'),
+    'windy-variant': (Icons.WEATHER_WINDY_VARIANT, '🌬️'),
+    'exceptional': (Icons.ALERT_CIRCLE, '⚠️'),
+}
+
+
+def weather_icon(condition: str) -> str:
+    """An MDI icon on Linux, an emoji elsewhere."""
+    icon, emoji = _WEATHER_ICONS.get(condition, _WEATHER_ICONS['cloudy'])
+    return icon if sys.platform.startswith('linux') else emoji
+
+
+def weather_font(pixels: int) -> QFont:
+    """The font that weather_icon() is drawn with; an emoji looks larger than an icon of the same size."""
+    linux = sys.platform.startswith('linux')
+    font = get_mdi_font() if linux else QFont(SYSTEM_FONT)
+    font.setPixelSize(pixels if linux else round(pixels * 0.8))
+    return font
 
 
 # Alarm control panel: HA state -> mdi icon name (looked up via get_icon)

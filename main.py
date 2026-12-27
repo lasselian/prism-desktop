@@ -97,6 +97,9 @@ STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
 # treating the command as inhibited, and the stall that counts as a resume.
 _RESUME_WATCH = 120  # seconds
 _RESUME_GAP = 10  # seconds
+
+FORECAST_MAX_AGE = 15 * 60  # seconds
+HISTORY_MAX_AGE = 60 * 60  # seconds; Home Assistant adds a number every hour
 # After a remote shutdown/restart: if Prism is still running this long after the
 # command succeeded, something (an app with unsaved work, say) stopped it.
 _SHUTDOWN_GRACE = 180  # seconds
@@ -123,8 +126,11 @@ from PyQt6.QtGui import QGuiApplication, QPixmap
 
 from core.config_manager import ConfigManager
 from core.token_storage import clear_token
+from core.quick_search import entity_label
 from core.service_dispatcher import ServiceDispatcher
-from ui.theme_manager import ThemeManager
+import ui
+from ui import motion
+from ui.theme_manager import ThemeManager, prefers_reduced_motion
 from ui.utils.wayland_blur import is_gnome_glass_supported
 from core.ha_client import HAClient
 from core.ha_websocket import HAWebSocket
@@ -246,6 +252,8 @@ class PrismDesktopApp(QObject):
 
         # Media player album art cache (entity_id -> last entity_picture URL)
         self._media_art_cache = {}
+        self._forecast_times = {}  # weather entity_id -> when its forecast was fetched
+        self._history_times = {}  # sensor entity_id -> when its last 24 hours were fetched
         # Camera image cache (entity_id -> (timestamp, QPixmap))
         self._camera_cache = {}
         # image.* entity_picture path cache (change detection)
@@ -297,6 +305,7 @@ class PrismDesktopApp(QObject):
 
         # Welcome walkthrough on first launch
         QTimer.singleShot(800, self._maybe_show_welcome)
+        QTimer.singleShot(800, self._maybe_offer_new_design)
 
         # Refresh buttons once the MDI mapping finishes loading in the background
         icon_signals.mapping_loaded.connect(self._on_mdi_mapping_loaded)
@@ -326,6 +335,28 @@ class PrismDesktopApp(QObject):
         dash.set_ignore_focus_loss(True)
         dash.btn_settings.clicked.connect(self._end_welcome)
         notify_welcome(dash, self._on_welcome_done)
+
+    def _maybe_offer_new_design(self):
+        """Once, to those who had Prism before the new design; the walkthrough comes first."""
+        if not (self.dashboard and ui.CLASSIC and self.config.get("welcome_shown", False)):
+            return
+        if 'design' in self.config.get('appearance', {}):
+            return  # they have chosen
+        from ui.notifications import notify_new_design
+
+        notify_new_design(self.dashboard, self._try_new_design, self._keep_classic)
+
+    def _keep_classic(self):
+        # Also called when the restart notice replaces the offer: then the choice was made in Settings.
+        self.config.setdefault('appearance', {}).setdefault('design', 'classic')
+        self.save_config()
+
+    def _try_new_design(self):
+        from services.auto_updater import relaunch_app
+
+        self.config.setdefault('appearance', {})['design'] = 'new'
+        self.save_config()
+        relaunch_app()
 
     # ── Connecting to Home Assistant ──
 
@@ -371,6 +402,8 @@ class PrismDesktopApp(QObject):
             self._sign_in_task = None
             dash.set_ignore_focus_loss(False)
         self.config.setdefault('home_assistant', {}).update(url=url, token=token)
+        if getattr(dash, 'settings_widget', None):
+            dash.settings_widget.load_config()  # or its next Save would put the empty address and token back
         await self._process_settings_change(self.config)
         if dash.isVisible():
             dash.raise_()
@@ -603,6 +636,7 @@ class PrismDesktopApp(QObject):
             on_left_click=self._toggle_dashboard, on_quit=self._quit, theme=self.theme_manager.get_effective_theme()
         )
         self.tray_manager.start()
+        self.tray_manager.signals.show_clicked.connect(self._show_dashboard)
         self.tray_manager.signals.reset_position_clicked.connect(self.dashboard.reset_window_position)
         self.tray_manager.set_reset_position_visible(self.dashboard.window_move_available())
 
@@ -925,6 +959,14 @@ class PrismDesktopApp(QObject):
             self.dashboard.toggle(self._tray_geometry())
 
     @pyqtSlot()
+    def _show_dashboard(self):
+        """The tray menu's "Show": unlike a click on the icon, it never closes an open window."""
+        if self.dashboard and self.dashboard.is_open():
+            self.dashboard.bring_to_front()
+        else:
+            self._toggle_dashboard()
+
+    @pyqtSlot()
     def _quit(self):
         """Quit the application."""
         self._push_sensor_state_sync(False)
@@ -988,6 +1030,11 @@ class PrismDesktopApp(QObject):
         self._apply_layout_settings()
         self._apply_shortcut_settings()
         self._notify_glass_ui_change(glass_was_active, glass_ui_enabled)
+        design = self.config.get('appearance', {}).get('design')
+        if self.dashboard and design and (design == 'classic') != ui.CLASSIC:
+            from ui.notifications import notify_design_restart
+
+            notify_design_restart(self.dashboard)
 
         if ha_changed:
             await self._restart_ha_connections(keep_registration=same_instance)
@@ -1307,9 +1354,17 @@ class PrismDesktopApp(QObject):
         row = slot // self.dashboard.cols
         col = slot % self.dashboard.cols
         page = self._current_page()
-        self.config['buttons'] = [
-            b for b in buttons if not (b.get('row') == row and b.get('col') == col and b.get('page', 0) == page)
-        ]
+        button = next(
+            (b for b in buttons if b.get('row') == row and b.get('col') == col and b.get('page', 0) == page), None
+        )
+        if button is not None:
+            from ui.notifications import notify_remove_tile
+
+            name = button.get('label') or (entity_label(button) if button.get('entity_id') else '')
+            notify_remove_tile(self.dashboard, name, lambda: self._remove_button(button))
+
+    def _remove_button(self, button: dict):
+        self.config['buttons'] = [b for b in self.config.get('buttons', []) if b != button]
         self.save_config()
         self._close_orphaned_pips()
         if self.dashboard:
@@ -1389,7 +1444,14 @@ class PrismDesktopApp(QObject):
 
     @pyqtSlot(dict)
     def on_button_clicked(self, config):
-        _create_task_safe(self._handle_button_click(config))
+        _create_task_safe(self._click(config))
+
+    async def _click(self, config):
+        try:
+            await self._handle_button_click(config)
+        finally:
+            if 'when_done' in config:  # a slider waits for the answer before it sends the next value
+                config['when_done']()
 
     async def _handle_button_click(self, config):
         if config.get('type') == 'pin_window':
@@ -1404,7 +1466,7 @@ class PrismDesktopApp(QObject):
         entity_id = config.get('entity_id', '')
         if entity_id:
             state = await self.ha_client.get_state(entity_id)
-            label = config.get('label') or entity_id.split('.', 1)[-1].replace('_', ' ').title()
+            label = config.get('label') or entity_label({'entity_id': entity_id})
             # Stateless trigger entities (scenes, buttons) report 'unknown' until
             # first used, so only 'unavailable' means they can't be triggered.
             blocked = (
@@ -1429,11 +1491,19 @@ class PrismDesktopApp(QObject):
                     notify_hold_to_unlock(self.dashboard, label)
                     return
                 config = {**config, 'action': 'lock'}
-        await self.service_dispatcher.handle_button_click(config)
+        await self._run_action(self.service_dispatcher.handle_button_click(config), config)
+
+    async def _run_action(self, action, config: dict):
+        """Say so when Home Assistant refuses: the tile alone would just stay as it is."""
+        if await action is False:
+            from ui.notifications import notify_action_failed
+
+            notify_action_failed(self.dashboard, config.get('label') or entity_label(config))
 
     @pyqtSlot(str, float)
     def on_volume_scroll(self, entity_id, volume):
-        _create_task_safe(self.service_dispatcher.handle_volume_scroll(entity_id, volume))
+        action = self.service_dispatcher.handle_volume_scroll(entity_id, volume)
+        _create_task_safe(self._run_action(action, {'entity_id': entity_id}))
 
     @pyqtSlot(int, str)
     def on_media_command(self, slot, command):
@@ -1447,30 +1517,40 @@ class PrismDesktopApp(QObject):
             (b for b in buttons if b.get('row') == row and b.get('col') == col and b.get('page', 0) == page), None
         )
         if btn and btn.get('entity_id'):
-            _create_task_safe(self.service_dispatcher.handle_media_command(btn['entity_id'], command))
+            action = self.service_dispatcher.handle_media_command(btn['entity_id'], command)
+            _create_task_safe(self._run_action(action, btn))
 
-    @pyqtSlot(int, QRect, dict)
-    def on_weather_forecast_requested(self, slot: int, rect: QRect, config: dict):
-        _create_task_safe(self._async_fetch_and_show_weather(slot, rect, config))
+    @pyqtSlot(str)
+    def on_weather_forecast_requested(self, entity_id: str):
+        """The weather card opened: it shows what is known until this is in."""
+        _create_task_safe(self._refresh_weather(entity_id))
 
-    async def _async_fetch_and_show_weather(self, slot: int, rect: QRect, config: dict):
-        entity_id = config.get('entity_id')
-        if not entity_id:
-            return
-
-        # 1. Fetch current state to ensure ui has it
-        state = await self.ha_client.get_state(entity_id)
+    async def _refresh_weather(self, entity_id: str):
+        state, _ = await asyncio.gather(self.ha_client.get_state(entity_id), self._fetch_forecast(entity_id))
         if state:
             self.on_state_changed(entity_id, state, live=False)
 
-        # 2. Fetch forecast
-        forecast_response = await self.ha_client.get_weather_forecast(entity_id, "daily")
+    async def _fetch_forecast(self, entity_id: str):
+        self._forecast_times[entity_id] = time.monotonic()
+        forecasts = await self.ha_client.get_weather_forecast(entity_id, "daily")
+        if not forecasts:
+            self._forecast_times.pop(entity_id, None)  # try again at the next change
+        if self.dashboard:
+            self.dashboard.set_forecast(entity_id, forecasts)
 
-        # 3. Present overlay
-        if self.dashboard and self.dashboard.overlay_manager:
-            # HAClient already returns the forecast list directly
-            forecasts = forecast_response if isinstance(forecast_response, list) else []
-            self.dashboard.overlay_manager.start_weather(slot, rect, config, forecasts)
+    def _shows_history(self, entity_id: str) -> bool:
+        return not ui.CLASSIC and any(
+            b.get('entity_id') == entity_id and b.get('display_style') == 'history'
+            for b in self.config.get('buttons', [])
+        )
+
+    async def _fetch_history(self, entity_id: str):
+        self._history_times[entity_id] = time.monotonic()
+        history = await self.ha_client.get_last_day(entity_id)
+        if history is None:
+            self._history_times[entity_id] -= HISTORY_MAX_AGE - 60  # try again in a minute, not at every reading
+        elif self.dashboard:
+            self.dashboard.set_history(entity_id, history)
 
     @pyqtSlot(str, dict)
     def on_state_changed(self, entity_id, new_state, live=True):
@@ -1485,7 +1565,16 @@ class PrismDesktopApp(QObject):
         if self.dashboard:
             self.dashboard.update_entity_state(entity_id, new_state, live=live)
 
-            if entity_id.startswith('camera.'):
+            if entity_id.startswith('weather.'):
+                fetched = self._forecast_times.get(entity_id)
+                if fetched is None or time.monotonic() - fetched > FORECAST_MAX_AGE:
+                    _create_task_safe(self._fetch_forecast(entity_id))
+            elif entity_id.startswith('sensor.'):
+                fetched = self._history_times.get(entity_id)
+                old = fetched is None or time.monotonic() - fetched > HISTORY_MAX_AGE
+                if old and self._shows_history(entity_id):
+                    _create_task_safe(self._fetch_history(entity_id))
+            elif entity_id.startswith('camera.'):
                 _create_task_safe(self._fetch_camera_image(entity_id))
             elif entity_id.startswith('image.'):
                 _create_task_safe(self._fetch_image_entity(entity_id, new_state))
@@ -1892,6 +1981,8 @@ class PrismDesktopApp(QObject):
     @pyqtSlot()
     def _on_mdi_mapping_loaded(self):
         if self.dashboard and self.dashboard.all_button_configs:
+            for button in self.dashboard.buttons:
+                button.invalidate_style_cache()  # it knows the icon's name, not that its picture has come
             self.dashboard.set_buttons(
                 self.dashboard.all_button_configs,
                 self.dashboard.config.get('appearance', {}),
@@ -2035,6 +2126,9 @@ if __name__ == '__main__':
         # the module here ensures the patch is applied early enough.
         if sys.platform == "darwin":
             import services.input_manager  # noqa: F401  — triggers the keycode_context cache
+
+        if prefers_reduced_motion():
+            motion.reduce()  # before anything that reads its durations is made
 
         controller = PrismDesktopApp()
         loop.run_forever()

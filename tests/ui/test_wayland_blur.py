@@ -715,10 +715,10 @@ def test_stage_present_clears_app_id_before_maximizing(stage, monkeypatch):
     assert order[:-1] and all(item == ("clear", True) for item in order[:-1])
 
 
-def test_stage_fade_in_waits_for_map_then_shows_child_and_blur(qtbot, stage):
+def test_stage_fade_in_waits_for_map_then_shows_child_and_blur(qtbot, stage, monkeypatch):
     window, child, session = stage
     window.MAP_SETTLE_MS = 10
-    window.FADE_IN_MS = 20
+    monkeypatch.setattr("ui.motion.OPEN", 20)
     finished = []
 
     window.present_fade_in(blur_enabled=True, on_finished=lambda: finished.append(True))
@@ -735,11 +735,11 @@ def test_stage_fade_in_waits_for_map_then_shows_child_and_blur(qtbot, stage):
     assert "region" in session.names()
 
 
-def test_stage_fade_out_disables_blur_before_hiding_stage(qtbot, stage):
+def test_stage_fade_out_disables_blur_before_hiding_stage(qtbot, stage, monkeypatch):
     window, child, session = stage
     window.MAP_SETTLE_MS = 10
-    window.FADE_IN_MS = 20
-    window.FADE_OUT_MS = 20
+    monkeypatch.setattr("ui.motion.OPEN", 20)
+    monkeypatch.setattr("ui.motion.CHANGE", 20)
     window.HIDE_COMMIT_MS = 15
 
     done = []
@@ -756,11 +756,11 @@ def test_stage_fade_out_disables_blur_before_hiding_stage(qtbot, stage):
     assert ("destroy", 1) in session.log or any(entry[0] == "destroy" for entry in session.log)
 
 
-def test_stage_fade_in_can_interrupt_fade_out_without_remapping(qtbot, stage):
+def test_stage_fade_in_can_interrupt_fade_out_without_remapping(qtbot, stage, monkeypatch):
     window, child, _ = stage
     window.MAP_SETTLE_MS = 10
-    window.FADE_IN_MS = 20
-    window.FADE_OUT_MS = 120
+    monkeypatch.setattr("ui.motion.OPEN", 20)
+    monkeypatch.setattr("ui.motion.CHANGE", 120)
     window.HIDE_COMMIT_MS = 20
 
     opened = []

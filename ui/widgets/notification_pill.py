@@ -40,10 +40,12 @@ from PyQt6.QtWidgets import (
 )
 
 from core.localization_manager import t
-from core.utils import SYSTEM_FONT
+from ui import motion
 from ui.icons import get_icon, get_mdi_font
+from ui.styles import DANGER, KIND_COLORS, SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill, rgba
+from ui.widgets.tile_text import text_font
 
-RADIUS = 10
+RADIUS = 12
 SHADOW = 12  # px the shadow reaches past the pill
 PAD_LEFT, PAD_RIGHT, PAD_V = 12, 8, 8
 SPACING = 8
@@ -60,13 +62,6 @@ _KIND_ICONS = {
     "success": "check-circle-outline",
     "warning": "alert-outline",
     "error": "alert-circle-outline",
-}
-# (dark theme, light theme)
-_KIND_COLORS = {
-    "info": ("#62a8ff", "#1f6fd1"),
-    "success": ("#5fd38a", "#1d8f4e"),
-    "warning": ("#f2c14e", "#a86a0c"),
-    "error": ("#ff7b72", "#c9372c"),
 }
 
 
@@ -126,6 +121,7 @@ class PillStyle:
     dark: bool = True
     glass: bool = False
     text: str = "#ffffff"
+    accent: str = "#0078d4"
 
 
 class _PillShadow(QWidget):
@@ -176,7 +172,7 @@ class _StepDots(QWidget):
         self._count = count
         self._step = step
         self._dark = dark
-        self.setFixedSize(count * DOT_PITCH - (DOT_PITCH - DOT), 16)
+        self.setFixedSize(count * DOT_PITCH - (DOT_PITCH - DOT) + 2, 16)  # 1 px at each end for the outline
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def paintEvent(self, event):
@@ -184,7 +180,7 @@ class _StepDots(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         cy = self.height() // 2
         for i in range(self._count):
-            center = QPoint(i * DOT_PITCH + DOT // 2, cy)
+            center = QPoint(1 + i * DOT_PITCH + DOT // 2, cy)
             if i == self._step:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(255, 255, 255, 220) if self._dark else QColor(0, 0, 0, 200))
@@ -202,22 +198,19 @@ class _PillButton(QPushButton):
         super().__init__(text)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(CONTROL_H)
-        self.setFont(QFont(SYSTEM_FONT, 10, QFont.Weight.Medium))
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setFont(text_font(13, QFont.Weight.DemiBold))
         if fill:
-            hover = QColor(fill).lighter(112).name()
-            css = (
-                f"QPushButton {{ background: {fill}; color: #ffffff; border: none; border-radius: 6px;"
-                f" padding: 0 {padding + 2}px; }}"
-                f"QPushButton:hover {{ background: {hover}; }}"
-            )
+            rest, hover, pressed, color = fill, hover_fill(fill), hover_fill(hover_fill(fill)), "#ffffff"
         else:
-            hover = "rgba(255,255,255,0.10)" if style.dark else "rgba(0,0,0,0.07)"
-            css = (
-                f"QPushButton {{ background: transparent; color: {color or style.text}; border: none;"
-                f" border-radius: 6px; padding: 0 {padding}px; }}"
-                f"QPushButton:hover {{ background: {hover}; }}"
-            )
-        self.setStyleSheet(css)
+            rest, hover, pressed = "transparent", rgba(style.text, 0.10), rgba(style.text, 0.17)
+        self.setStyleSheet(
+            f"QPushButton {{ background: {rest}; color: {color or style.text}; border: 2px solid transparent;"
+            f" border-radius: 6px; padding: 0 {padding - 2 if padding else 0}px; }}"
+            f"QPushButton:hover {{ background: {hover}; }}"
+            f"QPushButton:pressed {{ background: {pressed}; }}"
+            f"QPushButton:focus {{ border-color: {style.text}; }}"
+        )
 
 
 class NotificationPill(QWidget):
@@ -268,7 +261,7 @@ class NotificationPill(QWidget):
         self.label = QLabel()
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
-        self.label.setFont(QFont(SYSTEM_FONT, 10))
+        self.label.setFont(text_font(13))
         self.label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
         self._layout.addWidget(self.label, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -286,11 +279,11 @@ class NotificationPill(QWidget):
         self.guide_title = QLabel()
         self.guide_title.setTextFormat(Qt.TextFormat.PlainText)
         self.guide_title.setWordWrap(True)
-        self.guide_title.setFont(QFont(SYSTEM_FONT, 11, QFont.Weight.DemiBold))
+        self.guide_title.setFont(text_font(14, QFont.Weight.DemiBold))
         self.guide_body = QLabel()
         self.guide_body.setTextFormat(Qt.TextFormat.PlainText)
         self.guide_body.setWordWrap(True)
-        self.guide_body.setFont(QFont(SYSTEM_FONT, 10))
+        self.guide_body.setFont(text_font(13))
         self._guide_foot = QHBoxLayout()
         self._guide_foot.setContentsMargins(0, 0, 0, 0)
         self._guide_foot.setSpacing(SPACING)
@@ -317,13 +310,12 @@ class NotificationPill(QWidget):
         self._style = style
         self._shadow.set_dark(style.dark)
         kind = notice.kind if notice.kind in KINDS else "info"
-        accent = _KIND_COLORS[kind][0 if style.dark else 1]
+        accent = KIND_COLORS[kind][0 if style.dark else 1]
 
         glyph = notice.icon or _KIND_ICONS[kind]
         if len(glyph) > 2:  # an MDI name rather than a glyph
             glyph = get_icon(glyph)
-        mdi = QFont(get_mdi_font())
-        mdi.setPixelSize(18)
+        mdi = get_mdi_font(18)
 
         for w in self._controls:
             self._layout.removeWidget(w)
@@ -331,9 +323,7 @@ class NotificationPill(QWidget):
         self._controls = []
         self.close_button = self.confirm_button = self.cancel_button = self.action_button = None
 
-        secondary = QColor(style.text)
-        secondary.setAlphaF(0.72)
-        secondary_css = secondary.name(QColor.NameFormat.HexArgb)
+        secondary_css = SECONDARY_ON_DARK if style.dark else SECONDARY_ON_LIGHT
 
         guide = notice.guide
         self._guide_box.setVisible(guide is not None)
@@ -358,7 +348,7 @@ class NotificationPill(QWidget):
             cancel = notice.cancel_text or t("notification_banner.cancel")
             self.cancel_button = _PillButton(cancel, style, color=secondary_css)
             self.cancel_button.clicked.connect(lambda: self.leave("reject"))
-            fill = _KIND_COLORS["error"][1] if notice.destructive else ("#2f7de1" if style.dark else "#1f6fd1")
+            fill = DANGER if notice.destructive else style.accent
             self.confirm_button = _PillButton(notice.confirm_text, style, fill=fill)
             self.confirm_button.clicked.connect(lambda: self.leave("confirm"))
             self._controls = [self.cancel_button, self.confirm_button]
@@ -368,9 +358,7 @@ class NotificationPill(QWidget):
                 self.action_button.clicked.connect(lambda: self.leave("action"))
                 self._controls.append(self.action_button)
             self.close_button = _PillButton(get_icon("close"), style, color=secondary_css, padding=0)
-            close_font = QFont(get_mdi_font())
-            close_font.setPixelSize(15)
-            self.close_button.setFont(close_font)
+            self.close_button.setFont(get_mdi_font(16))
             self.close_button.setFixedWidth(CONTROL_H)
             self.close_button.setToolTip(t("notification_banner.dismiss"))
             self.close_button.setAccessibleName(t("notification_banner.dismiss"))
@@ -405,9 +393,7 @@ class NotificationPill(QWidget):
         self._guide_foot.addStretch(1)
         self.cancel_button = _PillButton(guide.skip_text, style, color=secondary_css)
         self.cancel_button.clicked.connect(lambda: self.leave("reject"))
-        self.confirm_button = _PillButton(
-            guide.done_text if last else guide.next_text, style, fill="#2f7de1" if style.dark else "#1f6fd1"
-        )
+        self.confirm_button = _PillButton(guide.done_text if last else guide.next_text, style, fill=style.accent)
         self.confirm_button.clicked.connect(self._guide_next)
         self._guide_foot.addWidget(self.cancel_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self._guide_foot.addWidget(self.confirm_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -524,15 +510,15 @@ class NotificationPill(QWidget):
         self.show()
         self.raise_above_siblings()
 
-    def fade_to(self, value: float, ms: int, then=None):
+    def fade_to(self, value: float, then=None):
         """Fade in or out in place. Fading out claims the exit (no default slide-away)."""
         if value <= 0.0:
             self._exit_claimed = True
         self._slide_anim.stop()
         self._reveal_anim.stop()
         self._fade_then = then
-        self._reveal_anim.setDuration(ms)
-        self._reveal_anim.setEasingCurve(QEasingCurve.Type.OutCubic if value > 0 else QEasingCurve.Type.InCubic)
+        self._reveal_anim.setDuration(motion.TOUCH)
+        self._reveal_anim.setEasingCurve(QEasingCurve.Type.Linear)
         self._reveal_anim.setStartValue(self._reveal)
         self._reveal_anim.setEndValue(value)
         self._reveal_anim.start()
@@ -558,7 +544,7 @@ class NotificationPill(QWidget):
         self.set_reveal(0.0)
         self.show()
         self.raise_above_siblings()
-        self._animate(start, pos, 1.0, 240, QEasingCurve.Type.OutCubic)
+        self._animate(start, pos, 1.0, motion.OPEN)
         if self.notice:
             self.notice.shown_at = monotonic()
 
@@ -590,7 +576,7 @@ class NotificationPill(QWidget):
         self._leaving = True
         self._fade_then = None
         end = QPoint(self.x(), self.y() + 6)
-        self._animate(self.pos(), end, 0.0, 170, QEasingCurve.Type.InCubic)
+        self._animate(self.pos(), end, 0.0, motion.CHANGE)
 
     def vanish(self):
         """Hide at once, without reporting anything."""
@@ -613,15 +599,15 @@ class NotificationPill(QWidget):
             host.raise_()
         self.raise_()
 
-    def _animate(self, start: QPoint, end: QPoint, reveal_to: float, ms: int, curve):
+    def _animate(self, start: QPoint, end: QPoint, reveal_to: float, ms: int):
         self._slide_anim.stop()
         self._slide_anim.setDuration(ms)
-        self._slide_anim.setEasingCurve(curve)
+        self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide_anim.setStartValue(start)
         self._slide_anim.setEndValue(end)
         self._reveal_anim.stop()
         self._reveal_anim.setDuration(ms)
-        self._reveal_anim.setEasingCurve(curve)
+        self._reveal_anim.setEasingCurve(QEasingCurve.Type.Linear)
         self._reveal_anim.setStartValue(self._reveal)
         self._reveal_anim.setEndValue(reveal_to)
         self._slide_anim.start()
@@ -680,10 +666,10 @@ class NotificationPill(QWidget):
         path.addRoundedRect(body, RADIUS, RADIUS)
 
         if self._style.dark:
-            fill = QColor(30, 30, 32, 238 if self._style.glass else 250)
+            fill = QColor(30, 30, 32, 238 if self._style.glass else 255)
             border = QColor(255, 255, 255, 30)
         else:
-            fill = QColor(252, 252, 252, 240 if self._style.glass else 252)
+            fill = QColor(252, 252, 252, 240 if self._style.glass else 255)
             border = QColor(0, 0, 0, 32)
         p.fillPath(path, fill)
         p.setPen(QPen(border, 1))
@@ -692,7 +678,7 @@ class NotificationPill(QWidget):
 
         if self._progress > 0.0 and self.notice:
             kind = self.notice.kind if self.notice.kind in KINDS else "info"
-            line = QColor(_KIND_COLORS[kind][0 if self._style.dark else 1])
+            line = QColor(KIND_COLORS[kind][0 if self._style.dark else 1])
             line.setAlpha(190)
             p.setClipPath(path)
             p.setPen(Qt.PenStyle.NoPen)

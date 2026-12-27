@@ -32,6 +32,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 
 from core.utils import SYSTEM_FONT
+from ui.icons import get_icon, get_mdi_font
 from ui.utils import floating_window
 
 # KDE users match this in a window rule to float the PiP over fullscreen apps.
@@ -410,10 +411,11 @@ class CameraPipWindow(QWidget):
         p.setBrush(QColor(0, 0, 0, 140))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(cr)
-        p.setPen(QPen(QColor("white"), 2))
-        m = 8
-        p.drawLine(cr.left() + m, cr.top() + m, cr.right() - m, cr.bottom() - m)
-        p.drawLine(cr.right() - m, cr.top() + m, cr.left() + m, cr.bottom() - m)
+        p.setPen(QColor("white"))
+        icon_font = get_mdi_font(18)
+        icon_font.setPixelSize(18)  # in Classic the size above is in points
+        p.setFont(icon_font)
+        p.drawText(cr, Qt.AlignmentFlag.AlignCenter, get_icon('close'))
 
         # Resize grips in the bottom corners.
         p.setPen(QPen(QColor(255, 255, 255, 160), 2))

@@ -57,6 +57,7 @@ class DeleteShortcutTests(unittest.TestCase):
 
     def _open_delete_confirm(self, btn):
         dash, config = make_dashboard([btn])
+        self.addCleanup(dash.hide)  # or it catches the mouse in a later test
         dash.show_settings()
         _app.processEvents()
         dash.settings_widget._on_delete_shortcut(btn)
@@ -103,6 +104,7 @@ class GridWidthRestoreTests(unittest.TestCase):
     def setUp(self):
         self.grid_width = calculate_width(GRID_COLS)
         self.dash, _ = make_dashboard([shortcut_button(label="Kitchen light")])
+        self.addCleanup(self.dash.hide)
 
     def _to_settings(self):
         self.dash.show_settings()

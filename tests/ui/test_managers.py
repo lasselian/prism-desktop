@@ -1,13 +1,14 @@
 import copy
 
 import pytest
-from PyQt6.QtCore import QRect, QPoint
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
+from PyQt6.QtGui import QKeyEvent, QPixmap
 
 from ui.dashboard import Dashboard
 from ui.managers.grid_manager import GridManager, VirtualButton
 from ui.managers import overlay_manager as om_mod
 from ui.theme_manager import ThemeManager
-from ui.widgets import overlays as ov
+from ui import motion
 
 CFGS = [
     {'type': 'switch', 'entity_id': 'light.a', 'label': 'A', 'row': 0, 'col': 0},
@@ -19,8 +20,8 @@ CFGS = [
 
 @pytest.fixture(autouse=True)
 def fast_overlays(monkeypatch):
-    for name in ('MORPH_OPEN_DURATION', 'MORPH_CLOSE_DURATION', 'CONTENT_FADE_DURATION'):
-        monkeypatch.setattr(ov, name, 20)
+    for name in ('OPEN', 'CHANGE', 'TOUCH'):
+        monkeypatch.setattr(motion, name, 20)
 
 
 @pytest.fixture
@@ -103,6 +104,89 @@ def test_set_buttons_resets_button_when_entity_changes(dash):
     assert btn(dash, 'light.z')._state == 'off'
 
 
+@pytest.fixture
+def restyled(monkeypatch):
+    """The entity of every tile that gets a new stylesheet: the slow part of a rebuild."""
+    from ui.widgets.dashboard_button import DashboardButton
+
+    seen, real = [], DashboardButton.setStyleSheet
+
+    def spy(button, sheet):
+        seen.append(button.config.get('entity_id'))
+        real(button, sheet)
+
+    monkeypatch.setattr(DashboardButton, 'setStyleSheet', spy)
+    return seen
+
+
+def test_rebuilding_an_unchanged_grid_restyles_nothing(dash, restyled):
+    dash.grid_manager.set_buttons(copy.deepcopy(CFGS))
+    assert restyled == []
+
+
+def test_a_new_tile_is_styled_once(dash, restyled):
+    dash.update_entity_state('light.new', {'state': 'on', 'attributes': {'brightness': 90}})
+    dash.grid_manager.set_buttons([*copy.deepcopy(CFGS), {**CFGS[0], 'entity_id': 'light.new', 'row': 1, 'col': 3}])
+    assert restyled == ['light.new'] and btn(dash, 'light.new')._state == 'on'
+
+
+def test_editing_a_tile_leaves_the_others_alone(dash):
+    before = {b.config['entity_id']: b for b in dash.buttons if b.config}
+    # As the editor saves it: taken out, and added again at the end.
+    dash.grid_manager.set_buttons([*copy.deepcopy(CFGS[1:]), {**CFGS[0], 'label': 'New name'}])
+    assert {b.config['entity_id']: b for b in dash.buttons if b.config} == before
+    assert before['light.a'].name_label.text() == 'New name'
+    # Empty tiles stay last: those are the ones a shrinking grid takes away.
+    assert [bool(b.config) for b in dash.buttons] == [True] * 4 + [False] * 4
+
+
+def test_tiles_of_the_same_entity_each_get_a_button(dash):
+    twins = [{**CFGS[0], 'label': f'Twin {col}', 'col': col} for col in range(3)]
+    dash.grid_manager.set_buttons(twins)
+    assert [(b.slot, b.name_label.text()) for b in dash.buttons if b.config] == [
+        (0, 'Twin 0'),
+        (1, 'Twin 1'),
+        (2, 'Twin 2'),
+    ]
+
+
+def test_another_type_for_the_same_entity_starts_afresh(dash):
+    dash.update_entity_state('light.a', {'state': 'on', 'attributes': {}})
+    dash.grid_manager.set_buttons([{**CFGS[0], 'type': 'widget'}])
+    assert btn(dash, 'light.a')._value == 'on' and btn(dash, 'light.a')._state == 'off'
+
+
+def test_an_automation_that_only_gets_triggered_loses_its_colour(dash):
+    automation = {'type': 'automation', 'entity_id': 'automation.x', 'row': 0, 'col': 0, 'action': 'toggle'}
+    dash.grid_manager.set_buttons([automation])
+    dash.update_entity_state('automation.x', {'state': 'on', 'attributes': {}})
+    coloured = btn(dash, 'automation.x').styleSheet()
+    dash.grid_manager.set_buttons([{**automation, 'action': 'trigger'}])
+    assert btn(dash, 'automation.x').styleSheet() != coloured
+
+
+def test_a_rebuild_shows_whether_the_window_is_pinned(dash):
+    pin = {'type': 'pin_window', 'row': 0, 'col': 0}
+    dash.grid_manager.set_buttons([dict(pin)])
+    dash.config['appearance']['pin_window'] = True
+    dash.grid_manager.set_buttons([dict(pin)])
+    assert next(b for b in dash.buttons if b.config)._state == 'on'
+
+
+def test_icons_appear_when_their_list_arrives_late(dash, monkeypatch):
+    from types import SimpleNamespace
+
+    import main
+    from ui.widgets import dashboard_button
+
+    monkeypatch.setattr(dashboard_button, 'get_icon', lambda name: '?')
+    dash.set_buttons([{**CFGS[0], 'icon': 'mdi:rocket'}], {'pages': 1})
+    assert btn(dash, 'light.a').value_label.text() == '?'
+    monkeypatch.setattr(dashboard_button, 'get_icon', lambda name: 'R')
+    main.PrismDesktopApp._on_mdi_mapping_loaded(SimpleNamespace(dashboard=dash))
+    assert btn(dash, 'light.a').value_label.text() == 'R'
+
+
 def test_set_buttons_grows_button_pool_with_rows(dash):
     dash._rows = 3
     dash.grid_manager.set_buttons(copy.deepcopy(CFGS))
@@ -146,12 +230,38 @@ def test_emit_service_adds_skip_debounce_once(om, emitted):
     assert emitted[0]["skip_debounce"] is True and emitted[1]["skip_debounce"] is False
 
 
-def test_dimmer_open_sets_initial_value_from_brightness(dash, om, qtbot):
+def test_dimmer_open_shows_the_brightness_and_follows_it(dash, om, qtbot):
     dash.update_entity_state('light.a', {'state': 'on', 'attributes': {'brightness': 127}})
     om.start_dimmer(btn(dash, 'light.a').slot, rect_of(dash, 'light.a'), btn(dash, 'light.a').config)
     assert om.dimmer_overlay.isVisible() and om.any_overlay_open()
-    assert om.dimmer_overlay._value == 49
+    assert om.dimmer_overlay._parts == {'level': 0.5}
     assert om._active_dimmer_entity == 'light.a'
+    dash.update_entity_state('light.a', {'state': 'on', 'attributes': {'brightness': 255}})
+    assert om.dimmer_overlay._parts == {'level': 1.0}
+
+
+def test_speaker_card_follows_its_player_and_sends_what_is_pressed(qtbot, emitted, dash, om):
+    entity = 'media_player.a'
+    dash.set_buttons([{'type': 'media_player', 'entity_id': entity, 'row': 0, 'col': 0, 'span_x': 2, 'span_y': 2}])
+    dash.update_entity_state(entity, {'state': 'playing', 'attributes': {'entity_picture': '/a', 'media_title': 'One'}})
+    first, second = QPixmap(8, 8), QPixmap(8, 8)
+    dash.update_media_art(entity, first)
+    btn(dash, entity)._on_long_press()
+    o = om.speaker_overlay
+    assert o.isVisible() and o._cover is first and o._states() == ('One',)
+    dash.update_media_art(entity, second)
+    dash.update_media_art('media_player.b', first)
+    assert o._cover is second
+    dash.update_entity_state(entity, {'state': 'paused', 'attributes': {'media_title': 'Two'}})
+    assert o._states() == ('Two',)
+    o.command_requested.emit('volume_set', {'volume_level': 0.2})
+    assert emitted[0]['service'] == 'media_player.volume_set' and emitted[0]['entity_id'] == entity
+    assert emitted[0]['service_data'] == {'volume_level': 0.2}
+    with qtbot.waitSignal(o.finished):
+        o.close_morph()
+    assert om._active_speaker_entity is None and btn(dash, entity)._morph_eff.get_opacity() == 1.0
+    o.command_requested.emit('media_play', {})
+    assert len(emitted) == 1  # no card is open
 
 
 def test_dimmer_ignores_missing_config_or_entity(dash, om):
@@ -160,53 +270,96 @@ def test_dimmer_ignores_missing_config_or_entity(dash, om):
     assert not om.dimmer_overlay.isVisible()
 
 
-def test_dimmer_live_updates_and_final_value(dash, om, emitted):
-    om._active_dimmer_entity = 'light.a'
-    om._active_dimmer_type = 'switch'
-    om._live_dimming = True
-    om.on_dimmer_value_changed(40)
+@pytest.mark.parametrize(
+    "kind,name,value,service,data",
+    [
+        ('switch', 'level', 40, 'light.turn_on', {'brightness_pct': 40}),
+        ('switch', 'warmth', 2700, 'light.turn_on', {'color_temp_kelvin': 2700}),
+        ('switch', 'hue', [120, 100], 'light.turn_on', {'hs_color': [120, 100]}),
+        ('curtain', 'level', 30, 'cover.set_cover_position', {'position': 30}),
+        ('fan', 'level', 66, 'fan.set_percentage', {'percentage': 66}),
+    ],
+)
+def test_only_lights_follow_the_slider_while_it_moves(om, emitted, kind, name, value, service, data):
+    om._active_dimmer_entity, om._active_dimmer_type = 'any.thing', kind
+    om.dimmer_overlay.sliding = name
+    om.on_dimmer_value_changed(name, value)
     om.process_pending_dimmer()
-    assert emitted[-1]["service"] == "light.turn_on"
-    assert emitted[-1]["service_data"] == {"brightness_pct": 40}
-    om.on_dimmer_value_changed(60)
+    assert len(emitted) == (kind == 'switch')
+    om.dimmer_overlay.sliding = ''  # let go
     om.process_pending_dimmer()
+    om.process_pending_dimmer()
+    assert [(c['service'], c['entity_id'], c['service_data']) for c in emitted] == [(service, 'any.thing', data)]
+
+
+@pytest.mark.parametrize("kind", ['switch', 'curtain'])
+def test_slider_closed_before_the_timer_ran_still_sends(om, emitted, kind):
+    om._active_dimmer_entity, om._active_dimmer_type = 'any.thing', kind
+    om.dimmer_overlay.sliding = 'level'
+    om.on_dimmer_value_changed('level', 44)
     om.on_dimmer_finished()
-    assert emitted[-1]["service_data"] == {"brightness_pct": 60}
+    assert [list(c["service_data"].values()) for c in emitted] == [[44]]
     assert om._active_dimmer_entity is None
-
-
-def test_dimmer_pending_without_active_entity_is_dropped(om, emitted):
-    om.on_dimmer_value_changed(10)
+    om.on_dimmer_value_changed('level', 10)
     om.process_pending_dimmer()
-    assert emitted == []
+    om.on_dimmer_power_changed(True)
+    assert len(emitted) == 1  # no card is open
 
 
-def test_curtain_sends_only_on_release(om, emitted):
-    om._active_dimmer_entity = 'cover.k'
-    om._active_dimmer_type = 'curtain'
-    om._live_dimming = True
-    om.on_dimmer_value_changed(30)
+def test_a_slow_light_gets_the_latest_value_after_its_answer(om, emitted):
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    om.dimmer_overlay.sliding = 'level'
+    for value in (10, 20, 30, 40):
+        om.on_dimmer_value_changed('level', value)
+        om.process_pending_dimmer()
+    assert [c['service_data'] for c in emitted] == [{'brightness_pct': 10}]
+    emitted[0]['when_done']()
     om.process_pending_dimmer()
-    assert emitted == []
-    om.on_dimmer_finished()
-    assert emitted[0]["service"] == "cover.set_cover_position"
-    assert emitted[0]["service_data"] == {"position": 30}
-
-
-def test_volume_release_sends_fraction(om, emitted):
-    om._active_dimmer_entity = 'media_player.tv'
-    om._active_dimmer_type = 'media_player'
-    om.on_dimmer_value_changed(25)
+    assert emitted[-1]['service_data'] == {'brightness_pct': 40}
+    om._sent_at -= 2  # it never answers
+    om.on_dimmer_value_changed('level', 50)
     om.process_pending_dimmer()
-    om.on_dimmer_finished()
-    assert emitted[0]["service"] == "media_player.volume_set"
-    assert emitted[0]["service_data"] == {"volume_level": 0.25}
+    om.on_dimmer_value_changed('level', 60)
+    om.on_dimmer_finished()  # closed while it waits
+    assert [c['service_data']['brightness_pct'] for c in emitted] == [10, 40, 50, 60]
+
+
+@pytest.mark.parametrize(
+    "changes,data",
+    [
+        ([('level', 40), ('hue', [9, 100])], {'brightness_pct': 40, 'hs_color': [9, 100]}),
+        ([('warmth', 3000), ('hue', [9, 100]), ('warmth', 4000)], {'color_temp_kelvin': 4000}),
+        ([('level', 0), ('warmth', 3000)], {'color_temp_kelvin': 3000}),
+        ([('warmth', 3000), ('level', 0)], {'color_temp_kelvin': 3000, 'brightness_pct': 0}),
+    ],
+)
+def test_what_waited_is_sent_as_one_command(om, emitted, changes, data):
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    for change in changes:
+        om.on_dimmer_value_changed(*change)
+    om.process_pending_dimmer()
+    assert [c['service_data'] for c in emitted] == [data]
+
+
+def test_power_button_switches_the_light_and_drops_what_was_waiting(om, emitted):
+    om._active_dimmer_entity, om._active_dimmer_type = 'light.a', 'switch'
+    om.on_dimmer_value_changed('level', 44)
+    om.on_dimmer_power_changed(False)
+    om.process_pending_dimmer()
+    om.on_dimmer_power_changed(True)
+    om._active_dimmer_entity = 'fan.a'
+    om.on_dimmer_power_changed(True)
+    assert [(c['service'], c['entity_id']) for c in emitted] == [
+        ('light.turn_off', 'light.a'),
+        ('light.turn_on', 'light.a'),
+        ('fan.turn_on', 'fan.a'),
+    ]
 
 
 def test_climate_actions_require_active_entity(om, emitted):
     om.on_climate_mode_changed('heat')
     om.on_climate_fan_changed('low')
-    om.on_climate_value_changed(21)
+    om.on_climate_value_changed((21,))
     om.process_pending_climate()
     assert emitted == []
 
@@ -215,7 +368,7 @@ def test_climate_actions_emit_services(om, emitted):
     om._active_climate_entity = 'climate.c'
     om.on_climate_mode_changed('cool')
     om.on_climate_fan_changed('high')
-    om.on_climate_value_changed(22.5)
+    om.on_climate_value_changed((22.5,))
     om.process_pending_climate()
     services = {c["service"]: c["service_data"] for c in emitted}
     assert services["climate.set_hvac_mode"] == {"hvac_mode": "cool"}
@@ -227,9 +380,51 @@ def test_climate_temperature_converted_to_source_unit(dash, om, emitted):
     dash.update_entity_state('climate.c', {'state': 'heat', 'attributes': {'temperature_unit': '°F'}})
     om.set_temperature_unit_preference('celsius')
     om._active_climate_entity = 'climate.c'
-    om.on_climate_value_changed(20)
+    om.on_climate_value_changed((20,))
     om.process_pending_climate()
-    assert emitted[0]["service_data"]["temperature"] == pytest.approx(68, abs=0.5)
+    assert emitted[0]["service_data"] == {"temperature": pytest.approx(68)}
+    om.on_climate_value_changed((20, 25))
+    om.process_pending_climate()
+    assert emitted[1]["service_data"] == {"target_temp_low": pytest.approx(68), "target_temp_high": pytest.approx(77)}
+
+
+@pytest.mark.parametrize(
+    "attrs,targets",
+    [
+        ({'temperature': 68}, (20,)),
+        ({'temperature': None, 'target_temp_low': 68, 'target_temp_high': 77}, (20, 25)),
+        ({'temperature': None}, ()),
+        ({}, ()),
+    ],
+)
+def test_climate_card_never_invents_a_target(dash, om, attrs, targets):
+    om.set_temperature_unit_preference('celsius')
+    state = {'state': 'heat', 'attributes': {'temperature_unit': '°F', **attrs}}
+    dash.update_entity_state('climate.c', state)
+    b = btn(dash, 'climate.c')
+    om.start_climate(b.slot, rect_of(dash, 'climate.c'), b.config)
+    assert om.climate_overlay._targets == pytest.approx(targets)
+
+
+def test_climate_press_just_before_closing_is_sent(om, emitted):
+    om._active_climate_entity = 'climate.c'
+    om.on_climate_value_changed((21.5,))
+    om.on_climate_finished()
+    assert [c["service_data"] for c in emitted] == [{"temperature": 21.5}]
+    om.process_pending_climate()
+    assert len(emitted) == 1
+
+
+def test_weather_card_opens_at_once_and_gets_the_forecast_later(dash, om):
+    b = btn(dash, 'climate.c')
+    om.start_weather(b.slot, rect_of(dash, 'climate.c'), {'entity_id': 'weather.home'}, None)
+    assert om.weather_overlay.isVisible() and om.weather_overlay._forecasts is None
+    dash.set_forecast('weather.other', [{'condition': 'rainy'}])
+    assert om.weather_overlay._forecasts is None
+    days = [{'condition': 'sunny'}]
+    dash.set_forecast('weather.home', days)
+    dash.set_forecast('weather.home', [])  # a failed request
+    assert om.weather_overlay._forecasts == days and dash._forecasts['weather.home'] == days
 
 
 def test_climate_open_and_close_cycle(dash, om, qtbot):
@@ -259,6 +454,28 @@ def test_same_button_tap_toggles_overlay_off(dash, om, qtbot):
     with qtbot.waitSignal(om.dimmer_overlay.finished, timeout=5000):
         om.start_dimmer(a.slot, rect_of(dash, 'light.a'), a.config)
     assert om._pending_open_action is None
+
+
+@pytest.mark.parametrize("row,rows_tall", [(0, 3), (0, 4), (2, 3), (3, 2)])
+@pytest.mark.parametrize("kind,overlay", [('3d_printer', 'printer_overlay'), ('light', 'dimmer_overlay')])
+def test_card_covers_all_of_a_tall_tile(qtbot, kind, overlay, row, rows_tall):
+    """The tile is hidden while its card is open, so what the card doesn't cover is a hole."""
+    tall = {'entity_id': 'x.tall', 'type': kind, 'row': row, 'col': 0, 'span_x': 2, 'span_y': rows_tall}
+    small = [{'entity_id': f'light.{r}', 'type': 'light', 'row': r, 'col': 3} for r in range(5)]
+    d = Dashboard({'appearance': {}}, ThemeManager(), None, "1.0", rows=5, cols=4)
+    qtbot.addWidget(d)
+    d.set_buttons([tall, *small], {'pages': 1})
+    d.show()
+    tile, om = btn(d, 'x.tall'), d.overlay_manager
+    start = om.start_printer if kind == '3d_printer' else om.start_dimmer
+    start(tile.slot, rect_of(d, 'x.tall'), tile.config)
+    card = getattr(om, overlay)
+    hidden = QRect(tile.mapTo(d, QPoint(0, 0)), tile.size())
+    assert card._target_geom.contains(hidden)
+    beside = {f'light.{r}' for r in range(row, row + rows_tall)}
+    assert {b.config['entity_id'] for b in om._overlay_state[card]['siblings'] if b.config} >= beside
+    om.close_all_overlays()
+    assert not om._overlay_state[card]["siblings"] and tile._morph_eff.get_opacity() == 1.0
 
 
 def test_close_all_overlays_is_instant(dash, om):
@@ -341,3 +558,48 @@ def test_fade_opacity_for_coverage_bounds():
     none = f(QRect(0, 0, 100, 100), QRect(500, 500, 20, 20))
     assert 0.0 <= full <= 1.0 and none == 1.0
     assert full < none
+
+
+def press(widget, key, text=''):
+    widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text))
+
+
+@pytest.fixture
+def alarm_keypad(dash, om, qtbot):
+    b = btn(dash, 'alarm_control_panel.h')
+    b.config['label'] = 'H'
+    om.start_alarm(b.slot, rect_of(dash, 'alarm_control_panel.h'), b.config)
+    card = om.alarm_overlay
+    qtbot.waitUntil(lambda: card.get_content_opacity() >= 1.0, timeout=5000)
+    card.configure_code(True, True)
+    card._request_action('disarm')
+    return card
+
+
+def test_the_alarm_code_can_be_typed(dash, om, alarm_keypad):
+    sent = []
+    alarm_keypad.action_requested.connect(lambda action, code: sent.append((action, code)))
+    # A tile with the same key as its shortcut must not fire while a code is typed
+    clicked = []
+    for b in dash.buttons:
+        b.clicked.connect(clicked.append)
+    dash.buttons[0].config['custom_shortcut'] = {'enabled': True, 'value': '1'}
+    for digit in '129':
+        press(dash, getattr(Qt.Key, f'Key_{digit}'), digit)
+    press(dash, Qt.Key.Key_Backspace)
+    press(dash, Qt.Key.Key_3, '3')
+    press(dash, Qt.Key.Key_Return)
+    assert sent == [('disarm', '123')] and clicked == []
+
+
+def test_escape_goes_back_one_layer_at_a_time(dash, om, alarm_keypad, qtbot):
+    closed = []
+    dash.close_animated = lambda: closed.append(True)
+    press(dash, Qt.Key.Key_1, '1')
+    press(dash, Qt.Key.Key_Escape)
+    assert alarm_keypad.isVisible() and not alarm_keypad._pending_action and alarm_keypad._entered_code == ''
+    press(dash, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not alarm_keypad.isVisible(), timeout=5000)
+    assert closed == []
+    press(dash, Qt.Key.Key_Escape)
+    assert closed == [True]

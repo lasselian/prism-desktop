@@ -2,11 +2,13 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator, Optional, Tuple
 
 import aiohttp
 from yarl import URL
 
+from core.localization_manager import t
 from core.utils import keep_task
 
 SERVICE_CALL_TIMEOUT = 10  # seconds
@@ -133,7 +135,7 @@ class HAClient:
         Returns (success, message).
         """
         if not self.url or not self.token:
-            return False, "URL and token are required"
+            return False, t("settings.ha.missing_fields")
 
         try:
             # One-off session so the test always uses the currently configured
@@ -143,22 +145,18 @@ class HAClient:
                 session.get(f"{self.url}/api/", timeout=5) as response,
             ):
                 if response.status == 200:
-                    return True, "Connected"
+                    return True, t("settings.ha.connected")
                 elif response.status == 401:
-                    return False, "Invalid access token"
+                    return False, t("settings.ha.invalid_token")
                 else:
-                    return False, f"HTTP {response.status}"
+                    return False, t("settings.ha.connection_error", detail=f"HTTP {response.status}")
         except asyncio.TimeoutError:
             self.logger.error("Connection test timed out")
-            return False, "Connection timed out"
-        except aiohttp.ClientError as e:
-            detail = str(e) or type(e).__name__
-            self.logger.error(f"Connection test error: {detail}")
-            return False, f"Connection error: {detail}"
+            return False, t("settings.ha.timed_out")
         except Exception as e:
             detail = str(e) or type(e).__name__
             self.logger.error(f"Connection test error: {detail}")
-            return False, f"Error: {detail}"
+            return False, t("settings.ha.connection_error", detail=detail)
 
     async def get_entities(self) -> list[dict]:
         """Fetch all entities."""
@@ -295,6 +293,30 @@ class HAClient:
             self.logger.error(f"Error fetching HA config: {e}")
             return None
 
+    async def get_last_day(self, entity_id: str) -> Optional[tuple[list[float], bool]]:
+        """The last 24 hours of a sensor, one number per finished hour; None if the request failed.
+
+        With True beside them, the numbers are what a meter counted in each hour, otherwise they are averages.
+
+        shortcut: empty for a sensor without a state class, as Home Assistant keeps no statistics for it. For those,
+        history/history_during_period has every single change.
+        """
+        ok, result = await self.ws_command(
+            {
+                "type": "recorder/statistics_during_period",
+                "start_time": (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(),
+                "statistic_ids": [entity_id],
+                "period": "hour",
+                "types": ["mean", "change"],
+            }
+        )
+        if not ok or not isinstance(result, dict):
+            return None
+        rows = result.get(entity_id) or []
+        means = [row["mean"] for row in rows if row.get("mean") is not None]
+        counted = [row["change"] for row in rows if row.get("change") is not None]
+        return (means, False) if means else (counted, bool(counted))
+
     async def get_state(self, entity_id: str) -> Optional[dict]:
         """Get state of a specific entity."""
         try:
@@ -328,8 +350,8 @@ class HAClient:
 
     async def call_service(
         self, domain: str, service: str, entity_id: Optional[str] = None, data: Optional[dict] = None
-    ) -> bool:
-        """Call a service."""
+    ) -> bool | None:
+        """Call a service. None when there was no answer in time: a long script may still be running."""
         try:
             payload = dict(data or {})
             if entity_id:
@@ -340,6 +362,9 @@ class HAClient:
                 f"{self.url}/api/services/{domain}/{service}", json=payload, timeout=SERVICE_CALL_TIMEOUT
             ) as response:
                 return response.status == 200
+        except asyncio.TimeoutError:
+            self.logger.error(f"No answer in time to {domain}.{service}")
+            return None
         except Exception as e:
             self.logger.error(f"Service call failed for {domain}.{service}: {e}")
             return False

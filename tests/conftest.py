@@ -4,6 +4,9 @@ import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("PRISM_DESIGN", "new")  # whatever the developer's own config.json says
+# Never the developer's own keyring: every copy of Prism shares one sign-in there.
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -26,6 +29,12 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     return home
+
+
+@pytest.fixture(autouse=True)
+def isolated_sign_in(tmp_path, monkeypatch):
+    """The encrypted sign-in file normally lies next to config.json, in the project folder."""
+    monkeypatch.setattr("core.token_storage.get_config_path", lambda filename="config.json": tmp_path / filename)
 
 
 @pytest.fixture(autouse=True)

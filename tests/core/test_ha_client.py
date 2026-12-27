@@ -1,11 +1,13 @@
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 import pytest
 from aiohttp import web
 
 from core.ha_client import HAClient
+from core.localization_manager import t
 
 TOKEN = "tok-123"
 
@@ -54,13 +56,13 @@ def test_configure_without_running_loop_is_safe():
 
 async def test_test_connection_success_sends_auth_header(ha):
     client, log = ha
-    assert await client.test_connection() == (True, "Connected")
+    assert await client.test_connection() == (True, t("settings.ha.connected"))
     assert log[0][2]["Authorization"] == f"Bearer {TOKEN}"
 
 
 async def test_test_connection_requires_url_and_token():
-    assert await HAClient("", "t").test_connection() == (False, "URL and token are required")
-    assert await HAClient("http://h", "").test_connection() == (False, "URL and token are required")
+    assert await HAClient("", "t").test_connection() == (False, t("settings.ha.missing_fields"))
+    assert await HAClient("http://h", "").test_connection() == (False, t("settings.ha.missing_fields"))
 
 
 async def test_test_connection_reports_invalid_token(start_server):
@@ -71,7 +73,7 @@ async def test_test_connection_reports_invalid_token(start_server):
     app.router.add_get("/api/", unauthorized)
     server = await start_server(app)
     ok, message = await HAClient(f"http://127.0.0.1:{server.port}", "bad").test_connection()
-    assert (ok, message) == (False, "Invalid access token")
+    assert (ok, message) == (False, t("settings.ha.invalid_token"))
 
 
 async def test_test_connection_reports_other_http_status(start_server):
@@ -82,7 +84,7 @@ async def test_test_connection_reports_other_http_status(start_server):
     app.router.add_get("/api/", broken)
     server = await start_server(app)
     ok, message = await HAClient(f"http://127.0.0.1:{server.port}", "t").test_connection()
-    assert (ok, message) == (False, "HTTP 503")
+    assert (ok, message) == (False, t("settings.ha.connection_error", detail="HTTP 503"))
 
 
 async def test_test_connection_timeout_message(ha, monkeypatch):
@@ -92,12 +94,12 @@ async def test_test_connection_timeout_message(ha, monkeypatch):
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr(aiohttp.ClientSession, "get", slow)
-    assert await client.test_connection() == (False, "Connection timed out")
+    assert await client.test_connection() == (False, t("settings.ha.timed_out"))
 
 
 async def test_test_connection_refused_is_connection_error():
     ok, message = await HAClient("http://127.0.0.1:1", "t").test_connection()
-    assert ok is False and message.startswith("Connection error:")
+    assert ok is False and message.startswith(t("settings.ha.connection_failed"))
 
 
 async def test_test_connection_unexpected_exception_is_reported(ha, monkeypatch):
@@ -107,7 +109,7 @@ async def test_test_connection_unexpected_exception_is_reported(ha, monkeypatch)
         raise ValueError("kaboom")
 
     monkeypatch.setattr(aiohttp.ClientSession, "get", explode)
-    assert await client.test_connection() == (False, "Error: kaboom")
+    assert await client.test_connection() == (False, t("settings.ha.connection_error", detail="kaboom"))
 
 
 async def test_test_connection_uses_current_credentials_not_pooled_session(ha):
@@ -129,7 +131,7 @@ async def test_untrusted_tls_certificate_is_rejected(make_ha_app, self_signed):
     finally:
         await server.close()
     assert ok is False
-    assert message.startswith("Connection error:")
+    assert message.startswith(t("settings.ha.connection_failed"))
     assert log == []
 
 
@@ -189,14 +191,14 @@ async def test_call_service_connection_error_returns_false():
     assert await HAClient("http://127.0.0.1:1", "t").call_service("a", "b") is False
 
 
-async def test_call_service_timeout_returns_false(ha, monkeypatch):
+async def test_call_service_timeout_is_neither_done_nor_refused(ha, monkeypatch):
     client, _ = ha
 
     def slow(self, *a, **k):
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr(aiohttp.ClientSession, "post", slow)
-    assert await client.call_service("a", "b") is False
+    assert await client.call_service("a", "b") is None
 
 
 async def test_weather_forecast_extracts_entity_forecast(ha):
@@ -535,3 +537,35 @@ async def test_config_flow_rejects_unsafe_flow_ids(bad_id):
     assert await client.abort_config_flow(bad_id) is False
     assert (await client.continue_options_flow(bad_id, {}))[0] == 0
     assert await client.abort_options_flow(bad_id) is False
+
+
+@pytest.mark.parametrize(
+    "ok,result,expected",
+    [
+        (
+            True,
+            {'sensor.x': [{'start': 1, 'mean': 20.5}, {'start': 2, 'mean': None}, {'start': 3, 'mean': 21}]},
+            ([20.5, 21], False),
+        ),
+        (True, {'sensor.x': [{'start': 1, 'change': 0.2}, {'start': 2, 'change': 0}]}, ([0.2, 0], True)),
+        (True, {}, ([], False)),  # Home Assistant keeps no statistics for it
+        (False, 'Unknown command', None),
+        (True, None, None),
+    ],
+)
+async def test_the_last_day_of_a_sensor(monkeypatch, ok, result, expected):
+    client, sent = HAClient("http://h", TOKEN), []
+
+    async def ws_command(command):
+        sent.append(command)
+        return ok, result
+
+    monkeypatch.setattr(client, 'ws_command', ws_command)
+    assert await client.get_last_day('sensor.x') == expected
+    assert (sent[0]['type'], sent[0]['statistic_ids'], sent[0]['period']) == (
+        'recorder/statistics_during_period',
+        ['sensor.x'],
+        'hour',
+    )
+    start = datetime.fromisoformat(sent[0]['start_time'])
+    assert timedelta(hours=23, minutes=59) < datetime.now(timezone.utc) - start < timedelta(hours=24, minutes=1)

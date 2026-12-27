@@ -5,8 +5,9 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap
 
 from core.localization_manager import init_localization
-from ui.icons import Icons, load_mdi_font
+from ui.icons import _WEATHER_ICONS, Icons, load_mdi_font, weather_icon
 from ui.theme_manager import ThemeManager
+from ui.visuals.weather_sky import SKIES
 from ui.widgets import dashboard_button as db
 from ui.widgets import dashboard_button_painter as painter_mod
 from ui.widgets import dashboard_button_styles as styles_mod
@@ -117,13 +118,13 @@ def test_apply_ha_state_climate_sets_state_and_target(make):
     b = make(cfg('climate'))
     attrs = {'temperature': 21, 'current_temperature': 18.5, 'temperature_unit': '°C'}
     b.apply_ha_state({'state': 'heat', 'attributes': {**attrs, 'hvac_action': 'heating'}})
-    assert (b.name_label.text(), b.state_label.text()) == ('Thing 18.5°', '→ 21°')
+    assert (b.name_label.text(), b.state_label.text()) == ('Thing', '18.5 → 21°')
     b.set_spans(2, 1)  # room for the words
-    assert b.state_label.text() == 'Heating to 21°'
+    assert b.state_label.text() == '18.5° · Heating to 21°'
     b.apply_ha_state({'state': 'heat', 'attributes': {**attrs, 'hvac_action': 'idle'}})
-    assert b.state_label.text() == 'Set to 21°'
+    assert b.state_label.text() == '18.5° · Set to 21°'
     b.apply_ha_state({'state': 'off', 'attributes': attrs})
-    assert (b.name_label.text(), b.state_label.text()) == ('Thing 18.5°', 'Off')
+    assert (b.name_label.text(), b.state_label.text()) == ('Thing', '18.5° · Off')
 
 
 @pytest.mark.parametrize("ha,word", [('open', 'Open'), ('closed', 'Closed'), ('opening', 'Opening')])
@@ -165,7 +166,7 @@ def test_apply_ha_state_sun_updates_attributes(make):
 def test_apply_ha_state_input_number_shows_formatted_value(make):
     b = make(cfg('input_number'))
     b.apply_ha_state({'state': '5', 'attributes': {'step': 0.5, 'unit_of_measurement': 'x'}})
-    assert b.state_label.text() == "5.0x"
+    assert b.state_label.text() == "5.0 x"
 
 
 def test_input_number_non_numeric_state_shown_raw(make):
@@ -192,10 +193,128 @@ def test_weather_state_stored_and_rendered(make):
     assert not b.grab().isNull()
 
 
-def test_weather_emoji_known_and_unknown(make):
+WARM = {'temperature': 17.3, 'temperature_unit': '°C', 'humidity': 60, 'wind_speed': 10}
+
+
+@pytest.mark.parametrize(
+    "span,state,headline,readings",
+    [((1, 1), '17.3°C', '', 0), ((2, 1), '17.3°C', '', 2), ((1, 2), '', '17°C', 0), ((2, 2), '', '17°C', 0)],
+)
+def test_weather_tile(make, span, state, headline, readings):
     b = make(cfg('weather'))
-    assert b._get_weather_emoji('sunny')
-    assert b._get_weather_emoji('definitely-not-weather')
+    b.set_spans(*span)
+    b.set_weather_state({'state': 'sunny', 'attributes': WARM})
+    assert (b.state_label.text(), b.headline[0], len(b.readings)) == (state, headline, readings)
+    # A large one is a picture of the weather, so it needs no icon.
+    assert (b.sky, bool(b.value_label.text())) == (('sunny', False) if span == (2, 2) else (None, True))
+    assert not b.grab().isNull()
+
+
+def test_every_kind_of_weather_has_its_own_sky(make):
+    b = make(cfg('weather'))
+    b.set_spans(2, 2)
+    pictures = set()
+    for condition in SKIES:
+        b.set_weather_state({'state': condition, 'attributes': WARM})
+        image = b.grab().toImage()
+        pictures.add(bytes(image.constBits().asstring(image.sizeInBytes())))
+    assert len(pictures) == len(SKIES)
+    assert set(_WEATHER_ICONS) - set(SKIES) == {'exceptional'}
+
+
+@pytest.mark.parametrize("theme", ['dark', 'light'])
+def test_weather_picture_is_on_an_ordinary_tile(make, theme):
+    """A tile that is all coloured is one that is on."""
+    themes = ThemeManager()
+    themes.set_theme(theme)
+    weather, sensor = (make(cfg(kind), theme_manager=themes) for kind in ('weather', 'widget'))
+    weather.set_spans(2, 2)
+    sensor.set_spans(2, 2)
+    for condition in SKIES:
+        weather.set_weather_state({'state': condition, 'attributes': WARM})
+        assert weather.styleSheet() == sensor.styleSheet()
+        image = weather.grab().toImage()
+        # The part that is drawn on: the upper right, inside the tile's edge
+        area = [image.pixelColor(x, y) for x in range(60, image.width() - 8) for y in range(8, 110)]
+        background = image.pixelColor(30, 60)
+        drawn = sum(abs(c.lightness() - background.lightness()) > 60 or c.saturation() > 100 for c in area)
+        assert 100 < drawn < len(area) / 2, condition
+
+
+@pytest.mark.parametrize("condition", ['exceptional', 'unknown'])
+def test_weather_without_a_sky_keeps_its_icon(make, condition):
+    b = make(cfg('weather'))
+    b.set_spans(2, 2)
+    b.set_weather_state({'state': condition, 'attributes': {}})
+    assert b.sky is None and b.value_label.text() == weather_icon(condition)
+
+
+def test_values_in_large_type_have_one_size(make):
+    """It follows the tile's width, not how long the value is."""
+    sizes = set()
+    for degrees in (24, 18.1, 9):
+        b = make(cfg('climate'))
+        b.set_spans(1, 2)
+        b.apply_ha_state({'state': 'heat', 'attributes': {'current_temperature': degrees, 'temperature': 22}})
+        sizes.add(b.headline[1])
+    assert sizes == {28}
+
+
+@pytest.mark.parametrize(
+    "btype,state,attrs,wide,tall",
+    [
+        ('switch', 'on', {'brightness': 180}, 'On · 71%', '71%'),
+        ('switch', 'on', {}, 'On', ''),
+        ('switch', 'off', {'brightness': 180}, 'Off', ''),
+        ('fan', 'on', {'percentage': 66}, 'On · 66%', '66%'),
+        ('curtain', 'open', {'current_position': 60}, 'Open · 60%', '60%'),
+        ('curtain', 'closed', {'current_position': 0}, 'Closed', ''),
+    ],
+)
+def test_larger_tiles_show_how_bright_open_or_fast(make, btype, state, attrs, wide, tall):
+    b = make(cfg(btype))
+    b.apply_ha_state({'state': state, 'attributes': attrs})
+    assert '%' not in b.state_label.text()  # 1x1
+    b.set_spans(2, 1)
+    b.update_content()
+    assert b.state_label.text() == wide
+    b.set_spans(2, 2)
+    b.update_content()
+    assert b.headline[0] == tall and '%' not in b.state_label.text()
+    assert not b.grab().isNull()
+
+
+def test_a_change_of_brightness_alone_redraws_the_tile(make):
+    b = make(cfg('switch'))
+    b.set_spans(2, 2)
+    b.apply_ha_state({'state': 'on', 'attributes': {'brightness': 180}})
+    b.apply_ha_state({'state': 'on', 'attributes': {'brightness': 51}})
+    assert b.headline[0] == '20%'
+
+
+def test_large_climate_tile_is_a_dial(make):
+    b = make(cfg('climate'))
+    b.set_spans(2, 2)
+    attrs = {'min_temp': 10, 'max_temp': 30, 'current_temperature': 20, 'temperature': 25, 'temperature_unit': '°C'}
+    b.apply_ha_state({'state': 'heat', 'attributes': attrs})
+    assert b.dial == (0.5, (0.75,)) and b.headline[0] == '20°' and b.name_label.text() == 'Thing'
+    b.apply_ha_state({'state': 'off', 'attributes': attrs})
+    assert b.dial == (0.5, ())
+    b.apply_ha_state({'state': 'heat', 'attributes': {'temperature': 25, 'temperature_unit': '°C'}})
+    assert b.dial is None  # it doesn't say how warm the room is
+    assert not b.grab().isNull()
+
+
+@pytest.mark.parametrize("btype,state", [('vacuum', 'docked'), ('lawn_mower', 'mowing')])
+def test_wide_robot_tile_shows_its_battery(make, btype, state):
+    b = make(cfg(btype))
+    b.set_spans(2, 1)
+    b.apply_ha_state({'state': state, 'attributes': {'battery_level': 82}})
+    assert [text for _, text in b.readings] == ['82%']
+
+
+def test_weather_icon_known_and_unknown():
+    assert weather_icon('sunny') != weather_icon('cloudy') == weather_icon('definitely-not-weather')
 
 
 def test_reset_state_restores_defaults(make):
@@ -337,29 +456,6 @@ def test_gauge_arc_variants(canvas, fraction, thickness):
     assert painted_pixels(img) > 0
 
 
-@pytest.mark.parametrize(
-    "name", ["draw_rainbow_border", "draw_aurora_border", "draw_prism_shard_border", "draw_liquid_mercury_border"]
-)
-@pytest.mark.parametrize("angle", [0, 123.5, 360, -45])
-def test_named_borders_paint_outline(canvas, name, angle):
-    img, p = canvas
-    getattr(P, name)(p, RECT, angle)
-    p.end()
-    assert painted_pixels(img) > 0
-
-
-def test_gradient_border_colors_change_with_angle(qapp):
-    def render(angle):
-        img = QImage(120, 90, QImage.Format.Format_ARGB32)
-        img.fill(Qt.GlobalColor.transparent)
-        p = QPainter(img)
-        P.draw_rainbow_border(p, RECT, angle)
-        p.end()
-        return img
-
-    assert render(0) != render(90)
-
-
 @pytest.mark.parametrize("light", [False, True])
 @pytest.mark.parametrize("clamped", [False, True])
 def test_edge_effects_and_bevel_render(canvas, light, clamped):
@@ -471,6 +567,10 @@ def test_resize_handle_fade_restarts_only_for_a_new_target(make):
         ('automation', 'on', {'action': 'trigger'}, 'neutral'),
         ('climate', 'heating', {}, 'heating'),
         ('climate', 'on', {}, 'neutral'),
+        ('climate', 'heating', {'own_color': True}, 'on'),
+        ('climate', 'on', {'own_color': True}, 'on'),
+        ('climate', 'off', {'own_color': True}, 'neutral'),
+        ('climate', 'cooling', {'color': '#6A1B9A'}, 'cooling'),  # only when it was asked for
         ('vacuum', 'cleaning', {}, 'on'),
         ('vacuum', 'docked', {}, 'neutral'),
         ('vacuum', 'error', {}, 'alert'),
@@ -578,12 +678,32 @@ def test_song_and_controls_are_readable_on_a_white_cover(make, monkeypatch, span
         assert contrast_at(b, behind, circle.center().x(), circle.center().y()) >= 3  # an icon, not text
 
 
-def test_a_gauge_beside_the_text_leaves_room_for_it(make):
-    b = make(cfg('widget', display_style='gauge', span_x=2, label='A sensor with a rather long name'))
-    b.set_value('47')
+@pytest.mark.parametrize("style", ['gauge', 'history'])
+def test_a_drawing_beside_the_text_leaves_room_for_it(make, style):
+    b = make(cfg('widget', display_style=style, span_x=2, label='A sensor with a rather long name'))
+    b._histories = {'widget.x': ([20.0] * 24, False)}
+    b.apply_ha_state({'state': '47', 'attributes': {}})
     b.grab()
     text = QFontMetrics(b.name_label.font()).horizontalAdvance(max(b.name_label.text().split('\n'), key=len))
-    assert b.name_label.x() + text <= painter_mod._arc_square(b).left()
+    size = painter_mod.drawing_size(b) if style == 'gauge' else painter_mod.WIDE_DRAWING
+    assert b.name_label.x() + text <= painter_mod._corner(b, size, size).left()
+
+
+@pytest.mark.parametrize("span", [(1, 1), (2, 1), (1, 2), (2, 2), (3, 2)])
+def test_a_display_style_moves_nothing_on_the_tile(make, span):
+    """The style adds a drawing; the icon, the value and the name stay where they are on a normal tile."""
+
+    def shown(style, value):
+        b = make(cfg('widget', display_style=style, span_x=span[0], span_y=span[1]))
+        b.set_value(value)
+        b.grab()
+        texts = b.value_label.text(), b.name_label.text(), b.state_label.text(), b.headline
+        return b, (*texts, b.value_label.geometry(), b.name_label.geometry())
+
+    for style, drawing in (('gauge', 'dial'), ('bar', 'level'), ('perimeter', 'edge')):
+        b, tile = shown(style, '47')
+        assert tile == shown('normal', '47')[1] and getattr(b, drawing) is not None
+        assert getattr(shown(style, 'Rinsing')[0], drawing) is None  # a word is not a level
 
 
 @pytest.mark.parametrize("span", [(2, 1), (1, 2), (2, 2), (4, 3)])
@@ -669,3 +789,74 @@ def test_progress_line_stays_clear_of_the_temperatures(make, monkeypatch, langua
         assert b.state_label.height() >= b.state_label.sizeHint().height()  # nothing of the word is cut off
     finally:
         init_localization('en')
+
+
+def test_the_line_of_a_day_ends_with_the_reading_of_now(make):
+    b = make(cfg('widget', display_style='history', span_x=2, span_y=2))
+    b._histories = {'widget.x': ([20.0] * 24, False)}  # a tile on its own is its own window
+    b.apply_ha_state({'state': '68', 'attributes': {'unit_of_measurement': '°F', 'device_class': 'temperature'}})
+    assert b.day == [20.0] * 24 + [68.0] and b.headline[0]
+    b._histories = {'widget.x': ([0.5] * 24, True)}  # what a meter counted is not its reading
+    assert b.day == [0.5] * 24
+    b._histories = {'widget.x': ([20.0] * 5, False)}
+    assert b.day == []
+    b._histories = {'widget.x': ([20.0] * 24, False)}
+    b.apply_ha_state({'state': 'unknown', 'attributes': {}})
+    assert b.day == []
+
+
+@pytest.mark.parametrize("span", [(1, 1), (2, 1), (1, 2), (2, 2), (4, 3)])
+@pytest.mark.parametrize("hours", [[5.0] * 24, [0.0] * 24, [-4.0, 9.0] * 12, [0.0, 2000.0, 3.0] * 5])
+def test_the_line_of_a_day_is_drawn_inside_every_tile(make, span, hours):
+    b = make(cfg('widget', display_style='history', span_x=span[0], span_y=span[1], label='Four words of name'))
+    b.apply_ha_state({'state': '5', 'attributes': {'unit_of_measurement': 'W'}})
+    without = b.grab().toImage()
+    b._histories = {'widget.x': (hours, False)}
+    b.update_content()
+    b.grab()  # the new text is laid out
+    with_line = b.grab().toImage()
+    assert with_line != without
+    edge = [(x, y) for x in range(2, b.width() - 2, 3) for y in (3, b.height() - 4)]
+    assert all(with_line.pixelColor(x, y) == without.pixelColor(x, y) for x, y in edge)
+
+
+@pytest.mark.parametrize("color,lighter", [('', True), ('#8b0000', False)])
+def test_only_the_standard_blue_is_lighter_on_a_dark_tile(make, color, lighter):
+    b = make(cfg('widget', display_style='bar', color=color))
+    b.theme_manager = ThemeManager()
+    b.theme_manager.set_theme('dark')
+    b.set_value('47')
+    b.update_style()
+    accent = b.theme_manager.get_colors()['accent']
+    assert painter_mod._drawing_colors(b)[0] == (QColor(accent).lighter(115) if lighter else QColor(color))
+
+
+def test_a_bar_makes_way_for_the_temperatures_of_a_printer(make):
+    b = make(cfg('widget', display_style='bar', span_x=2))
+    b.set_value('47')
+    b.grab()
+    lines = []
+    for readings in ((), (('x', '215°C'),)):
+        b.readings = readings
+        image = QImage(b.size(), QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        painter_mod._draw_level(painter, b)
+        painter.end()
+        lines.append(next(y for y in range(b.height()) if image.pixelColor(b.width() // 2, y).alpha()))
+    beside, above = lines
+    assert beside < painter_mod._ICON_Y + 2 < above < b.name_label.y()
+
+
+@pytest.mark.parametrize("effect", ['Liquid Mercury', 'Shooting Star', 'Silver Thread'])
+def test_a_border_effect_leaves_a_meter_on_the_edge_readable(make, effect):
+    b = make(cfg('widget', display_style='perimeter', span_x=2, span_y=2))
+    b.set_value('50')
+    b.set_border_effect(effect)
+    b.grab()
+    before = b.grab().toImage()
+    b._anim_progress = 0.4
+    b.anim.setStartValue(0.4)
+    b._show_border_effect = True
+    image = b.grab().toImage()
+    assert all(image.pixelColor(x, b.height() - 1) == before.pixelColor(x, b.height() - 1) for x in range(20, 170))

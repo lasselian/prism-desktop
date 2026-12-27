@@ -3,6 +3,7 @@ Settings Widget
 Clean, minimalist, and bug-free implementation of the Settings panel.
 """
 
+import html
 import logging
 import os
 import shutil
@@ -25,6 +26,10 @@ from PyQt6.QtWidgets import (
     QSizePolicy,
     QLayout,
 )
+from ui.styles import DANGER, Dimensions, focus_by_keyboard_only, page_stylesheet, rgba, secondary, status_html
+from ui.theme_manager import ThemeManager
+from ui.visuals.dashboard_effects import BORDER_EFFECTS, chosen_border, store_border
+from ui.widgets.effect_combobox import ComboBox, EffectComboBox
 from ui.widgets.toggle_switch import ToggleSwitch
 from PyQt6.QtCore import (
     Qt,
@@ -35,8 +40,6 @@ from PyQt6.QtCore import (
     QThread,
     QSize,
     QPropertyAnimation,
-    QEasingCurve,
-    QObject,
     QEvent,
 )
 from PyQt6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPixmap, QPainter
@@ -50,7 +53,7 @@ from core.worker_threads import ConnectionTestThread
 from ui.icons import Icons, get_mdi_font
 from ui.utils.wayland_blur import is_glass_ui_supported, is_gnome_glass_supported
 from services.update_checker import UpdateCheckerThread
-from ui import window_placement
+from ui import motion, window_placement
 from services.location_manager import (
     is_geoclue2_available,
     ensure_desktop_file,
@@ -68,8 +71,6 @@ logger = logging.getLogger(__name__)
 
 # The record button's dot (idle); a rounded square while recording
 RECORD_ICON_IDLE_STYLE = 'background-color: white; border-radius: 6px;'
-
-HINT_LABEL_STYLE = 'color: #aaa; font-size: 11px;'
 
 SHORTCUT_DISABLED_KEY = 'settings.shortcut.disabled'
 
@@ -94,16 +95,12 @@ except ImportError:  # dbus_next not installed (Windows, macOS, minimal Linux)
 
 
 class _ShortcutRow(QWidget):
-    """A shortcut list row with hover-reveal edit and delete action buttons.
-
-    Uses WA_Hover + a single stylesheet so Qt handles the hover state during
-    paint — no enterEvent/leaveEvent required, works inside QScrollArea.
-    """
+    """A tile's shortcut, with buttons to edit and remove it."""
 
     edit_clicked = pyqtSignal(dict)
     delete_clicked = pyqtSignal(dict)
 
-    def __init__(self, btn_cfg: dict, is_light: bool, parent=None):
+    def __init__(self, btn_cfg: dict, colors: dict, parent=None):
         super().__init__(parent)
         self.btn_cfg = btn_cfg
         self.setObjectName("shortcutRow")
@@ -115,41 +112,38 @@ class _ShortcutRow(QWidget):
         rl.setContentsMargins(0, 4, 0, 4)
         rl.setSpacing(10)
 
-        text_color = "#1e1e1e" if is_light else "#e0e0e0"
-
         _custom_icon = btn_cfg.get('icon', '')
         _icon_char = get_icon(_custom_icon) if _custom_icon else get_icon_for_type(btn_cfg.get('type', 'switch'))
         icon_lbl = QLabel(_icon_char)
-        icon_lbl.setFont(get_mdi_font(18))
+        icon_lbl.setFont(get_mdi_font(24))
         icon_lbl.setFixedWidth(24)
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        color = btn_cfg.get('color', '')
-        icon_lbl.setStyleSheet(f"color: {color if color else text_color}; font-size: 18px;")
+        icon_lbl.setStyleSheet(f"color: {btn_cfg.get('color') or colors['text']}; font-size: 18px;")
 
         name_lbl = QLabel(btn_cfg.get('label') or btn_cfg.get('entity_id', '—'))
-        name_lbl.setStyleSheet(f"color: {text_color}; font-size: 13px; background: transparent;")
         name_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
         sc_val = btn_cfg.get('custom_shortcut', {}).get('value', '')
         sc_text = SettingsWidget._format_shortcut(sc_val)
         sc_lbl = QLabel(sc_text)
-        sc_lbl.setStyleSheet("color: #888; font-size: 13px; background: transparent;")
+        sc_lbl.setStyleSheet(f"color: {secondary(colors)};")
         sc_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        # Action buttons — always in layout; CSS hides them at rest and reveals on hover
         edit_btn = QPushButton(Icons.PENCIL_OUTLINE)
         edit_btn.setObjectName("editBtn")
-        edit_btn.setFont(get_mdi_font(15))
-        edit_btn.setFixedSize(24, 24)
-        edit_btn.setToolTip("Edit shortcut")
+        edit_btn.setFont(get_mdi_font(20))
+        edit_btn.setToolTip(t("settings.shortcut.edit_btn"))
+        edit_btn.setAccessibleName(edit_btn.toolTip())
+        edit_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         edit_btn.clicked.connect(lambda: self.edit_clicked.emit(self.btn_cfg))
 
         delete_btn = QPushButton(Icons.TRASH_CAN_OUTLINE)
         delete_btn.setObjectName("deleteBtn")
-        delete_btn.setFont(get_mdi_font(15))
-        delete_btn.setFixedSize(24, 24)
-        delete_btn.setToolTip("Remove shortcut")
+        delete_btn.setFont(get_mdi_font(20))
+        delete_btn.setToolTip(t("settings.shortcut.remove_btn"))
+        delete_btn.setAccessibleName(delete_btn.toolTip())
+        delete_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         delete_btn.clicked.connect(lambda: self.delete_clicked.emit(self.btn_cfg))
 
@@ -161,66 +155,25 @@ class _ShortcutRow(QWidget):
 
         self.setMinimumHeight(32)
 
-        if is_light:
-            row_hover_bg = "rgba(0,0,0,0.05)"
-            btn_rest = "rgba(0,0,0,0.15)"
-            btn_hover = "rgba(0,0,0,0.55)"
-        else:
-            row_hover_bg = "rgba(255,255,255,0.06)"
-            btn_rest = "rgba(255,255,255,0.15)"
-            btn_hover = "#888"
+        text = colors['text']
         self.setStyleSheet(f"""
-            QWidget#shortcutRow {{
+            QWidget#shortcutRow {{ background: transparent; border-radius: 6px; }}
+            QWidget#shortcutRow:hover {{ background: {rgba(text, 0.07)}; }}
+            QWidget#shortcutRow QPushButton {{
                 background: transparent;
+                color: {secondary(colors)};
+                border: 2px solid transparent;
                 border-radius: 6px;
-            }}
-            QWidget#shortcutRow:hover {{
-                background: {row_hover_bg};
-            }}
-            QWidget#shortcutRow QPushButton#editBtn,
-            QWidget#shortcutRow QPushButton#deleteBtn {{
-                background: transparent;
-                border: none;
-                color: {btn_rest};
-                border-radius: 4px;
                 min-width: 24px;
                 max-width: 24px;
                 min-height: 24px;
                 max-height: 24px;
                 padding: 0px;
             }}
-            QWidget#shortcutRow:hover QPushButton#editBtn,
-            QWidget#shortcutRow:hover QPushButton#deleteBtn {{
-                background: transparent;
-                color: {btn_hover};
-            }}
-            QWidget#shortcutRow QPushButton#editBtn:hover {{
-                background: rgba(128,128,128,0.15);
-                color: #bbb;
-            }}
-            QWidget#shortcutRow QPushButton#deleteBtn:hover {{
-                background: rgba(220,80,80,0.15);
-                color: #e05252;
-            }}
+            QWidget#shortcutRow QPushButton:hover {{ background: {rgba(text, 0.17)}; color: {text}; }}
+            QWidget#shortcutRow QPushButton#deleteBtn:hover {{ background: {DANGER}; color: white; }}
+            QWidget#shortcutRow QPushButton:focus {{ border-color: {text}; }}
         """)
-
-
-class _IconHoverFilter(QObject):
-    """Swaps a button's icon between normal and hover variants on Enter/Leave."""
-
-    def __init__(self, btn: QPushButton, normal: QIcon, hover: QIcon):
-        super().__init__(btn)
-        self._btn = btn
-        self._normal = normal
-        self._hover = hover
-
-    def eventFilter(self, obj, event):
-        if obj is self._btn:
-            if event.type() == QEvent.Type.Enter:
-                self._btn.setIcon(self._hover)
-            elif event.type() == QEvent.Type.Leave:
-                self._btn.setIcon(self._normal)
-        return False
 
 
 class SettingsWidget(QWidget):
@@ -276,7 +229,7 @@ class SettingsWidget(QWidget):
         self._debounce_timer.setInterval(1200)
         self._debounce_timer.timeout.connect(self._trigger_auto_test)
 
-        self._poll_timer = QTimer()
+        self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(30_000)
         self._poll_timer.timeout.connect(self._trigger_auto_test)
 
@@ -297,262 +250,36 @@ class SettingsWidget(QWidget):
 
     def _update_stylesheet(self):
         """Build and apply theme-dependent stylesheet."""
-        if self.theme_manager:
-            colors = self.theme_manager.get_colors()
-        else:
-            colors = {
-                'text': '#e0e0e0',
-                'window_text': '#ffffff',
-                'border': '#555555',
-                'base': '#2d2d2d',
-                'button': '#3d3d3d',
-                'button_text': '#ffffff',
-                'accent': '#007aff',
-            }
-
-        is_light = colors.get('text', '#ffffff') == '#1e1e1e'
-
-        if is_light:
-            input_bg = "rgba(0, 0, 0, 0.06)"
-            input_border = "rgba(0, 0, 0, 0.25)"
-            input_focus_bg = "rgba(0, 0, 0, 0.08)"
-            pill_bg = "rgba(255, 255, 255, 0.85)"
-            pill_border = "rgba(0, 0, 0, 0.12)"
-            pill_hover_bg = "rgba(0, 0, 0, 0.07)"
-            pill_bar_bg = "rgba(0, 0, 0, 0.06)"
-            pill_bar_border = "rgba(0, 0, 0, 0.14)"
-            pill_text_inactive = "rgba(0, 0, 0, 0.52)"
-        else:
-            input_bg = "rgba(255, 255, 255, 0.08)"
-            input_border = "rgba(255, 255, 255, 0.1)"
-            input_focus_bg = "rgba(255, 255, 255, 0.12)"
-            pill_bg = "rgba(30, 30, 30, 0.6)"
-            pill_border = "rgba(255, 255, 255, 0.05)"
-            pill_hover_bg = "rgba(255, 255, 255, 0.09)"
-            pill_bar_bg = "rgba(255, 255, 255, 0.07)"
-            pill_bar_border = "rgba(255, 255, 255, 0.12)"
-            pill_text_inactive = "rgba(255, 255, 255, 0.52)"
-
-        from ui.styles import Typography, Dimensions
-
-        accent = colors['accent']
-        text = colors['text']
+        colors = self._colors()
+        text, accent = colors['text'], colors['accent']
         for toggle in self.findChildren(ToggleSwitch):
             toggle.set_accent(accent)
             toggle.set_text_color(text)
 
         self.setStyleSheet(f"""
-            QWidget {{
-                font-family: {Typography.FONT_FAMILY_UI};
-                font-size: {Typography.SIZE_BODY};
-                color: {colors['text']};
+            {page_stylesheet(colors)}
+            QFrame#settingsPill, QFrame#pillBar {{
+                background-color: {rgba(colors['base'], 0.85)};
+                border: 1px solid {rgba(text, 0.08)};
+                border-radius: {Dimensions.RADIUS_XLARGE};
             }}
-            QLabel#headerTitle {{
-                font-size: {Typography.SIZE_HEADER};
-                font-weight: {Typography.WEIGHT_SEMIBOLD};
-                color: {colors['window_text']};
-            }}
-            QLineEdit, QComboBox {{
-                background-color: {input_bg};
-                border: 1px solid {input_border};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                padding: 0px 10px;
-                min-height: 32px;
-                max-height: 32px;
-                color: {colors['text']};
-                selection-background-color: {colors['accent']};
-            }}
-            QLineEdit[locked="true"] {{
-                background-color: rgba(0, 0, 0, 0.18);
-                border: 1px solid rgba(255, 255, 255, 0.06);
-                color: rgba(255, 255, 255, 0.55);
-            }}
-            QComboBox:disabled {{
-                background-color: rgba(0, 0, 0, 0.18);
-                border: 1px solid rgba(255, 255, 255, 0.06);
-                color: rgba(255, 255, 255, 0.4);
-            }}
-            QLabel:disabled {{
-                color: rgba(255, 255, 255, 0.35);
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: {colors['base']};
-                border: 1px solid {colors['border']};
-                color: {colors['text']};
-                selection-background-color: {colors['accent']};
-            }}
-            QLineEdit:focus, QComboBox:focus {{
-                border: 1px solid {colors['accent']};
-                background-color: {input_focus_bg};
-            }}
-            QPushButton {{
-                background-color: {colors['button']};
-                color: {colors['button_text']};
-                border: 1px solid {colors['border']};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                padding: 0px {Dimensions.PADDING_LARGE};
-                min-height: 32px;
-                max-height: 32px;
-                font-weight: {Typography.WEIGHT_MEDIUM};
-            }}
-            QPushButton:hover {{ background-color: {colors['accent']}; color: white; }}
-            QPushButton:pressed {{ background-color: {colors['accent']}; }}
-
-            QPushButton#primaryBtn {{
-                background-color: {colors['accent']};
-                color: white;
-                border: none;
-            }}
-            QPushButton#primaryBtn:hover {{ background-color: #006ce6; }}
-
-            QFrame#pillBar {{
-                background-color: {pill_bar_bg};
-                border: 1px solid {pill_bar_border};
-                border-radius: 12px;
-            }}
-
             QPushButton#categoryPill {{
                 background-color: transparent;
-                border: none;
-                border-radius: 8px;
-                padding: 6px 12px;
-                min-height: 32px;
-                font-size: 12px;
-                font-weight: {Typography.WEIGHT_MEDIUM};
-                color: {pill_text_inactive};
-                text-align: left;
-            }}
-            QPushButton#categoryPill:checked {{
-                background-color: {colors['accent']};
-                color: white;
-            }}
-            QPushButton#categoryPill:hover:!checked {{
-                background-color: {pill_hover_bg};
-                color: {colors['text']};
-            }}
-
-            QPushButton#rowBtn {{
-                min-width: 42px;
-                max-width: 42px;
+                color: {secondary(colors)};
                 min-height: 32px;
                 max-height: 32px;
-                border-radius: {Dimensions.RADIUS_SMALL};
-                background-color: transparent;
-                border: 1px solid {colors['border']};
-                color: {colors['text']};
-                font-size: 11px;
-                padding: 0px;
-            }}
-            QPushButton#rowBtn:checked {{
-                background-color: {colors['accent']};
-                border: 1px solid {colors['accent']};
-                color: white;
-            }}
-            QPushButton#recordBtn {{
-                background-color: #C62828;
-                border: none;
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-            }}
-            QPushButton#recordBtn:hover {{
-                background-color: #B71C1C;
-            }}
-            QPushButton#recordBtn:checked {{
-                background-color: #8E0000;
-            }}
-
-            QWidget#recordIcon {{
-                background-color: white;
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-            }}
-
-            QPushButton#updateBtn {{
-                background-color: {colors['button']};
-                border: 1px solid {colors['border']};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                padding: 0px 12px;
-            }}
-            QPushButton#updateBtn:hover {{
-                background-color: {colors['accent']};
-                color: white;
-                border-color: {colors['accent']};
-            }}
-
-            QFrame#settingsPill {{
-                background-color: {pill_bg};
-                border: 1px solid {pill_border};
-                border-radius: 16px;
-            }}
-
-
-            QPushButton#pinBtn {{
-                background-color: transparent;
-                border: 1px solid {colors['border']};
-                border-radius: 6px;
-                color: {colors['text']};
-                font-size: 14px;
-                min-width: 28px;
-                max-width: 28px;
-                min-height: 28px;
-                max-height: 28px;
-                padding: 0px;
-            }}
-            QPushButton#pinBtn:hover {{
-                border-color: {colors['accent']};
-                color: {colors['accent']};
-                background-color: transparent;
-            }}
-            QPushButton#pinBtn:checked {{
-                background-color: {colors['accent']};
-                border-color: {colors['accent']};
-                color: white;
-            }}
-
-            QPushButton#bugBtn {{
-                background-color: {"rgba(230, 81, 0, 0.07)" if is_light else "rgba(230, 81, 0, 0.08)"};
-                border: 1px solid {"rgba(230, 81, 0, 0.30)" if is_light else "rgba(230, 81, 0, 0.35)"};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                color: {"#C84000" if is_light else "#E65100"};
-                padding: 0px 14px;
-                min-height: 34px;
-                max-height: 34px;
-                font-size: 13px;
-                font-weight: {Typography.WEIGHT_SEMIBOLD};
+                padding: 0px 10px;
                 text-align: left;
             }}
-            QPushButton#bugBtn:hover {{
-                background-color: #E65100;
-                border-color: #E65100;
-                color: white;
-            }}
-            QPushButton#bugBtn:pressed {{
-                background-color: #BF360C;
-                border-color: #BF360C;
-                color: white;
-            }}
-
-            QPushButton#bmcBtn {{
-                background-color: {"rgba(180, 120, 0, 0.07)" if is_light else "rgba(255, 187, 51, 0.08)"};
-                border: 1px solid {"rgba(180, 120, 0, 0.30)" if is_light else "rgba(255, 187, 51, 0.35)"};
-                border-radius: {Dimensions.RADIUS_MEDIUM};
-                color: {"#8A6000" if is_light else "#FFBB33"};
-                padding: 0px 14px;
-                min-height: 34px;
-                max-height: 34px;
-                font-size: 13px;
-                font-weight: {Typography.WEIGHT_SEMIBOLD};
-                text-align: left;
-            }}
-            QPushButton#bmcBtn:hover {{
-                background-color: {"#B87800" if is_light else "#CC8800"};
-                border-color: {"#B87800" if is_light else "#CC8800"};
-                color: white;
-            }}
-            QPushButton#bmcBtn:pressed {{
-                background-color: {"#9A6400" if is_light else "#AA7000"};
-                border-color: {"#9A6400" if is_light else "#AA7000"};
-                color: white;
-            }}
+            QPushButton#categoryPill:hover {{ background-color: {rgba(text, 0.10)}; color: {text}; }}
+            QPushButton#categoryPill:checked {{ background-color: {accent}; color: white; }}
+            QPushButton#linkBtn {{ text-align: left; }}
         """)
+        if hasattr(self, '_btn_shortcuts_layout'):
+            self._refresh_button_shortcuts()  # each row has its own colours
+
+    def _colors(self) -> dict:
+        return self.theme_manager.get_colors() if self.theme_manager else ThemeManager.DARK_COLORS
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -566,18 +293,18 @@ class SettingsWidget(QWidget):
         self._update_stylesheet()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
 
         if self.theme_manager:
             self.theme_manager.theme_changed.connect(self._update_stylesheet)
 
         # 1. Header
         header_layout = QHBoxLayout()
-        header_layout.setContentsMargins(0, 0, 0, 10)
+        header_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.back_btn = QPushButton(t("settings.back_btn"))
-        self.back_btn.setMinimumWidth(70)
+        self.back_btn = QPushButton(t("button_editor.cancel_btn"))
+        self.back_btn.setMinimumWidth(90)
         self.back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_btn.clicked.connect(self.back_requested.emit)
 
@@ -588,37 +315,37 @@ class SettingsWidget(QWidget):
         self.save_btn = QPushButton(t("settings.save_btn"))
         self.save_btn.setObjectName("primaryBtn")
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.save_btn.setMinimumWidth(70)
+        self.save_btn.setMinimumWidth(90)
         self.save_btn.clicked.connect(self.save_settings)
 
         header_layout.addWidget(self.back_btn)
-        header_layout.addWidget(title)
+        header_layout.addWidget(title, 1)
         header_layout.addWidget(self.save_btn)
         layout.addLayout(header_layout)
 
         # 2. Body: left sidebar + right content area
         body_layout = QHBoxLayout()
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(12)
+        body_layout.setSpacing(8)
 
         # Left sidebar
         pill_frame = QFrame()
         pill_frame.setObjectName("pillBar")
-        pill_frame.setFixedWidth(140)
+        pill_frame.setMinimumWidth(140)
         pill_col = QVBoxLayout(pill_frame)
-        pill_col.setContentsMargins(5, 5, 5, 5)
-        pill_col.setSpacing(3)
+        pill_col.setContentsMargins(4, 4, 4, 4)
+        pill_col.setSpacing(4)
 
         self._pill_group = QButtonGroup(self)
         self._pill_group.setExclusive(True)
 
         pill_labels = [
-            t("settings.section.home_assistant").title(),
-            t("settings.section.appearance").title(),
-            t("settings.section.shortcut").title(),
-            t("settings.section.assist").title(),
-            t("settings.section.power").title(),
-            t("settings.section.support").title(),
+            t("settings.section.home_assistant"),
+            t("settings.section.appearance"),
+            t("settings.section.shortcut"),
+            t("settings.section.assist"),
+            t("settings.section.power"),
+            t("settings.section.support"),
         ]
 
         for i, label in enumerate(pill_labels):
@@ -659,20 +386,17 @@ class SettingsWidget(QWidget):
             content_layout.addWidget(panel)
 
         content_layout.addStretch(1)
-        body_layout.addWidget(content_widget)
+        body_layout.addWidget(content_widget, 1)  # the sidebar only takes what its texts need
         layout.addLayout(body_layout)
 
         self._active_panel_idx = 0
 
         self._update_stylesheet()
+        focus_by_keyboard_only(self)
 
     # -------------------------------------------------------------------------
     # Panel builders
     # -------------------------------------------------------------------------
-
-    _SECTION_HEADER_STYLE = (
-        "font-size: 11px; font-weight: 600; color: #8e8e93; letter-spacing: 0.5px; margin-bottom: 4px;"
-    )
 
     def _make_pill_panel(self):
         """Return a (QFrame, QFormLayout) pair styled as a settingsPill."""
@@ -688,8 +412,9 @@ class SettingsWidget(QWidget):
         return frame, form
 
     def _make_section_header(self, text: str) -> QLabel:
-        label = QLabel(text.upper())
-        label.setStyleSheet(self._SECTION_HEADER_STYLE)
+        label = QLabel(text)
+        label.setObjectName("sectionHeader")
+        label.setIndent(0)
         return label
 
     def _build_ha_panel(self) -> QWidget:
@@ -716,10 +441,11 @@ class SettingsWidget(QWidget):
         cred_form.addRow(t("settings.ha.token_label"), self.token_input)
 
         self._conn_status_label = QLabel()
+        self._conn_status_label.setObjectName("hint")
         self._conn_status_label.setWordWrap(True)
         self._conn_status_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
         self._conn_status_label.hide()
-        cred_form.addRow("", self._conn_status_label)
+        cred_form.addRow(self._conn_status_label)
 
         vbox.addWidget(cred_frame)
 
@@ -732,27 +458,27 @@ class SettingsWidget(QWidget):
         if sys.platform in ('win32', 'linux'):
             self.location_check = ToggleSwitch(t("settings.ha.location_toggle"))
             self.location_check.setToolTip(t("settings.ha.location_tooltip"))
-            toggle_form.addRow("", self.location_check)
+            toggle_form.addRow(self.location_check)
 
         self.send_logged_in_check = ToggleSwitch(t("settings.ha.send_logged_in_toggle"))
         self.send_logged_in_check.setToolTip(t("settings.ha.send_logged_in_tooltip"))
-        toggle_form.addRow("", self.send_logged_in_check)
+        toggle_form.addRow(self.send_logged_in_check)
 
         self.send_cpu_check = ToggleSwitch(t("settings.ha.send_cpu_toggle"))
         self.send_cpu_check.setToolTip(t("settings.ha.send_cpu_tooltip"))
-        toggle_form.addRow("", self.send_cpu_check)
+        toggle_form.addRow(self.send_cpu_check)
 
         self.send_ram_check = ToggleSwitch(t("settings.ha.send_ram_toggle"))
         self.send_ram_check.setToolTip(t("settings.ha.send_ram_tooltip"))
-        toggle_form.addRow("", self.send_ram_check)
+        toggle_form.addRow(self.send_ram_check)
 
         self.send_system_check = ToggleSwitch(t("settings.ha.send_system_toggle"))
         self.send_system_check.setToolTip(t("settings.ha.send_system_tooltip"))
-        toggle_form.addRow("", self.send_system_check)
+        toggle_form.addRow(self.send_system_check)
 
         self.send_presence_check = ToggleSwitch(t("settings.ha.send_presence_toggle"))
         self.send_presence_check.setToolTip(t("settings.ha.send_presence_tooltip"))
-        toggle_form.addRow("", self.send_presence_check)
+        toggle_form.addRow(self.send_presence_check)
 
         vbox.addWidget(toggle_frame)
 
@@ -770,6 +496,7 @@ class SettingsWidget(QWidget):
         _widest = max(
             t("settings.appearance.theme_label"),
             t("settings.appearance.border_label"),
+            t("settings.appearance.design_label"),
             t("settings.appearance.button_style_label"),
             t("settings.appearance.tray_label"),
             t("settings.appearance.temp_label"),
@@ -780,7 +507,7 @@ class SettingsWidget(QWidget):
 
         lang_frame, lang_form = self._make_pill_panel()
         self._language_codes = list(supported_languages().keys())
-        self.language_combo = QComboBox()
+        self.language_combo = ComboBox()
         self.language_combo.addItems(list(supported_languages().values()))
         self.language_combo.setMinimumWidth(120)
         _lang_lbl = QLabel(t("settings.appearance.language_label"))
@@ -788,16 +515,16 @@ class SettingsWidget(QWidget):
         lang_form.addRow(_lang_lbl, self.language_combo)
 
         self._language_restart_note = QLabel(t("settings.appearance.language_restart_note"))
-        self._language_restart_note.setStyleSheet(HINT_LABEL_STYLE)
+        self._language_restart_note.setObjectName("hint")
         self._language_restart_note.hide()
-        lang_form.addRow("", self._language_restart_note)
+        lang_form.addRow(self._language_restart_note)
         self.language_combo.currentIndexChanged.connect(self._on_language_changed)
         vbox.addWidget(lang_frame)
 
         # Settings pill
         settings_frame, form = self._make_pill_panel()
 
-        self.theme_combo = QComboBox()
+        self.theme_combo = ComboBox()
         self.theme_combo.addItems(
             [
                 t("settings.appearance.theme_system"),
@@ -808,15 +535,18 @@ class SettingsWidget(QWidget):
         self.theme_combo.setMinimumWidth(120)
         form.addRow(t("settings.appearance.theme_label"), self.theme_combo)
 
-        from ui.widgets.effect_combobox import EffectComboBox
-
         self.border_effect_combo = EffectComboBox()
-        self.border_effect_combo.addItems(["Rainbow", "Aurora Borealis", "Prism Shard", "Liquid Mercury", "None"])
+        self.border_effect_combo.addItems([*BORDER_EFFECTS, "None"])
         self.border_effect_combo.setMinimumWidth(120)
         self.border_effect_combo.currentTextChanged.connect(self.on_border_effect_changed)
         form.addRow(t("settings.appearance.border_label"), self.border_effect_combo)
 
-        self.button_style_combo = QComboBox()
+        self.design_combo = ComboBox()
+        self.design_combo.addItems([t("settings.appearance.design_new"), t("settings.appearance.design_classic")])
+        self.design_combo.setMinimumWidth(120)
+        form.addRow(t("settings.appearance.design_label"), self.design_combo)
+
+        self.button_style_combo = ComboBox()
         self.button_style_combo.addItems(
             [
                 t("settings.appearance.button_style_gradient"),
@@ -826,7 +556,7 @@ class SettingsWidget(QWidget):
         self.button_style_combo.setMinimumWidth(120)
         form.addRow(t("settings.appearance.button_style_label"), self.button_style_combo)
 
-        self.tray_position_combo = QComboBox()
+        self.tray_position_combo = ComboBox()
         self.tray_position_combo.addItems(
             [
                 t("settings.appearance.tray_bottom"),
@@ -836,7 +566,7 @@ class SettingsWidget(QWidget):
         self.tray_position_combo.setMinimumWidth(120)
         form.addRow(t("settings.appearance.tray_label"), self.tray_position_combo)
 
-        self.temperature_unit_combo = QComboBox()
+        self.temperature_unit_combo = ComboBox()
         self.temperature_unit_combo.addItems(
             [
                 t("settings.appearance.temp_celsius"),
@@ -846,7 +576,7 @@ class SettingsWidget(QWidget):
         self.temperature_unit_combo.setMinimumWidth(120)
         form.addRow(t("settings.appearance.temp_label"), self.temperature_unit_combo)
 
-        self.pages_combo = QComboBox()
+        self.pages_combo = ComboBox()
         self.pages_combo.addItems(["1", "2", "3", "4"])
         self.pages_combo.setMinimumWidth(120)
         form.addRow(t("settings.appearance.pages_label"), self.pages_combo)
@@ -861,45 +591,45 @@ class SettingsWidget(QWidget):
 
         self.show_dimming_check = ToggleSwitch(t("settings.appearance.dimming_toggle"))
         self.show_dimming_check.setToolTip(t("settings.appearance.dimming_tooltip"))
-        toggle_form.addRow("", self.show_dimming_check)
+        toggle_form.addRow(self.show_dimming_check)
 
         self.refresh_indicator_check = ToggleSwitch(t("settings.appearance.refresh_indicator_toggle"))
         self.refresh_indicator_check.setToolTip(t("settings.appearance.refresh_indicator_tooltip"))
-        toggle_form.addRow("", self.refresh_indicator_check)
+        toggle_form.addRow(self.refresh_indicator_check)
 
         self.glass_ui_check = ToggleSwitch(t("settings.appearance.glass_toggle"))
         self.glass_ui_check.setToolTip(t("settings.appearance.glass_tooltip"))
         if not is_glass_ui_supported():
             self.glass_ui_check.setVisible(False)
-        toggle_form.addRow("", self.glass_ui_check)
+        toggle_form.addRow(self.glass_ui_check)
 
         self._glass_restart_note = QLabel(t("settings.appearance.glass_restart_note"))
-        self._glass_restart_note.setStyleSheet(HINT_LABEL_STYLE)
+        self._glass_restart_note.setObjectName("hint")
         self._glass_restart_note.setWordWrap(True)
         self._glass_restart_note.hide()
-        toggle_form.addRow("", self._glass_restart_note)
+        toggle_form.addRow(self._glass_restart_note)
 
         # Glass UI on GNOME runs Prism on native Wayland, where Mutter ignores
         # always-on-top (WindowStaysOnTopHint) and offers no other way to ask.
         self._glass_on_top_note = QLabel(t("settings.appearance.glass_gnome_on_top_note"))
-        self._glass_on_top_note.setStyleSheet(HINT_LABEL_STYLE)
+        self._glass_on_top_note.setObjectName("hint")
         self._glass_on_top_note.setWordWrap(True)
         self._glass_on_top_note.hide()
-        toggle_form.addRow("", self._glass_on_top_note)
+        toggle_form.addRow(self._glass_on_top_note)
         self.glass_ui_check.toggled.connect(self._update_glass_restart_note)
 
         self.pin_check = ToggleSwitch(t("settings.appearance.pin_toggle"))
         self.pin_check.setToolTip(t("settings.appearance.pin_tooltip"))
         self.pin_check.toggled.connect(self._on_pin_toggled)
-        toggle_form.addRow("", self.pin_check)
+        toggle_form.addRow(self.pin_check)
 
         self.movable_window_check = ToggleSwitch(t("settings.appearance.movable_window_toggle"))
         self.movable_window_check.setToolTip(t("settings.appearance.movable_window_tooltip"))
-        toggle_form.addRow("", self.movable_window_check)
+        toggle_form.addRow(self.movable_window_check)
 
         self.show_on_startup_check = ToggleSwitch(t("settings.appearance.show_on_startup_toggle"))
         self.show_on_startup_check.setToolTip(t("settings.appearance.show_on_startup_tooltip"))
-        toggle_form.addRow("", self.show_on_startup_check)
+        toggle_form.addRow(self.show_on_startup_check)
 
         vbox.addWidget(toggle_frame)
 
@@ -928,7 +658,7 @@ class SettingsWidget(QWidget):
         self.record_btn = QPushButton()
         self.record_btn.setObjectName("recordBtn")
         self.record_btn.setCheckable(True)
-        self.record_btn.setFixedSize(40, 32)
+        self.record_btn.setFixedSize(40, 34)
         self.record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.record_btn.clicked.connect(self.toggle_recording)
 
@@ -954,7 +684,7 @@ class SettingsWidget(QWidget):
 
         self.shortcut_hint = QLabel("")
         self.shortcut_hint.setWordWrap(True)
-        self.shortcut_hint.setStyleSheet(HINT_LABEL_STYLE)
+        self.shortcut_hint.setObjectName("hint")
         self.shortcut_hint.hide()
         shortcut_aux_layout.addWidget(self.shortcut_hint)
 
@@ -986,7 +716,7 @@ class SettingsWidget(QWidget):
         self.assist_record_btn = QPushButton()
         self.assist_record_btn.setObjectName("recordBtn")
         self.assist_record_btn.setCheckable(True)
-        self.assist_record_btn.setFixedSize(40, 32)
+        self.assist_record_btn.setFixedSize(40, 34)
         self.assist_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.assist_record_btn.clicked.connect(self.toggle_assist_recording)
 
@@ -1012,7 +742,7 @@ class SettingsWidget(QWidget):
 
         self.assist_shortcut_hint = QLabel("")
         self.assist_shortcut_hint.setWordWrap(True)
-        self.assist_shortcut_hint.setStyleSheet(HINT_LABEL_STYLE)
+        self.assist_shortcut_hint.setObjectName("hint")
         self.assist_shortcut_hint.hide()
         assist_shortcut_aux_layout.addWidget(self.assist_shortcut_hint)
 
@@ -1058,28 +788,28 @@ class SettingsWidget(QWidget):
         self.assist_enabled_check = ToggleSwitch(t("settings.assist.enable_toggle"))
         self.assist_enabled_check.setToolTip(t("settings.assist.enable_tooltip"))
         self.assist_enabled_check.toggled.connect(self._update_assist_controls_enabled)
-        enable_form.addRow("", self.assist_enabled_check)
+        enable_form.addRow(self.assist_enabled_check)
         vbox.addWidget(enable_frame)
 
         toggle_frame, toggle_form = self._make_pill_panel()
         self.assist_show_footer_check = ToggleSwitch(t("settings.assist.show_footer_toggle"))
         self.assist_show_footer_check.setToolTip(t("settings.assist.show_footer_tooltip"))
-        toggle_form.addRow("", self.assist_show_footer_check)
+        toggle_form.addRow(self.assist_show_footer_check)
 
         self.assist_auto_listen_check = ToggleSwitch(t("settings.assist.auto_listen_toggle"))
         self.assist_auto_listen_check.setToolTip(t("settings.assist.auto_listen_tooltip"))
-        toggle_form.addRow("", self.assist_auto_listen_check)
+        toggle_form.addRow(self.assist_auto_listen_check)
 
         self.assist_speak_replies_check = ToggleSwitch(t("settings.assist.speak_replies_toggle"))
         self.assist_speak_replies_check.setToolTip(t("settings.assist.speak_replies_tooltip"))
-        toggle_form.addRow("", self.assist_speak_replies_check)
+        toggle_form.addRow(self.assist_speak_replies_check)
 
         vbox.addWidget(toggle_frame)
 
         frame, form = self._make_pill_panel()
 
-        self.assist_mic_combo = QComboBox()
-        self.assist_speaker_combo = QComboBox()
+        self.assist_mic_combo = ComboBox()
+        self.assist_speaker_combo = ComboBox()
         # Cap size hint so a long device name can't widen the whole settings panel.
         for combo in (self.assist_mic_combo, self.assist_speaker_combo):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1152,30 +882,30 @@ class SettingsWidget(QWidget):
 
         cmd_hint = QLabel(t("settings.power.commands_hint"))
         cmd_hint.setWordWrap(True)
-        cmd_hint.setStyleSheet(HINT_LABEL_STYLE)
+        cmd_hint.setObjectName("hint")
         cmd_vbox.insertWidget(1, cmd_hint)
 
         self.power_shutdown_check = ToggleSwitch(t("settings.power.shutdown_toggle"))
         self.power_shutdown_check.setToolTip(t("settings.power.shutdown_tooltip"))
-        cmd_form.addRow("", self.power_shutdown_check)
+        cmd_form.addRow(self.power_shutdown_check)
 
         self.power_restart_check = ToggleSwitch(t("settings.power.restart_toggle"))
         self.power_restart_check.setToolTip(t("settings.power.restart_tooltip"))
-        cmd_form.addRow("", self.power_restart_check)
+        cmd_form.addRow(self.power_restart_check)
 
         self.power_sleep_check = ToggleSwitch(t("settings.power.sleep_toggle"))
         self.power_sleep_check.setToolTip(t("settings.power.sleep_tooltip"))
-        cmd_form.addRow("", self.power_sleep_check)
+        cmd_form.addRow(self.power_sleep_check)
 
         self.power_hibernate_check = ToggleSwitch(t("settings.power.hibernate_toggle"))
         self.power_hibernate_check.setToolTip(t("settings.power.hibernate_tooltip"))
-        cmd_form.addRow("", self.power_hibernate_check)
+        cmd_form.addRow(self.power_hibernate_check)
         if not is_action_supported("hibernate"):
             cmd_form.setRowVisible(self.power_hibernate_check, False)
 
         self.power_lock_check = ToggleSwitch(t("settings.power.lock_toggle"))
         self.power_lock_check.setToolTip(t("settings.power.lock_tooltip"))
-        cmd_form.addRow("", self.power_lock_check)
+        cmd_form.addRow(self.power_lock_check)
 
         # clicked, not toggled: only a user's click asks macOS, never load_config().
         for action, toggle in (
@@ -1186,6 +916,7 @@ class SettingsWidget(QWidget):
             toggle.clicked.connect(lambda checked, a=action: checked and self._check_macos_permission(a))
 
         self._power_cmd_status_label = QLabel()
+        self._power_cmd_status_label.setObjectName("hint")
         self._power_cmd_status_label.setWordWrap(True)
         self._power_cmd_status_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
         self._power_cmd_status_label.hide()
@@ -1200,7 +931,7 @@ class SettingsWidget(QWidget):
 
         switch_hint = QLabel(t("settings.power.switch_hint"))
         switch_hint.setWordWrap(True)
-        switch_hint.setStyleSheet(HINT_LABEL_STYLE)
+        switch_hint.setObjectName("hint")
         switch_vbox.insertWidget(1, switch_hint)
 
         self.power_mac_input = QLineEdit()
@@ -1208,12 +939,12 @@ class SettingsWidget(QWidget):
         switch_form.addRow(t("settings.power.mac_label"), self.power_mac_input)
 
         self.create_power_switch_btn = QPushButton(t("settings.power.create_switch_btn"))
-        self.create_power_switch_btn.setObjectName("updateBtn")
         self.create_power_switch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.create_power_switch_btn.clicked.connect(self._on_create_power_switch_clicked)
         switch_vbox.addWidget(self.create_power_switch_btn)
 
         self._power_switch_status_label = QLabel()
+        self._power_switch_status_label.setObjectName("hint")
         self._power_switch_status_label.setWordWrap(True)
         self._power_switch_status_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
         self._power_switch_status_label.hide()
@@ -1228,6 +959,11 @@ class SettingsWidget(QWidget):
         self._set_power_switch_status("working", t("settings.power.creating"))
         self.create_power_switch_requested.emit(self.power_mac_input.text().strip())
 
+    _STATUS_KINDS = {"ok": "success", "warning": "warning", "error": "error"}  # anything else is still going on
+
+    def _set_status(self, label: QLabel, state: str, text: str):
+        label.setText(status_html(self._STATUS_KINDS.get(state, ""), html.escape(text), self._colors()))
+
     def _set_power_switch_status(self, state: str, text: str = ""):
         self._show_power_status(self._power_switch_status_label, state, text)
 
@@ -1236,14 +972,7 @@ class SettingsWidget(QWidget):
             label.hide()
             QTimer.singleShot(0, self.content_height_changed.emit)
             return
-        color = {
-            "working": "#8e8e93",
-            "ok": "#34A853",
-            "warning": "#FF8C00",
-            "error": "#e53935",
-        }.get(state, "#8e8e93")
-        label.setStyleSheet(f"font-size: 11px; color: {color};")
-        label.setText(f"●  {text}")
+        self._set_status(label, state, text)
         label.show()
         QTimer.singleShot(0, self.content_height_changed.emit)
 
@@ -1318,11 +1047,11 @@ class SettingsWidget(QWidget):
         update_row.setContentsMargins(0, 0, 0, 0)
 
         self.update_btn = QPushButton(t("settings.support.update_btn"))
-        self.update_btn.setObjectName("updateBtn")
         self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.update_btn.clicked.connect(self.check_for_updates)
 
         self.update_label = QLabel()
+        self.update_label.setObjectName("hint")
         self.update_label.setTextFormat(Qt.TextFormat.RichText)
         self.update_label.setOpenExternalLinks(False)
         self.update_label.linkActivated.connect(self._on_version_label_clicked)
@@ -1340,61 +1069,26 @@ class SettingsWidget(QWidget):
         links_frame, _ = self._make_pill_panel()
         links_vbox = links_frame.layout()
 
-        bug_pix = QPixmap(18, 18)
-        bug_pix.fill(Qt.GlobalColor.transparent)
-        p = QPainter(bug_pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(get_mdi_font(15))
-        p.setPen(QColor("#E65100"))
-        p.drawText(bug_pix.rect(), Qt.AlignmentFlag.AlignCenter, Icons.ALERT_CIRCLE_OUTLINE)
-        p.end()
+        def add_link(icon: str, color: str, label: str, url: str) -> QPushButton:
+            pixmap = QPixmap(18, 18)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setFont(get_mdi_font(18))
+            painter.setPen(QColor(color))
+            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, icon)
+            painter.end()
+            button = QPushButton(QIcon(pixmap), f"  {label}")
+            button.setObjectName("linkBtn")
+            button.setIconSize(QSize(18, 18))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
+            links_vbox.addWidget(button)
+            return button
 
-        bug_pix_hover = QPixmap(18, 18)
-        bug_pix_hover.fill(Qt.GlobalColor.transparent)
-        p = QPainter(bug_pix_hover)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(get_mdi_font(15))
-        p.setPen(QColor("white"))
-        p.drawText(bug_pix_hover.rect(), Qt.AlignmentFlag.AlignCenter, Icons.ALERT_CIRCLE_OUTLINE)
-        p.end()
-
-        self.bug_btn = QPushButton(f"  {t('settings.support.bug_btn')}")
-        self.bug_btn.setObjectName("bugBtn")
-        self.bug_btn.setIcon(QIcon(bug_pix))
-        self.bug_btn.setIconSize(QSize(16, 16))
-        self.bug_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bug_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://github.com/lasselian/prism-desktop/issues"))
-        )
-        self.bug_btn.installEventFilter(_IconHoverFilter(self.bug_btn, QIcon(bug_pix), QIcon(bug_pix_hover)))
-        links_vbox.addWidget(self.bug_btn)
-
-        coffee_pix = QPixmap(18, 18)
-        coffee_pix.fill(Qt.GlobalColor.transparent)
-        p = QPainter(coffee_pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(get_mdi_font(15))
-        p.setPen(QColor("#FFBB33"))
-        p.drawText(coffee_pix.rect(), Qt.AlignmentFlag.AlignCenter, Icons.COFFEE)
-        p.end()
-
-        coffee_pix_hover = QPixmap(18, 18)
-        coffee_pix_hover.fill(Qt.GlobalColor.transparent)
-        p = QPainter(coffee_pix_hover)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(get_mdi_font(15))
-        p.setPen(QColor("white"))
-        p.drawText(coffee_pix_hover.rect(), Qt.AlignmentFlag.AlignCenter, Icons.COFFEE)
-        p.end()
-
-        self.bmc_btn = QPushButton(f"  {t('settings.support.bmc_btn')}")
-        self.bmc_btn.setObjectName("bmcBtn")
-        self.bmc_btn.setIcon(QIcon(coffee_pix))
-        self.bmc_btn.setIconSize(QSize(16, 16))
-        self.bmc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bmc_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://buymeacoffee.com/lasselian")))
-        self.bmc_btn.installEventFilter(_IconHoverFilter(self.bmc_btn, QIcon(coffee_pix), QIcon(coffee_pix_hover)))
-        links_vbox.addWidget(self.bmc_btn)
+        issues = "https://github.com/lasselian/prism-desktop/issues"
+        self.bug_btn = add_link(Icons.ALERT_CIRCLE_OUTLINE, "#E65100", t('settings.support.bug_btn'), issues)
+        coffee = "https://buymeacoffee.com/lasselian"
+        self.bmc_btn = add_link(Icons.COFFEE, "#D98E00", t('settings.support.bmc_btn'), coffee)
 
         vbox.addWidget(links_frame)
 
@@ -1430,13 +1124,12 @@ class SettingsWidget(QWidget):
 
         if not assigned:
             hint = QLabel(t("settings.shortcut.no_button_shortcuts"))
-            hint.setStyleSheet(HINT_LABEL_STYLE)
+            hint.setObjectName("hint")
             layout.addWidget(hint)
             return
 
-        is_light = self.theme_manager.get_effective_theme() == 'light' if self.theme_manager else False
         for btn_cfg in assigned:
-            row = _ShortcutRow(btn_cfg, is_light=is_light, parent=self)
+            row = _ShortcutRow(btn_cfg, self._colors(), parent=self)
             row.edit_clicked.connect(self._on_edit_shortcut)
             row.delete_clicked.connect(self._on_delete_shortcut)
             layout.addWidget(row)
@@ -1465,8 +1158,7 @@ class SettingsWidget(QWidget):
             eff = QGraphicsOpacityEffect(target)
             target.setGraphicsEffect(eff)
             anim = QPropertyAnimation(eff, b"opacity")
-            anim.setDuration(200)
-            anim.setEasingCurve(QEasingCurve.Type.InCubic)
+            anim.setDuration(motion.CHANGE)
             anim.setStartValue(1.0)
             anim.setEndValue(0.0)
             self._delete_anims.append(anim)
@@ -1581,7 +1273,7 @@ class SettingsWidget(QWidget):
         temperature_unit_map = {'celsius': 0, 'fahrenheit': 1}
         self.temperature_unit_combo.setCurrentIndex(temperature_unit_map.get(app.get('temperature_unit', 'celsius'), 0))
 
-        effect = app.get('border_effect', 'Rainbow')
+        effect = chosen_border(app)
 
         effect_idx = self.border_effect_combo.findText(effect)
 
@@ -1593,6 +1285,7 @@ class SettingsWidget(QWidget):
             self.border_effect_combo.setCurrentIndex(0)
             self.border_effect_combo.set_effect("Rainbow", animate=False)
 
+        self.design_combo.setCurrentIndex(int(app.get('design', 'classic') == 'classic'))
         button_style_map = {'gradient': 0, 'flat': 1}
         self.button_style_combo.setCurrentIndex(
             button_style_map.get(str(app.get('button_style', 'gradient')).lower(), 0)
@@ -1712,7 +1405,7 @@ class SettingsWidget(QWidget):
                 'theme': theme_map.get(self.theme_combo.currentIndex(), 'system'),
                 'tray_position': tray_position_map.get(self.tray_position_combo.currentIndex(), 'bottom'),
                 'temperature_unit': temperature_unit_map.get(self.temperature_unit_combo.currentIndex(), 'celsius'),
-                'border_effect': self.border_effect_combo.currentText(),
+                'design': ('new', 'classic')[self.design_combo.currentIndex()],
                 'button_style': {0: 'Gradient', 1: 'Flat'}.get(self.button_style_combo.currentIndex(), 'Gradient'),
                 'show_dimming': self.show_dimming_check.isChecked(),
                 'refresh_indicators': self.refresh_indicator_check.isChecked(),
@@ -1724,6 +1417,7 @@ class SettingsWidget(QWidget):
                 'language': new_language,
             }
         )
+        store_border(self.config['appearance'], self.border_effect_combo.currentText())
         if not self.movable_window_check.isChecked():
             window_placement.clear_anchor(self.config)  # back next to the tray
 
@@ -1855,6 +1549,19 @@ class SettingsWidget(QWidget):
             if self.shortcut_display.text() == t(SHORTCUT_RECORDING_KEY):
                 self.shortcut_display.setText(sc.get('value', ''))
 
+    def go_back(self):
+        """Escape: stop recording a shortcut, or else what Cancel does."""
+        for button, stop in (
+            (self.record_btn, lambda: self.toggle_recording(False)),
+            (self.assist_record_btn, lambda: self.toggle_assist_recording(False)),
+            (self.quick_search_record_btn, self._stop_quick_search_recording),
+        ):
+            if button.isChecked():
+                button.setChecked(False)
+                stop()
+                return
+        self.back_requested.emit()
+
     def _store_shortcut(self, key: str, shortcut: dict):
         """A recorded shortcut works at once, so it is also saved at once."""
         self.config[key] = shortcut
@@ -1971,7 +1678,7 @@ class SettingsWidget(QWidget):
         self.quick_search_record_btn = QPushButton()
         self.quick_search_record_btn.setObjectName("recordBtn")
         self.quick_search_record_btn.setCheckable(True)
-        self.quick_search_record_btn.setFixedSize(40, 32)
+        self.quick_search_record_btn.setFixedSize(40, 34)
         self.quick_search_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.quick_search_record_btn.clicked.connect(self.toggle_quick_search_recording)
         btn_layout = QHBoxLayout(self.quick_search_record_btn)
@@ -1990,7 +1697,7 @@ class SettingsWidget(QWidget):
 
         hint = QLabel(t("settings.quick_search_shortcut.hint"))
         hint.setWordWrap(True)
-        hint.setStyleSheet(HINT_LABEL_STYLE)
+        hint.setObjectName("hint")
         column.addWidget(hint)
 
         form.addRow(t("settings.quick_search_shortcut.label"), container)
@@ -2130,15 +1837,8 @@ class SettingsWidget(QWidget):
         if state == "idle":
             self._conn_status_label.hide()
             return
-        color = {"checking": "#8e8e93", "ok": "#34A853", "error": "#e53935"}.get(state, "#8e8e93")
-        if state == "ok":
-            text = f"●  {detail or 'Connected'}"
-        elif state == "error":
-            text = f"●  {detail}" if detail else "●  Connection failed"
-        else:
-            text = "●  Checking…"
-        self._conn_status_label.setStyleSheet(f"font-size: 11px; color: {color};")
-        self._conn_status_label.setText(text)
+        default = {"ok": "settings.ha.connected", "error": "settings.ha.connection_failed"}
+        self._set_status(self._conn_status_label, state, detail or t(default.get(state, "settings.ha.checking")))
         self._conn_status_label.show()
 
     @pyqtSlot(bool, str)
@@ -2152,30 +1852,21 @@ class SettingsWidget(QWidget):
         except RuntimeError:
             pass  # slot fired after widget was destroyed (save-then-close race)
 
-    _VERSION_STYLE = 'style="color: #aaa; font-size: 11px; text-decoration: none;"'
-    _HASH_STYLE = 'style="color: #FFC90E; font-size: 11px; text-decoration: none;"'
+    def _version_link(self, action: str, text: str) -> str:
+        return f'<a href="{action}" style="color: {secondary(self._colors())}; text-decoration: none;">{text}</a>'
 
     def _set_version_label_collapsed(self):
-        full = get_display_version()
-        has_commit = full != APP_VERSION
-        if has_commit:
-            self.update_label.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.update_label.setText(
-                f'<span style="color: #aaa; font-size: 11px;"><a href="expand" {self._VERSION_STYLE}>v{APP_VERSION}</a></span>'
-            )
-        else:
-            self.update_label.setCursor(Qt.CursorShape.ArrowCursor)
-            self.update_label.setText(f'<span style="color: #aaa; font-size: 11px;">v{APP_VERSION}</span>')
+        has_commit = get_display_version() != APP_VERSION
+        self.update_label.setCursor(Qt.CursorShape.PointingHandCursor if has_commit else Qt.CursorShape.ArrowCursor)
+        version = f"v{APP_VERSION}"
+        self.update_label.setText(self._version_link("expand", version) if has_commit else version)
 
     def _set_version_label_expanded(self):
-        full = get_display_version()
-        suffix = full[len(APP_VERSION) :]
-        if suffix:
+        commit = get_display_version()[len(APP_VERSION) :].strip(" ()")
+        if commit:
             self.update_label.setCursor(Qt.CursorShape.PointingHandCursor)
-            commit = suffix.strip(" ()")
             self.update_label.setText(
-                f'<span style="color: #aaa; font-size: 11px;"><a href="collapse" {self._VERSION_STYLE}>v{APP_VERSION}</a>'
-                f' - <a href="copy" {self._HASH_STYLE}>({commit})</a></span>'
+                f'{self._version_link("collapse", f"v{APP_VERSION}")} - {self._version_link("copy", f"({commit})")}'
             )
 
     def _on_version_label_clicked(self, href: str):
@@ -2187,15 +1878,9 @@ class SettingsWidget(QWidget):
         elif href == "collapse":
             self._set_version_label_collapsed()
         elif href == "copy":
-            full = get_display_version()
-            QApplication.clipboard().setText(f"v{full}")
-            suffix = full[len(APP_VERSION) :]
-            commit = suffix.strip(" ()")
-            self.update_label.setText(
-                f'<span style="color: #aaa; font-size: 11px;"><a href="collapse" {self._VERSION_STYLE}>v{APP_VERSION}</a>'
-                f' <a href="copy" {self._VERSION_STYLE}>({commit})</a>'
-                f' - {t("settings.support.copied")}</span>'
-            )
+            QApplication.clipboard().setText(f"v{get_display_version()}")
+            self._set_version_label_expanded()
+            self.update_label.setText(f'{self.update_label.text()} - {t("settings.support.copied")}')
             QTimer.singleShot(3000, self._set_version_label_expanded)
 
     def check_for_updates(self):
@@ -2213,8 +1898,7 @@ class SettingsWidget(QWidget):
     @pyqtSlot(str)
     def on_update_available(self, tag):
         self.update_btn.setEnabled(True)
-        self.update_label.setText(t("settings.support.update_available", tag=tag))
-        self.update_label.setStyleSheet("color: #FF8C00; font-weight: bold; font-size: 11px;")
+        self._set_status(self.update_label, "warning", t("settings.support.update_available", tag=tag))
 
         self.update_btn.setText(t("settings.support.install_btn"))
         self.update_btn.clicked.disconnect()
@@ -2225,7 +1909,6 @@ class SettingsWidget(QWidget):
 
         self.update_btn.setEnabled(False)
         self.update_label.setText(t("settings.support.updating"))
-        self.update_label.setStyleSheet(HINT_LABEL_STYLE)
 
         self._auto_update_thread = AutoUpdateThread()
         self._auto_update_thread.progress.connect(lambda msg: self.update_label.setText(msg))
@@ -2238,24 +1921,16 @@ class SettingsWidget(QWidget):
         if result == "already_up_to_date":
             self.on_up_to_date()
             return
-        self.update_label.setText(t("settings.support.restarting"))
-        self.update_label.setStyleSheet("color: #34A853; font-size: 11px;")
+        self._set_status(self.update_label, "ok", t("settings.support.restarting"))
         from services.auto_updater import restart_app
 
         QTimer.singleShot(1200, restart_app)
 
     @pyqtSlot(str)
     def _on_auto_update_error(self, error):
-        link_style = "color: #e53935; font-size: 11px;"
-        label_html = (
-            f'<span style="{link_style}">'
-            f'{t("settings.support.update_failed")} — '
-            f'<a href="open_releases" style="color: #e57373;">'
-            f'{t("settings.support.visit_releases")}</a>'
-            f'</span>'
-        )
-        self.update_label.setText(label_html)
-        self.update_label.setStyleSheet("")
+        colors = self._colors()
+        link = f'<a href="open_releases" style="color: {colors["text"]};">{t("settings.support.visit_releases")}</a>'
+        self.update_label.setText(status_html("error", f'{t("settings.support.update_failed")} — {link}', colors))
         self.update_label.setToolTip(error)
         self.update_btn.setEnabled(True)
         self.update_btn.setText(t("settings.support.install_btn"))
@@ -2265,14 +1940,13 @@ class SettingsWidget(QWidget):
     @pyqtSlot()
     def on_up_to_date(self):
         self.update_btn.setEnabled(True)
-        self.update_label.setText(t("settings.support.up_to_date"))
-        self.update_label.setStyleSheet("color: #34A853; font-size: 11px;")
+        self._set_status(self.update_label, "ok", t("settings.support.up_to_date"))
         QTimer.singleShot(3000, self._set_version_label_collapsed)
 
     @pyqtSlot(str)
     def on_update_error(self, error):
         self.update_btn.setEnabled(True)
-        self.update_label.setText(t("settings.support.check_failed"))
+        self._set_status(self.update_label, "error", t("settings.support.check_failed"))
         self.update_label.setToolTip(error)
 
     def _cleanup_threads(self):

@@ -25,12 +25,13 @@ from PyQt6.QtCore import (
     QEvent,
     QTimer,
     QPropertyAnimation,
-    QEasingCurve,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPalette
+from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
 
+from ui import motion
 from ui.icons import get_icon, get_mdi_font
+from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
 from core.localization_manager import t
 from ui.widgets.dashboard_button_painter import DashboardButtonPainter
 from ui.widgets.overlays import BaseOverlay
@@ -107,10 +108,10 @@ class _ActionButton(QPushButton):
         super().__init__(parent)
         self.setFixedSize(self.SIZE, self.SIZE)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFont(get_mdi_font(18))
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFont(get_mdi_font(24))
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.mode = 'mic'
-        self._accent = QColor("#7C4DFF")
+        self._accent = QColor("#0078d4")
         self._fg = QColor(255, 255, 255)
         self._target_level = 0.0
         self._level = 0.0
@@ -139,6 +140,7 @@ class _ActionButton(QPushButton):
             'stop': t("assist.button.stop"),
         }
         self.setToolTip(tips[mode])
+        self.setAccessibleName(tips[mode])
         if mode == 'stop_listen':
             self._level_timer.start()
         else:
@@ -185,12 +187,14 @@ class _ActionButton(QPushButton):
             icon = QColor(255, 255, 255) if _luminance(bg) < 170 else QColor(0, 0, 0)
         else:
             bg = QColor(self._fg)
-            bg.setAlphaF(0.16 if self._hover else 0.10)
+            bg.setAlphaF(0.24 if self.isDown() else 0.17 if self._hover else 0.10)
             icon = QColor(self._fg)
 
         if self._hover and self.mode in ('send', 'stop_listen'):
-            bg = bg.lighter(112)
+            bg = QColor(hover_fill(bg))
         p.setBrush(bg)
+        if self.hasFocus():
+            p.setPen(QPen(self._fg, 2))
         p.drawEllipse(center, self.RADIUS, self.RADIUS)
 
         p.setPen(icon)
@@ -209,12 +213,10 @@ class AssistOverlay(BaseOverlay):
     new_chat_requested = pyqtSignal()
     content_changed = pyqtSignal()
 
-    _FADE_DURATION = 160
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = "Assist"
-        self._color = QColor("#7C4DFF")
+        self._color = QColor("#0078d4")
         self._base_color = QColor("#2d2d2d")
         self._glass = False
         self._listening = False
@@ -246,8 +248,8 @@ class AssistOverlay(BaseOverlay):
         header = QWidget()
         self._header = header
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(18, 14, 14, 8)
-        header_layout.setSpacing(6)
+        header_layout.setContentsMargins(16, 12, 12, 8)
+        header_layout.setSpacing(8)
 
         self._title = QLabel(t("assist.chat.title"))
         header_layout.addWidget(self._title)
@@ -272,16 +274,16 @@ class AssistOverlay(BaseOverlay):
         self.chat_container = QWidget()
         self.chat_container.setStyleSheet("background: transparent;")
         self.chat_layout = QVBoxLayout(self.chat_container)
-        self.chat_layout.setContentsMargins(18, 4, 18, 4)
-        self.chat_layout.setSpacing(10)
+        self.chat_layout.setContentsMargins(16, 4, 16, 4)
+        self.chat_layout.setSpacing(8)
 
         # Empty state, shown until the first message of a conversation.
         self._empty_hint = QWidget()
         hint_layout = QVBoxLayout(self._empty_hint)
-        hint_layout.setContentsMargins(4, 10, 4, 6)
-        hint_layout.setSpacing(6)
+        hint_layout.setContentsMargins(4, 8, 4, 8)
+        hint_layout.setSpacing(8)
         self._empty_icon = QLabel(get_icon("chat-processing-outline"))
-        self._empty_icon.setFont(get_mdi_font(26))
+        self._empty_icon.setFont(get_mdi_font(34))
         self._empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_text = QLabel(t("assist.empty.hint"))
         self._empty_text.setWordWrap(True)
@@ -313,8 +315,8 @@ class AssistOverlay(BaseOverlay):
         input_row = QWidget()
         self._input_row = input_row
         row = QHBoxLayout(input_row)
-        row.setContentsMargins(18, 6, 14, 14)
-        row.setSpacing(6)
+        row.setContentsMargins(16, 8, 12, 12)
+        row.setSpacing(4)
 
         self.input = QLineEdit()
         self.input.setPlaceholderText(t("assist.input.placeholder"))
@@ -336,10 +338,11 @@ class AssistOverlay(BaseOverlay):
         button = QPushButton()
         button.setFixedSize(28, 28)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         button.setFont(get_mdi_font(16))
         button.setText(get_icon(icon))
         button.setToolTip(tooltip)
+        button.setAccessibleName(tooltip)
         return button
 
     # ── Theming ──
@@ -352,6 +355,7 @@ class AssistOverlay(BaseOverlay):
         return {
             'light': light,
             'fg': fg,
+            'secondary': SECONDARY_ON_LIGHT if light else SECONDARY_ON_DARK,
             'accent': accent,
             'user': (_rgba(accent, 0.92), user_fg),
             'assistant': (_rgba(fg, 0.07 if light else 0.08), _rgba(fg, 0.9)),
@@ -370,31 +374,32 @@ class AssistOverlay(BaseOverlay):
         fg = pal['fg']
 
         self._title.setStyleSheet(
-            f"color: {_rgba(fg, 0.8)}; font-size: 12px; font-weight: 600; "
-            "letter-spacing: 1px; background: transparent;"
+            f"color: {_rgba(fg, 0.92)}; font-size: 14px; font-weight: 600; background: transparent;"
         )
         header_btn_style = (
-            f"QPushButton {{ background: {_rgba(fg, 0.07)}; border: none; "
-            f"border-radius: 14px; color: {_rgba(fg, 0.85)}; }}"
-            f"QPushButton:hover {{ background: {_rgba(fg, 0.16)}; }}"
+            f"QPushButton {{ background: {_rgba(fg, 0.10)}; border: 2px solid transparent; "
+            f"border-radius: 14px; color: {_rgba(fg, 0.92)}; }}"
+            f"QPushButton:hover {{ background: {_rgba(fg, 0.17)}; }}"
+            f"QPushButton:pressed {{ background: {_rgba(fg, 0.24)}; }}"
+            f"QPushButton:focus {{ border-color: {fg.name()}; }}"
             f"QPushButton:disabled {{ background: transparent; color: {_rgba(fg, 0.25)}; }}"
         )
         self.close_button.setStyleSheet(header_btn_style)
         self.new_chat_button.setStyleSheet(header_btn_style)
 
         self.status_label.setStyleSheet(
-            f"color: {_rgba(fg, 0.55)}; font-size: 11px; background: transparent; padding: 0 18px;"
+            f"color: {pal['secondary']}; font-size: 11px; background: transparent; padding: 0 16px;"
         )
         self._empty_icon.setStyleSheet(f"color: {_rgba(pal['accent'], 0.9)}; background: transparent;")
-        self._empty_text.setStyleSheet(f"color: {_rgba(fg, 0.55)}; font-size: 12px; background: transparent;")
+        self._empty_text.setStyleSheet(f"color: {pal['secondary']}; font-size: 13px; background: transparent;")
 
         self.input.setStyleSheet(
             f"QLineEdit {{ background: {_rgba(fg, 0.07)}; border: 1px solid transparent; "
-            f"border-radius: 18px; padding: 8px 14px; color: {_rgba(fg, 0.92)}; font-size: 14px; }}"
-            f"QLineEdit:focus {{ border: 1px solid {_rgba(pal['accent'], 0.55)}; }}"
+            f"border-radius: 16px; padding: 6px 14px; color: {_rgba(fg, 0.92)}; font-size: 14px; }}"
+            f"QLineEdit:focus {{ border: 1px solid {pal['accent'].name()}; }}"
         )
         qpal = self.input.palette()
-        qpal.setColor(QPalette.ColorRole.PlaceholderText, QColor(fg.red(), fg.green(), fg.blue(), 110))
+        qpal.setColor(QPalette.ColorRole.PlaceholderText, QColor(pal['secondary']))
         self.input.setPalette(qpal)
 
         self.mic_button.set_colors(pal['accent'], fg)
@@ -427,7 +432,7 @@ class AssistOverlay(BaseOverlay):
         in. With instant=True, appear immediately with no fade at all —
         used when the dashboard itself was just shown quietly for this same
         open, so nothing should flash."""
-        self._color = color or QColor("#7C4DFF")
+        self._color = color or QColor("#0078d4")
         self._base_color = base_color or QColor("#2d2d2d")
         self._glass = bool(glass)
         # Listening/busy/speaking and the status line are NOT reset here: they
@@ -457,7 +462,7 @@ class AssistOverlay(BaseOverlay):
             self.input.setFocus()
             return
 
-        self._fade(0.0, 1.0, QEasingCurve.Type.OutQuad, self._on_fade_in_finished)
+        self._fade(0.0, 1.0, self._on_fade_in_finished)
 
     def _on_fade_in_finished(self):
         self._content.setVisible(True)
@@ -481,21 +486,20 @@ class AssistOverlay(BaseOverlay):
             self.hide()
             self.finished.emit()
         else:
-            self._fade(1.0, 0.0, QEasingCurve.Type.Linear, self._on_fade_out_finished)
+            self._fade(1.0, 0.0, self._on_fade_out_finished)
 
     def _on_fade_out_finished(self):
         self._content.setVisible(False)
         self.hide()
         self.finished.emit()
 
-    def _fade(self, start: float, end: float, easing: QEasingCurve.Type, on_finished):
+    def _fade(self, start: float, end: float, on_finished):
         effect = QGraphicsOpacityEffect(self)
         effect.setOpacity(start)
         self.setGraphicsEffect(effect)
 
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(self._FADE_DURATION)
-        anim.setEasingCurve(easing)
+        anim.setDuration(motion.TOUCH)
         anim.setStartValue(start)
         anim.setEndValue(end)
 
@@ -713,19 +717,22 @@ class AssistOverlay(BaseOverlay):
                 return self._recall_history(+1)
         return super().eventFilter(obj, event)
 
+    def go_back(self):
+        """Escape peels back one layer at a time before closing the popup."""
+        if self._listening:
+            self.voice_stop_requested.emit()
+        elif self._busy:
+            self.cancel_requested.emit()
+        elif self._speaking:
+            self.stop_speaking_requested.emit()
+        else:
+            self.request_close()
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            # Esc peels back one layer at a time before closing the popup.
-            if self._listening:
-                self.voice_stop_requested.emit()
-            elif self._busy:
-                self.cancel_requested.emit()
-            elif self._speaking:
-                self.stop_speaking_requested.emit()
-            else:
-                self.request_close()
-            return
-        super().keyPressEvent(event)
+            self.go_back()
+        else:
+            super().keyPressEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -734,7 +741,5 @@ class AssistOverlay(BaseOverlay):
         rect = self.rect()
         if not self._glass:
             self._draw_background(painter, rect)
-            DashboardButtonPainter.draw_image_edge_effects(
-                painter, QRectF(rect), is_top_clamped=False, is_light=self._is_light_bg()
-            )
+            DashboardButtonPainter.draw_button_bevel_edge(painter, QRectF(rect), 0.6, is_light=self._is_light_bg())
         self._draw_border_animation(painter, rect)

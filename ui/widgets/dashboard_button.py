@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt,
     QPoint,
+    QPointF,
     pyqtSignal,
     QPropertyAnimation,
     QEasingCurve,
@@ -20,21 +21,32 @@ from PyQt6.QtCore import (
     QIODevice,
     pyqtProperty,
     QRectF,
+    QTimeLine,
     QTimer,
     QRect,
     QSize,
 )
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QDrag, QPixmap, QPainter, QCursor, QPainterPath
-from ui.icons import get_icon, get_mdi_font, Icons, get_icon_for_type
+from ui.icons import TILE_ICON, get_icon, get_mdi_font, Icons, get_icon_for_type, tile_icon, weather_icon
 from core.utils import SYSTEM_FONT
 from core.localization_manager import is_rtl, t
 from core.temperature_utils import format_temperature, is_temperature_entity
-from ui.widgets.dashboard_button_painter import WIDE_ARC, DashboardButtonPainter, printer_values, sun_time_remaining
+from ui import motion
+from ui.styles import round_menu
+from ui.theme_manager import ThemeManager
+from ui.widgets.dashboard_button_painter import (
+    WIDE_DRAWING,
+    DashboardButtonPainter,
+    drawing_size,
+    printer_values,
+    sun_clock,
+    sun_time_remaining,
+)
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager, tile_tone
+from ui.visuals.weather_sky import SKIES
 from ui.widgets import tile_text
 import math
 import re
-import sys
 import time
 
 # Custom MIME type for drag and drop
@@ -78,6 +90,7 @@ _RAW_STATE_DEFAULTS = {
 # Tile type -> (signal that opens its overlay, whether the signal also carries the config)
 _OVERLAY_REQUESTS = {
     'climate': ('climate_requested', False),
+    'input_number': ('number_requested', False),
     'weather': ('weather_requested', False),
     'camera': ('camera_requested', True),
     '3d_printer': ('printer_requested', True),
@@ -113,19 +126,6 @@ _DEVICE_CLASS_ICONS = {
 }
 
 _TILE_MARGIN = 9
-
-
-def _icon_font(pixels: int) -> QFont:
-    font = get_mdi_font()
-    font.setPixelSize(pixels)
-    return font
-
-
-def _text_font(pixels: int, weight) -> QFont:
-    font = QFont(SYSTEM_FONT)
-    font.setPixelSize(pixels)
-    font.setWeight(weight)
-    return font
 
 
 class _NameLabel(QLabel):
@@ -190,12 +190,18 @@ def _parse_sensor_value(raw, precision=1):
         num = float(parts[0])
     except (ValueError, TypeError):
         return None, '', text
-    unit = parts[1]
+    unit = parts[1].strip()
     # Never more decimals than Home Assistant sent: "1342", not "1342.0".
     sent = 5 if 'e' in parts[0].lower() else len(parts[0].partition('.')[2])
     formatted_num = f"{num:.{min(precision, sent)}f}"
-    gap = ' ' if unit[:1].isalpha() else ''  # "1342 W", but "47%" and "21°C"
-    return num, unit, f"{formatted_num}{gap}{unit}"
+    return num, unit, tile_text.with_unit(formatted_num, unit)
+
+
+def _number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _compute_fraction(num, vmin, vmax):
@@ -266,20 +272,10 @@ class ButtonMorphEffect(QGraphicsEffect):
         px, offset = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
         if px.isNull():
             return
-        w = float(px.width())
-        h = float(px.height())
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setOpacity(self._opacity)
-        sx, sy = self._sx, self._sy
-        if abs(sx - 1.0) < 0.003 and abs(sy - 1.0) < 0.003:
-            painter.drawPixmap(offset, px)
-        else:
-            # Anchor to top-left so the button grows toward the resize handle (bottom-right)
-            painter.drawPixmap(
-                QRectF(float(offset.x()), float(offset.y()), w * sx, h * sy),
-                px,
-                QRectF(0.0, 0.0, w, h),
-            )
+        painter.scale(self._sx, self._sy)  # from the top left, so the tile grows toward its resize handle
+        painter.drawPixmap(offset, px)
 
 
 class DashboardButton(QFrame):
@@ -293,6 +289,7 @@ class DashboardButton(QFrame):
     move_to_page_requested = pyqtSignal(int, int)  # slot, target_page
     dimmer_requested = pyqtSignal(int, QRect)  # slot, geometry
     climate_requested = pyqtSignal(int, QRect)  # slot, geometry
+    number_requested = pyqtSignal(int, QRect)  # slot, geometry
     weather_requested = pyqtSignal(int, QRect)  # slot, geometry
     printer_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
     camera_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
@@ -306,6 +303,8 @@ class DashboardButton(QFrame):
     resize_requested = pyqtSignal(int, int, int)  # slot, span_x, span_y
     resize_finished = pyqtSignal()
     drag_active_changed = pyqtSignal(bool)  # True while this tile is being dragged
+
+    updates_held = False  # True while several things change at once: draw the result, not every step
 
     def __init__(self, slot: int, config: dict | None = None, theme_manager=None, parent=None):
         super().__init__(parent)
@@ -323,6 +322,7 @@ class DashboardButton(QFrame):
         self._show_dimming = False
         self.refresh_indicators_enabled = False
         self._brightness = 255
+        self._attributes = {}  # what Home Assistant last sent with the state
         self.temperature_unit_preference = "celsius"
 
         # Internal state
@@ -345,11 +345,6 @@ class DashboardButton(QFrame):
         self._is_resizing = False
         self._resize_start_span = (1, 1)
 
-        # input_number interaction state
-        self._input_changing = False
-        self._input_scrub_mode = False
-        self._input_drag_start_pos = None
-        self._input_start_val = 0.0
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
@@ -360,13 +355,12 @@ class DashboardButton(QFrame):
         # Resize handle animation
         self._resize_handle_opacity = 0.0
         self.resize_anim = QPropertyAnimation(self, b"resize_handle_opacity")
-        self.resize_anim.setDuration(200)  # Fast fade
-        self.resize_anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self.resize_anim.setDuration(motion.TOUCH)
 
         # Input number blink animation
         self._input_blink_opacity = 0.0
         self.input_blink_anim = QPropertyAnimation(self, b"input_blink_opacity")
-        self.input_blink_anim.setDuration(200)
+        self.input_blink_anim.setDuration(motion.CHANGE)
         self.input_blink_anim.setKeyValueAt(0, 0.0)
         self.input_blink_anim.setKeyValueAt(0.5, 0.3)
         self.input_blink_anim.setKeyValueAt(1, 0.0)
@@ -375,13 +369,13 @@ class DashboardButton(QFrame):
         self._content_opacity = 0.0
         self._anim_progress = 0.0
         self.anim = QPropertyAnimation(self, b"anim_progress")
-        self.anim.setDuration(1500)  # Slower, more elegant
+        self.anim.setDuration(motion.GLOW)
         self.anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
 
         # Script pulse animation
         self._pulse_opacity = 0.0
         self.pulse_anim = QPropertyAnimation(self, b"pulse_opacity")
-        self.pulse_anim.setDuration(2000)
+        self.pulse_anim.setDuration(motion.GLOW)
         self.pulse_anim.setKeyValueAt(0, 0.0)
         self.pulse_anim.setKeyValueAt(0.5, 0.8)
         self.pulse_anim.setKeyValueAt(1, 0.0)
@@ -399,23 +393,23 @@ class DashboardButton(QFrame):
             QEasingCurve.Type.OutCubic
         )  # shape of the fade over time: OutCubic = fast at first, then eases out gently (not a constant/linear fade)
 
-        # Perimeter progress animation
-        self._perimeter_fraction = 0.0
-        self.perimeter_anim = QPropertyAnimation(self, b"perimeter_fraction")
-        self.perimeter_anim.setDuration(800)
-        self.perimeter_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        # Gauge entry animation
-        self._gauge_fraction = 0.0
-        self.gauge_anim = QPropertyAnimation(self, b"gauge_fraction")
-        self.gauge_anim.setDuration(800)
-        self.gauge_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._reading = None  # a sensor's number as Home Assistant sent it, in the unit of its history
+        # A sensor's gauge, perimeter or bar: how full it is drawn, on its way to _sensor_fraction
+        self._meter_fraction = 0.0
+        self._meter_sensor = None  # the entity it was last drawn for
+        self.meter_anim = QPropertyAnimation(self, b"meter_fraction")
+        self.meter_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         # Sun entity entry animation
         self._sun_entry_fraction = 1.0
         self.sun_entry_anim = QPropertyAnimation(self, b"sun_entry_fraction")
-        self.sun_entry_anim.setDuration(800)
         self.sun_entry_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        # The weather on a large tile. It plays once and doesn't loop: the window's shadow makes Qt draw every tile
+        # again for each frame.
+        self.sky_motion = QTimeLine(motion.SKY, self)
+        self.sky_motion.setUpdateInterval(50)
+        self.sky_motion.valueChanged.connect(lambda _: self.update())
 
         # Bounce animation on click
         self._bounce_offset = 0.0
@@ -440,6 +434,7 @@ class DashboardButton(QFrame):
         self._lock_hold_timer.timeout.connect(self._on_lock_hold_complete)
 
         self._border_effect = 'Rainbow'
+        self._light_from = None
 
         # Animated background state (prismatic light field)
         self._anim_bg_timer = QTimer(self)
@@ -474,10 +469,10 @@ class DashboardButton(QFrame):
         _morph_easing = QEasingCurve(QEasingCurve.Type.OutBack)
         _morph_easing.setOvershoot(0.8)
         self.morph_x_anim = QPropertyAnimation(self._morph_eff, b"sx")
-        self.morph_x_anim.setDuration(260)
+        self.morph_x_anim.setDuration(motion.OPEN)
         self.morph_x_anim.setEasingCurve(_morph_easing)
         self.morph_y_anim = QPropertyAnimation(self._morph_eff, b"sy")
-        self.morph_y_anim.setDuration(260)
+        self.morph_y_anim.setDuration(motion.OPEN)
         self.morph_y_anim.setEasingCurve(_morph_easing)
         self.morph_x_anim.finished.connect(self._on_morph_finished)
         self.morph_y_anim.finished.connect(self._on_morph_finished)
@@ -494,6 +489,8 @@ class DashboardButton(QFrame):
         # making the fade look stepped/janky.
         self._morph_eff.set_opacity_prop(max(0.0, min(1.0, opacity)))
         self._morph_eff._refresh_enabled()
+        if opacity < 1:
+            self._rest_sky()  # behind an open card
 
     def set_opacity(self, opacity: float):
         """Standard public method for setting overall button opacity."""
@@ -557,14 +554,16 @@ class DashboardButton(QFrame):
 
     input_blink_opacity = pyqtProperty(float, get_input_blink_opacity, set_input_blink_opacity)
 
-    def get_perimeter_fraction(self):
-        return self._perimeter_fraction
+    def get_meter_fraction(self):
+        return self._meter_fraction
 
-    def set_perimeter_fraction(self, val):
-        self._perimeter_fraction = val
+    def set_meter_fraction(self, val):
+        self._meter_fraction = val
+        if self.config.get('type') == 'widget':
+            self._place_meter()
         self.update()
 
-    perimeter_fraction = pyqtProperty(float, get_perimeter_fraction, set_perimeter_fraction)
+    meter_fraction = pyqtProperty(float, get_meter_fraction, set_meter_fraction)
 
     def get_lock_hold_progress(self):
         return self._lock_hold_progress
@@ -574,15 +573,6 @@ class DashboardButton(QFrame):
         self.update()
 
     lock_hold_progress = pyqtProperty(float, get_lock_hold_progress, set_lock_hold_progress)
-
-    def get_gauge_fraction(self):
-        return self._gauge_fraction
-
-    def set_gauge_fraction(self, val):
-        self._gauge_fraction = val
-        self.update()
-
-    gauge_fraction = pyqtProperty(float, get_gauge_fraction, set_gauge_fraction)
 
     def get_sun_entry_fraction(self):
         return self._sun_entry_fraction
@@ -684,8 +674,9 @@ class DashboardButton(QFrame):
                 self._content_fp = None  # bypass cache so labels are restored
                 self.update_content()
 
-    def trigger_feedback(self):
-        """Start the feedback animation."""
+    def trigger_feedback(self, pos=None):
+        """Start the feedback animation; the light starts at pos, where the tile was pressed."""
+        self._light_from = None if pos is None else QPointF(pos)
         self.anim.stop()
         self.anim.setStartValue(0.0)
         self.anim.setEndValue(1.0)
@@ -743,36 +734,42 @@ class DashboardButton(QFrame):
 
         self.update_content()
 
-    def play_entry_animation(self):
-        """Sweep gauge/perimeter/sun from zero to their current value."""
-        style = self.config.get('display_style', '')
-        btn_type = self.config.get('type', '')
-        if self.config.get('entry_animation', True):
-            if style == 'gauge' and self._sensor_fraction is not None:
-                self.gauge_anim.stop()
-                self._gauge_fraction = 0.0
-                self.gauge_anim.setStartValue(0.0)
-                self.gauge_anim.setEndValue(self._sensor_fraction)
-                self.gauge_anim.start()
-            elif style == 'perimeter' and self._sensor_fraction is not None:
-                self.perimeter_anim.stop()
-                self._perimeter_fraction = 0.0
-                self.perimeter_anim.setStartValue(0.0)
-                self.perimeter_anim.setEndValue(self._sensor_fraction)
-                self.perimeter_anim.start()
-        if btn_type == 'sun' and self.config.get('entry_animation', True):
-            self.sun_entry_anim.stop()
-            self._sun_entry_fraction = 0.0
-            self.sun_entry_anim.setStartValue(0.0)
-            self.sun_entry_anim.setEndValue(1.0)
-            self.sun_entry_anim.start()
+    def play_entry_animation(self, hold: bool = False):
+        """Sweep gauge/perimeter/sun from zero to their current value; hold only empties them. Weather moves a while."""
+        if not self.config.get('entry_animation', True):
+            return
+        if self.config.get('type') == 'sun':
+            self._sweep(self.sun_entry_anim, 1.0, hold)
+        elif self.config.get('display_style') in ('gauge', 'perimeter') and self._sensor_fraction is not None:
+            self._sweep(self.meter_anim, self._sensor_fraction, hold)
+        elif self.sky and motion.decorate and not hold and self._morph_eff.get_opacity() == 1:
+            if self.sky_motion.state() == QTimeLine.State.NotRunning:
+                self.sky_motion.start()
+
+    def _rest_sky(self):
+        self.sky_motion.stop()
+        self.sky_motion.setCurrentTime(0)
+
+    @staticmethod
+    def _sweep(anim, target: float, hold: bool):
+        anim.stop()
+        anim.setDuration(motion.SWEEP)
+        anim.setStartValue(0.0)
+        anim.setEndValue(target)
+        anim.start()
+        if hold:
+            anim.pause()
 
     def update_content(self):
         """Update button content from config."""
+        if self.updates_held:
+            return
         fp = self._content_fingerprint()
         if fp == self._content_fp:
             return
         self._content_fp = fp
+        if not self.sky:
+            self._rest_sky()
         self._reset_layout_overrides()
 
         btn_type = self.config.get('type', 'switch') if self.config else None
@@ -820,6 +817,7 @@ class DashboardButton(QFrame):
             self.temperature_unit_preference,
             self.picture is not None,
             self._details(),
+            tuple(self.day),
         )
 
     def _details(self):
@@ -832,7 +830,11 @@ class DashboardButton(QFrame):
             return str(printer_values(self))
         if btn_type == 'sun':
             return self.sun_state, self._sun_countdown()
-        return None
+        return (
+            tile_text.percent(btn_type, self._attributes),
+            self._attributes.get('battery_level'),
+            self.card_button_rect().isNull(),
+        )
 
     @property
     def picture(self) -> QPixmap | None:
@@ -846,6 +848,23 @@ class DashboardButton(QFrame):
         if self.offline:
             return None
         return next((pixmap for pixmap in candidates if pixmap is not None and not pixmap.isNull()), None)
+
+    @property
+    def sky(self) -> str | None:
+        """The weather that a large weather tile is a picture of."""
+        condition = self._value.get('state') if isinstance(self._value, dict) else None
+        shown = self.config.get('type') == 'weather' and self.large and not self.offline
+        return condition if shown and condition in SKIES else None
+
+    @property
+    def day(self) -> list[float]:
+        """The last 24 hours of a sensor in the "history" style, up to and including now; empty if not known."""
+        if self.config.get('display_style') != 'history' or self._reading is None or self.offline:
+            return []
+        hours, counted = getattr(self.window(), '_histories', {}).get(self.config.get('entity_id'), ((), False))
+        if self.config.get('type') != 'widget' or len(hours) < 12:
+            return []  # of a new sensor there is only a stub to see
+        return [*hours] if counted else [*hours, self._reading]
 
     def _set_stretches(self, top: int, middle: int, bottom: int):
         """The space above the icon or value, between it and the name, and below everything."""
@@ -865,28 +884,35 @@ class DashboardButton(QFrame):
         """
         self._set_stretches(1, 0, 1)
         # Drawn by the painter around the labels
-        self.level = None  # 0 to 1: the line above the name
+        self.level = None  # 0 to 1: the line above the text, or beside the icon
         self.readings = ()  # (icon, text) pairs in the corner across from the icon
-        self.arc_icon = ''  # the icon, when it is inside a gauge
+        self.dial = None  # (how far it is filled, dots on it): in the corner across from the icon
+        self.edge = None  # 0 to 1: along the tile's edge
+        self.headline = ('', 0)  # (text, pixels): the value in large type, above the name
         self._set_margins(8, 8, 8, 8)
         self.layout().setSpacing(4)
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.value_label.setContentsMargins(0, 0, 0, 0)
+        self.value_label.setMinimumHeight(0)
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_label.hide()
 
-    def _show_tile(self, type_name: str, icon: str, state, name: str | None = None, max_lines: int = 0):
+    def _show_tile(self, type_name: str, icon: str, state, name: str | None = None, max_lines: int = 0, headline=()):
         """The layout most tiles share: icon on top, then the name and the state in words.
 
         state is one text, or several from long to short: the longest that fits is shown.
+        headline is the value a tile of two rows or more has in large type, also from long to short.
         """
         name = self.config.get('label', '') if name is None else name
         states = (state,) if isinstance(state, str) else tuple(state)
         states = tuple(filter(None, states))
-        large = self.span_x >= 2
-        width = 90 * self.span_x + 8 * (self.span_x - 1) - 2 * _TILE_MARGIN
-        if self._wide_arc():
-            width -= WIDE_ARC + 12
-        if not name:
+        width = self.width_for_text
+        if self.span_y == 1 and self.span_x >= 2:
+            width -= self._room_for_drawing()
+        tall = self.span_y >= 2
+        if tall and headline:
+            self.headline = tile_text.fit_large(headline, width, 34 if self.large else 28)
+        if not name and not self.headline[0]:
             name, states = ''.join(states[:1]), ()
 
         # The grid itself is never mirrored, so a tile follows the language on its own.
@@ -896,23 +922,25 @@ class DashboardButton(QFrame):
         self.layout().setSpacing(0)
         self.value_label.setAlignment(leading)
         self.value_label.setTextFormat(Qt.TextFormat.PlainText)
-        tall = self.span_y >= 2
-        lines = 4 if tall else 1 if self.level is not None or self.readings else 2
+        lines = 4 if tall else 1 if self.readings else 2
+        if self.large and self.dial:
+            lines = 3  # else a long value is lifted into the drawing
+        elif self.day:
+            lines = 2
         lines = min(lines, max_lines or lines)
-        name_px = 14 if large else 12
-        if large and lines == 2 and len(tile_text.wrap(name, _text_font(14, QFont.Weight.DemiBold), width, 2)[0]) == 2:
-            name_px = 12  # a wide, low tile has no room for two lines of 14
-        low = not tall and (name_px == 12 or self.level is not None or self._wide_arc())
-        icon_px = 28 if tall or (large and not low) else 20
-        self.value_label.setFont(_icon_font(icon_px))
-        self.value_label.setIndent(-icon_px // 8)  # the glyph's own blank edge, so it lines up with the text
+        # Sizes follow the tile's size only, so that tiles next to each other match whatever they show.
+        icon_font, before, after = tile_icon(icon)
+        self.value_label.setFont(icon_font)
+        self.value_label.setMinimumHeight(TILE_ICON)
+        # Not counting the icon's own blank edge, so that it lines up with the text.
+        self.value_label.setContentsMargins(*(0, 0, -after, 0) if is_rtl() else (-before, 0, 0, 0))
         self.value_label.setText(icon)
 
         self.name_label.setAlignment(leading)
-        self._set_name(name, name_px, width, lines)
+        self._set_name(name, 14 if self.large else 12, width, lines)
 
-        for pixels in (13, 12, 11) if large else (12, 11):
-            font = _text_font(pixels, QFont.Weight.Normal)
+        for pixels in (13, 12, 11) if self.large else (12, 11):
+            font = tile_text.text_font(pixels, QFont.Weight.Normal)
             text, complete = tile_text.fit(states, QFontMetrics(font), width)
             if complete:
                 break
@@ -921,22 +949,33 @@ class DashboardButton(QFrame):
         self.state_label.setText(text)
         # Arabic letters come from a font with taller lines. They take the blank strip below, not the name's place.
         extra = max(0, self.state_label.sizeHint().height() - QFontMetrics(font).height())
-        self._set_margins(_TILE_MARGIN, 8, _TILE_MARGIN, max(0, 7 - extra))
+        self._set_margins(_TILE_MARGIN, 6, _TILE_MARGIN, max(0, 7 - extra))
 
         self.setProperty("type", type_name)
         self.value_label.show()
         self.name_label.show()
         self.state_label.setVisible(bool(states))
 
-    def _wide_arc(self) -> bool:
-        """A gauge or sun tile with room for its arc beside the text; on other sizes the arc is in the icon's place."""
-        arc = self.config.get('type') == 'sun' or self.config.get('display_style') == 'gauge'
-        return arc and self.span_x >= 2 and self.span_y == 1 and not self.offline
+    @property
+    def width_for_text(self) -> int:
+        return 90 * self.span_x + 8 * (self.span_x - 1) - 2 * _TILE_MARGIN
+
+    @property
+    def large(self) -> bool:
+        """Two rows and two columns or more: room for more than the name and the state."""
+        return self.span_x >= 2 and self.span_y >= 2
+
+    def _room_for_drawing(self) -> int:
+        """What the sun's arc, a dial or the line of a day takes from the text beside it."""
+        if (self.config.get('type') == 'sun' and not self.offline) or self.day:
+            return WIDE_DRAWING + 13
+        return drawing_size(self) + 13 if self.dial is not None else 0
 
     def _set_name(self, name: str, pixels: int, width: int, max_lines: int = 2):
-        for smaller in range(3):  # one long word ("Wohnzimmer") shrinks a little before it is cut
-            font = _text_font(pixels - smaller, QFont.Weight.DemiBold)
-            lines, complete = tile_text.wrap(name, font, width, max_lines)
+        # A little smaller before a second line, and smaller again before one long word ("Wohnzimmer") is cut.
+        for smaller, count in ((0, 1), (1, 1), (1, max_lines), (2, max_lines)):
+            font = tile_text.text_font(pixels - smaller, QFont.Weight.DemiBold)
+            lines, complete = tile_text.wrap(name, font, width, count)
             if complete:
                 break
         self.name_label.setFont(font)
@@ -955,10 +994,11 @@ class DashboardButton(QFrame):
     # --- Animated background helpers ---
 
     def _update_anim_bg_timer(self):
-        """Start or stop the animated background timer based on current state."""
-        should_run = (
-            self.config.get('type') == 'media_player' and self.config.get('animated_bg', True)
-        ) or self.config.get('type') == 'sun'
+        """Every frame redraws the whole window, so the timer runs only while something moves that can be seen."""
+        light = self.config.get('type') == 'media_player' and self.picture is None and tile_tone(self) == 'on'
+        should_run = (light and self.config.get('animated_bg', True) and motion.decorate) or (
+            self.config.get('type') == 'sun'
+        )
         should_run = should_run and not self.offline
         if should_run and not self._anim_bg_timer.isActive():
             self._anim_bg_timer.start()
@@ -967,9 +1007,12 @@ class DashboardButton(QFrame):
 
     def _tick_animated_bg(self):
         """Advance animated background by one frame."""
+        if self._morph_eff.get_opacity() == 0:
+            return  # behind an open card
         self._anim_bg_frame += 1
         if self.config.get('type') == 'sun':
-            self.sun_pulse_phase = (self.sun_pulse_phase + 1.0 / 90.0) % 1.0
+            if motion.decorate:
+                self.sun_pulse_phase = (self.sun_pulse_phase + 1.0 / 90.0) % 1.0
             if self._anim_bg_frame % 90 == 0:
                 self.update_content()  # the countdown
         self.update()
@@ -1003,6 +1046,7 @@ class DashboardButton(QFrame):
     def hideEvent(self, event):
         super().hideEvent(event)
         self._anim_bg_timer.stop()
+        self._rest_sky()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1012,8 +1056,9 @@ class DashboardButton(QFrame):
 
     def _update_empty_view(self):
         """Show add button."""
-        self.value_label.setFont(get_mdi_font(24))
+        self.value_label.setFont(get_mdi_font(TILE_ICON))
         self.value_label.setText(Icons.PLUS)
+        self.name_label.setFont(tile_text.text_font(12))
         self.name_label.setText(t("dashboard_button.add"))
         self.value_label.show()
         self.name_label.show()
@@ -1028,7 +1073,7 @@ class DashboardButton(QFrame):
 
     def _update_forbidden_view(self):
         """Show forbidden icon."""
-        self.value_label.setFont(get_mdi_font(22))
+        self.value_label.setFont(get_mdi_font(29))
         self.value_label.setText(get_icon("block-helper"))
         self.name_label.hide()
         self.value_label.show()
@@ -1037,88 +1082,105 @@ class DashboardButton(QFrame):
         self.update()
 
     def _update_weather_view(self):
-        """Update weather widget content."""
+        """The condition and the temperature. A large tile is a picture of the weather; its card has the details."""
         state_obj = self._value if isinstance(self._value, dict) else {}
         attrs = state_obj.get('attributes', {})
-        emoji = self._get_weather_emoji(state_obj.get('state', 'unknown'))
-        temp_str = format_temperature(
-            attrs.get('temperature', '--'),
-            attrs.get('temperature_unit'),
-            self.temperature_unit_preference,
-            precision=1,
-        )
 
-        if self.span_x >= 2:
-            self.readings = _weather_readings(attrs)
-        self._show_tile('weather', emoji, temp_str)
+        def temperature(precision):
+            unit, preference = attrs.get('temperature_unit'), self.temperature_unit_preference
+            return format_temperature(attrs.get('temperature', '--'), unit, preference, precision=precision)
+
+        state, headline = temperature(1), (temperature(0),)
+        icon = weather_icon(state_obj.get('state', 'unknown'))
+        if self.sky:
+            icon = ''
+        if self.span_y >= 2:
+            state = ''  # in large type
+        elif self.span_x >= 2:
+            self.readings = tile_text.weather_readings(attrs)
+        self._show_tile('weather', icon, state, headline=headline)
 
     def _update_widget_view(self):
         """Update generic sensor widget."""
-        style = self.config.get('display_style', 'normal')
         num, _unit, formatted = _parse_sensor_value(self._value, self.config.get('precision', 1))
         vmin = self.config.get('sensor_min', 0.0)
         vmax = self.config.get('sensor_max', 100.0)
         self._sensor_fraction = _compute_fraction(num, vmin, vmax)
         self._sensor_text = formatted
-        self._animate_sensor_fraction(style)
+        self._show_meter()
 
-        text = '--' if self._value is None else tile_text.state_word(self._value)
+        text, headline = '--' if self._value is None else tile_text.state_word(self._value), ()
         if num is not None:  # a long number loses its decimals, then its unit, before it would be cut
             text = (self._sensor_text, _parse_sensor_value(self._value, 0)[2], f"{num:.0f}")
-        icon = self._icon_or(Icons.GAUGE)
-        if style == 'bar':
-            self.level = self._sensor_fraction or 0.0
-        elif style == 'gauge' and not self._wide_arc():
-            icon, self.arc_icon = '', icon
-        self._show_tile('widget', icon, text)
+            if self.span_y >= 2:
+                text, headline = '', text
+        self._place_meter()
+        self._show_tile('widget', self._icon_or(Icons.GAUGE), text, headline=headline)
 
-    def _animate_sensor_fraction(self, style: str):
-        if self._sensor_fraction is None:
+    def _place_meter(self):
+        """The style only says where a reading is drawn; without one (a word, or nothing yet) nothing is."""
+        style = self.config.get('display_style') if self._sensor_fraction is not None else None
+        self.dial = (self._meter_fraction, ()) if style == 'gauge' else None
+        self.level = self._meter_fraction if style == 'bar' else None
+        self.edge = self._meter_fraction if style == 'perimeter' else None
+
+    def _show_meter(self):
+        """Glide to a new reading; a tile that can't be seen, or just got this sensor, shows it at once."""
+        sensor, target, anim = self.config.get('entity_id'), self._sensor_fraction, self.meter_anim
+        glide = self.isVisible() and sensor == self._meter_sensor
+        self._meter_sensor = sensor
+        if target is None or (glide and anim.state() != anim.State.Stopped and anim.endValue() == target):
             return
-        if style == 'perimeter':
-            self.perimeter_anim.stop()
-            self.perimeter_anim.setStartValue(self._perimeter_fraction)
-            self.perimeter_anim.setEndValue(self._sensor_fraction)
-            self.perimeter_anim.start()
-        elif style == 'gauge' and self.gauge_anim.state() != self.gauge_anim.State.Running:
-            self._gauge_fraction = self._sensor_fraction
+        anim.stop()
+        if not glide:
+            self.set_meter_fraction(target)
+            return
+        anim.setDuration(motion.OPEN)
+        anim.setStartValue(self._meter_fraction)
+        anim.setEndValue(target)
+        anim.start()
 
     def _update_input_number_view(self):
         """Update view for input_number entities."""
         state_obj = self._value if isinstance(self._value, dict) else {}
         val = state_obj.get('state', '--')
         attrs = state_obj.get('attributes', {})
-        unit = attrs.get('unit_of_measurement', '')
 
         try:
-            f_val = float(val)
-            step = float(attrs.get('step', 1.0))
-            precision = 0 if step.is_integer() else len(str(step).split('.')[-1])
-            if is_temperature_entity(attrs):
-                display_val = format_temperature(
-                    f_val,
-                    unit,
-                    self.temperature_unit_preference,
-                    precision=precision,
-                )
-            else:
-                formatted_num = f"{f_val:.{precision}f}"
-                display_val = f"{formatted_num}{unit}"
+            display_val = tile_text.number_text(float(val), attrs, self.temperature_unit_preference)
         except (ValueError, TypeError):
             display_val = val if val == '--' else tile_text.state_word(val)
 
         lines = 1 if self.span_x >= 2 and self.span_y == 1 else 2  # the - and + are above it
-        self._show_tile('input_number', self._icon_or(Icons.GAUGE), display_val, max_lines=lines)
+        headline = ()
+        if self.large and display_val != '--':
+            display_val, headline = '', (display_val,)
+            self.level = _compute_fraction(_number(val), _number(attrs.get('min')), _number(attrs.get('max')))
+        self._show_tile('input_number', self._icon_or(Icons.GAUGE), display_val, max_lines=lines, headline=headline)
 
     def _update_climate_view(self):
         state_obj = self._value if isinstance(self._value, dict) else {}
-        name, states = tile_text.climate_text(self.config.get('label', ''), state_obj, self.temperature_unit_preference)
+        degrees, states, both = tile_text.climate_text(state_obj, self.temperature_unit_preference)
+        headline = ()
         default = {'heating': Icons.FIRE, 'cooling': Icons.SNOWFLAKE}.get(self._state, Icons.THERMOMETER)
-        self._show_tile('climate', self._icon_or(default), states, name=name)
+        icon = self._icon_or(default)
+        attrs = state_obj.get('attributes') or {}
+        low, high = _number(attrs.get('min_temp', 7)), _number(attrs.get('max_temp', 35))
+        room = _compute_fraction(_number(attrs.get('current_temperature')), low, high)
+        if self.large and room is not None:
+            # A thermostat dial: filled up to the room's temperature, with a dot at the target.
+            targets = () if self._state == 'off' else ('temperature', 'target_temp_low', 'target_temp_high')
+            marks = (_compute_fraction(_number(attrs.get(key)), low, high) for key in targets)
+            self.dial = (room, tuple(mark for mark in marks if mark is not None))
+        if self.span_y >= 2 and degrees:
+            headline = (degrees,)
+        else:
+            states = both
+        self._show_tile('climate', icon, states, headline=headline)
 
     def _update_curtain_view(self):
         icon = self._icon_or(get_icon_for_type('curtain', self._state))
-        self._show_tile('curtain', icon, self._state_word('curtain'))
+        self._show_with_percent('curtain', icon)
 
     def _update_script_view(self):
         running = self._state == 'on'
@@ -1152,8 +1214,12 @@ class DashboardButton(QFrame):
         if self.span_x >= 2 and state not in ('off', 'offline'):
             both = ((Icons.PRINTER_3D_NOZZLE, values.nozzle), (get_icon('heating-coil'), values.bed))
             self.readings = [(icon, text) for icon, text in both if text != '--']
+        headline = ()
+        if self.span_y >= 2 and self.level is not None and not self.picture:
+            states, headline = (word,), (f"{values.progress:.0f}%",)
         name = self.config.get('label') or t('button_editor.type.3d_printer')
-        self._show_tile('3d_printer', '' if self.picture else Icons.PRINTER_3D, states, name=name)
+        icon = '' if self.picture else Icons.PRINTER_3D
+        self._show_tile('3d_printer', icon, states, name=name, headline=headline)
 
     def _sun_countdown(self) -> str:
         above = self.sun_state == 'above_horizon'
@@ -1162,11 +1228,13 @@ class DashboardButton(QFrame):
     def _update_sun_view(self):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         above = self.sun_state == 'above_horizon'
-        icon = ''
-        if self._wide_arc():
+        icon = headline = ''
+        if self.span_x >= 2:
             icon = get_icon('weather-sunset-down' if above else 'weather-sunset-up')
+        if self.large:
+            headline = sun_clock(self.sun_next_setting if above else self.sun_next_rising)
         what = t('sun.until_sunset') if above else t('sun.until_sunrise')
-        self._show_tile('sun', icon, what, name=self._sun_countdown())
+        self._show_tile('sun', icon, what, name=self._sun_countdown(), headline=(headline,))
 
     def _update_pin_window_view(self):
         """Pin Window button — icon and state reflect current app pin setting."""
@@ -1178,7 +1246,24 @@ class DashboardButton(QFrame):
     def _update_default_view(self, btn_type):
         """Switch, light, fan, lock, alarm, automation, vacuum and mower: icon, name, state."""
         icon = self._icon_or(get_icon_for_type(btn_type, self._state))
+        if btn_type in ('switch', 'fan'):
+            self._show_with_percent(btn_type, icon)
+            return
+        if self.span_x >= 2:
+            self.readings = tile_text.battery_reading(self._attributes)
         self._show_tile(btn_type, icon, self._state_word(btn_type))
+
+    def _show_with_percent(self, btn_type: str, icon: str):
+        """A light, cover or fan. Tiles larger than 1x1 have room for its brightness, position or speed."""
+        word, headline = self._state_word(btn_type), ()
+        known = self._state not in ('off', 'closed', 'unknown')
+        percent = tile_text.percent(btn_type, self._attributes) if known else None
+        if percent and self.span_y >= 2:
+            headline, self.level = (f"{percent}%",), percent / 100
+        elif percent and self.span_x >= 2:
+            word = (f"{word} · {percent}%", word)
+        lines = 1 if self.span_y == 1 and not self.card_button_rect().isNull() else 0  # the button is above it
+        self._show_tile(btn_type, icon, word, max_lines=lines, headline=headline)
 
     def _state_word(self, btn_type: str) -> str:
         if self.config.get('entity_id', '').startswith(('button.', 'input_button.')):
@@ -1270,6 +1355,8 @@ class DashboardButton(QFrame):
         self._entity_unavailable = False
         self._value = None
         self._brightness = 255
+        self._attributes = {}
+        self._reading = None
         self._ha_icon = None
         self._media_state = {}
         self._album_art = None
@@ -1303,6 +1390,7 @@ class DashboardButton(QFrame):
         if not state:
             return
         attributes = state.get('attributes', {})
+        self._attributes = attributes
         btn_type = self.config.get('type', 'switch')
         icon = attributes.get('icon')
         if not icon and btn_type == 'widget':
@@ -1329,6 +1417,7 @@ class DashboardButton(QFrame):
     def _apply_widget_state(self, state: dict, attributes: dict):
         value = state.get('state', '--')
         unit = attributes.get('unit_of_measurement', '')
+        self._reading = _number(value)
         if is_temperature_entity(attributes):
             self.set_value(
                 format_temperature(
@@ -1395,51 +1484,6 @@ class DashboardButton(QFrame):
         self.update_content()
         self.update_style()
 
-    def _get_weather_emoji(self, state: str) -> str:
-        """Map HA weather state to emoji (or MDI icon on Linux)."""
-        is_linux = sys.platform.startswith('linux')
-
-        if is_linux:
-            # Map to MDI icons
-            mapping = {
-                'clear-night': Icons.WEATHER_NIGHT,
-                'cloudy': Icons.WEATHER_CLOUDY,
-                'fog': Icons.WEATHER_FOG,
-                'hail': Icons.WEATHER_HAIL,
-                'lightning': Icons.WEATHER_LIGHTNING,
-                'lightning-rainy': Icons.WEATHER_LIGHTNING_RAINY,
-                'partlycloudy': Icons.WEATHER_PARTLY_CLOUDY,
-                'pouring': Icons.WEATHER_POURING,
-                'rainy': Icons.WEATHER_RAINY,
-                'snowy': Icons.WEATHER_SNOWY,
-                'snowy-rainy': Icons.WEATHER_SNOWY_RAINY,
-                'sunny': Icons.WEATHER_SUNNY,
-                'windy': Icons.WEATHER_WINDY,
-                'windy-variant': Icons.WEATHER_WINDY_VARIANT,
-                'exceptional': Icons.ALERT_CIRCLE,
-            }
-            return mapping.get(state, Icons.WEATHER_CLOUDY)  # Default to cloudy/unknown
-        else:
-            # Simple mapping
-            mapping = {
-                'clear-night': '🌙',
-                'cloudy': '☁️',
-                'fog': '🌫️',
-                'hail': '🌨️',
-                'lightning': '🌩️',
-                'lightning-rainy': '⛈️',
-                'partlycloudy': '⛅',
-                'pouring': '🌧️',
-                'rainy': '🌧️',
-                'snowy': '❄️',
-                'snowy-rainy': '🌨️',
-                'sunny': '☀️',
-                'windy': '💨',
-                'windy-variant': '🌬️',
-                'exceptional': '⚠️',
-            }
-            return mapping.get(state, 'Unknown')
-
     def set_camera_image(self, pixmap):
         """Set camera image from QPixmap."""
         self._last_camera_pixmap = pixmap
@@ -1496,10 +1540,14 @@ class DashboardButton(QFrame):
 
     def update_style(self):
         """Update visual style based on state and theme."""
+        if self.updates_held:
+            return
         effective_theme = self.theme_manager.get_effective_theme() if self.theme_manager else 'dark'
         fp = (
             self.config.get('type'),
             self.config.get('color'),
+            self.config.get('own_color'),
+            self.config.get('action'),  # an automation that only gets triggered is never coloured
             bool(self.config.get('entity_id')),
             self._state,
             self.offline,
@@ -1556,12 +1604,7 @@ class DashboardButton(QFrame):
 
         btn_type = self.config.get('type', 'switch')
 
-        if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
-            self.bounce_anim.stop()
-            self.bounce_anim.setDuration(300)
-            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-            self.bounce_anim.setEndValue(0.0)
-            self.bounce_anim.start()
+        self._spring_back()
 
         # Get absolute coordinates
         global_pos = self.mapToGlobal(QPoint(0, 0))
@@ -1573,8 +1616,7 @@ class DashboardButton(QFrame):
             if entity_id.startswith('light.'):
                 self._ignore_release = True
                 self.dimmer_requested.emit(self.slot, rect)
-        elif btn_type == 'curtain':
-            # Long press on curtain -> Position slider (uses same dimmer overlay)
+        elif btn_type in ('curtain', 'fan'):
             self._ignore_release = True
             self.dimmer_requested.emit(self.slot, rect)
         elif btn_type == 'climate':
@@ -1598,8 +1640,8 @@ class DashboardButton(QFrame):
             self._ignore_release = True
             self.alarm_requested.emit(self.slot, rect)
         elif btn_type == 'input_number':
-            # Long press on input_number -> Enable value scrub mode
-            self._input_scrub_mode = True
+            self._ignore_release = True
+            self.number_requested.emit(self.slot, rect)
 
     def _lock_resolve_action(self):
         """What a tap on this lock button would do right now: 'lock', 'unlock', or None."""
@@ -1616,8 +1658,8 @@ class DashboardButton(QFrame):
         self._lock_hold_timer.stop()
         self.lock_hold_anim.stop()
         self.lock_hold_anim.setStartValue(self._lock_hold_progress)
-        self.lock_hold_anim.setDuration(180)
-        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.lock_hold_anim.setDuration(motion.CHANGE)
+        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.lock_hold_anim.setEndValue(0.0)
         self.lock_hold_anim.start()
 
@@ -1627,8 +1669,8 @@ class DashboardButton(QFrame):
             return
         self._lock_holding = False
         self.lock_hold_anim.stop()
-        self.lock_hold_anim.setDuration(180)
-        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.lock_hold_anim.setDuration(motion.CHANGE)
+        self.lock_hold_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.lock_hold_anim.setStartValue(self._lock_hold_progress)
         self.lock_hold_anim.setEndValue(0.0)
         self.lock_hold_anim.start()
@@ -1642,11 +1684,11 @@ class DashboardButton(QFrame):
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton and self._start_press(event):
-            return  # an input_number arrow took the press
+            return  # a round button took the press
         super().mousePressEvent(event)
 
     def _start_press(self, event) -> bool:
-        """Begin a left press; True when an input_number arrow handled it completely."""
+        """Begin a left press; True when a round button on the tile handled it completely."""
         # Global position, so resizing survives the widget moving during reflow
         self._drag_start_pos = event.globalPosition().toPoint()
         if self._in_resize_corner(event.pos()) and self._resize_handle_opacity > 0.0:
@@ -1656,7 +1698,7 @@ class DashboardButton(QFrame):
 
         self._is_resizing = False
         self._ignore_release = False
-        if self.config and self.config.get('type') == 'input_number' and self._press_input_number_arrow(event.pos()):
+        if self.config and self._press_round_button(event.pos()):
             self._ignore_release = True
             return True
         if self.config and self._lock_resolve_action() == 'unlock':
@@ -1665,7 +1707,7 @@ class DashboardButton(QFrame):
             self._long_press_timer.start()
         if self.config:
             self.bounce_anim.stop()
-            self.bounce_anim.setDuration(40)
+            self.bounce_anim.setDuration(motion.TOUCH)
             self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
             self.bounce_anim.setEndValue(1.0)
             self.bounce_anim.start()
@@ -1676,18 +1718,32 @@ class DashboardButton(QFrame):
         rect = self.rect()
         return pos.x() >= rect.width() - 28 and pos.y() >= rect.height() - 28
 
-    def _press_input_number_arrow(self, pos) -> bool:
-        """Remember the value at press time, and step it if pos is on an arrow; True if it was."""
-        state_obj = self._value if isinstance(self._value, dict) else {}
-        try:
-            self._input_start_val = float(state_obj.get('state', 0.0))
+    def _press_round_button(self, pos) -> bool:
+        """True if pos was on a round button of this tile: a number's - or +, or what opens a light's card."""
+        if self.config.get('type') == 'input_number':
             step = self._input_arrow_step(pos)
             if step:
                 self._step_input_number(step)
-                return True
-        except (ValueError, TypeError):
-            pass
-        return False
+            return bool(step)
+        if not self.card_button_rect().adjusted(-4, -9, 4, 9).contains(pos):
+            return False
+        self.dimmer_requested.emit(self.slot, QRect(self.mapToGlobal(QPoint(0, 0)), self.size()))
+        return True
+
+    def card_button_rect(self) -> QRect:
+        """Where the button for a light's, a cover's or a fan's card is: a click on the rest of the tile switches it.
+
+        A 1x1 has no room for one; there the card opens when the tile is held.
+        """
+        size, btn_type = 30, self.config.get('type', 'switch')
+        if btn_type in ('curtain', 'fan'):
+            adjustable = {'curtain': 'current_position', 'fan': 'percentage'}[btn_type] in self._attributes
+        else:
+            adjustable = btn_type == 'switch' and self.config.get('entity_id', '').startswith('light.')
+            adjustable = adjustable and self._attributes.get('supported_color_modes') != ['onoff']
+        if not adjustable or self.offline or (self.span_x, self.span_y) == (1, 1):
+            return QRect()
+        return QRect(_TILE_MARGIN if is_rtl() else self.width() - _TILE_MARGIN - size, 9, size, size)
 
     def _input_arrow_step(self, pos) -> int:
         """+1/-1 on a stepper, else 0."""
@@ -1697,7 +1753,7 @@ class DashboardButton(QFrame):
         return 0
 
     def stepper_rects(self) -> tuple[QRect, ...]:
-        """Where a number tile's - and + are; a 1x1 has none, it only drags."""
+        """Where a number tile's - and + are; a 1x1 has none, only its card has."""
         size, gap = 30, 8
         if self.span_x == 1:
             y = self.height() // 2 - size + 6
@@ -1734,10 +1790,10 @@ class DashboardButton(QFrame):
             return
         if not (event.buttons() & Qt.MouseButton.LeftButton) or not self.config:
             return  # no button held, or an "Add" button, which is never dragged
+        if self._ignore_release and not self._lock_holding:
+            return  # the press opened a card or was on - or +
         global_pos = event.globalPosition().toPoint()
-        if self._scrubbing_input_number():
-            self._scrub_input_number(global_pos)
-        elif self._is_resizing:
+        if self._is_resizing:
             self._drag_resize(global_pos)
         elif (global_pos - self._drag_start_pos).manhattanLength() >= QApplication.startDragDistance():
             self._start_tile_drag(event.pos())
@@ -1752,42 +1808,14 @@ class DashboardButton(QFrame):
             self._fade_resize_handle(0.0)
             self.unsetCursor()  # back to the parent's cursor rather than forcing one
 
-    def _scrubbing_input_number(self) -> bool:
-        """An input_number in scrub mode (switched on by a long press)."""
-        return (
-            self.config.get('type') == 'input_number'
-            and getattr(self, '_input_scrub_mode', False)
-            and not self._is_resizing
-            and not self._ignore_release
-        )
-
-    def _scrub_input_number(self, global_pos):
-        dy = self._drag_start_pos.y() - global_pos.y()  # up is positive
-        dx = global_pos.x() - self._drag_start_pos.x()  # right is positive
-        if not self._input_changing and max(abs(dx), abs(dy)) > QApplication.startDragDistance():
-            self._input_changing = True
-            self._long_press_timer.stop()
-            self._snap_bounce_back()
-        if self._input_changing:
-            # Whichever direction moved more wins.
-            self._set_scrubbed_value(dy if abs(dy) > abs(dx) else dx)
-
-    def _set_scrubbed_value(self, delta: float):
-        """One step per 15 px dragged from the value at press time, kept within the entity's range."""
-        state_obj = self._value if isinstance(self._value, dict) else {}
-        attrs = state_obj.get('attributes', {})
-        try:
-            step = float(attrs.get('step', 1.0))
-            min_val = float(attrs.get('min', 0.0))
-            max_val = float(attrs.get('max', 100.0))
-            new_val = max(min_val, min(max_val, self._input_start_val + int(delta / 15.0) * step))
-            if abs(new_val - float(state_obj.get('state', 0.0))) > 0.0001:
-                self._value = {**state_obj, 'state': str(new_val)}
-                self.update_content()
-                self.input_blink_anim.stop()
-                self.input_blink_anim.start()
-        except (ValueError, TypeError):
-            pass
+    def _spring_back(self):
+        """Let go of a pressed tile."""
+        if self._bounce_offset > 0:
+            self.bounce_anim.stop()
+            self.bounce_anim.setDuration(motion.OPEN)
+            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
+            self.bounce_anim.setEndValue(0.0)
+            self.bounce_anim.start()
 
     def _snap_bounce_back(self):
         if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
@@ -1860,22 +1888,14 @@ class DashboardButton(QFrame):
     def mouseReleaseEvent(self, event):
         """Handle click."""
         self._long_press_timer.stop()
-        self._input_scrub_mode = False
-        if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
-            self.bounce_anim.stop()
-            self.bounce_anim.setDuration(300)
-            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-            self.bounce_anim.setEndValue(0.0)
-            self.bounce_anim.start()
+        self._spring_back()
 
         if self._ignore_release:
             self._finish_consumed_press()
             return
-        if self.config and self.config.get('type') == 'input_number' and self._input_changing:
-            self._commit_input_number_scrub()
-            return
         if self._is_resizing:
             self._is_resizing = False
+            self._drag_start_pos = None  # or hovering does nothing until the next click
             self.resize_finished.emit()
             return
 
@@ -1888,24 +1908,13 @@ class DashboardButton(QFrame):
         """A long press or an arrow click already handled this press."""
         self._ignore_release = False
         self._drag_start_pos = None
-        self._input_changing = False
         if self._lock_holding:
             # Released before the unlock hold completed — cancel, don't unlock.
             self._cancel_lock_hold()
 
-    def _commit_input_number_scrub(self):
-        self._input_changing = False
-        self._drag_start_pos = None
-        state_obj = self._value if isinstance(self._value, dict) else {}
-        try:
-            final_val = float(state_obj.get('state', 0.0))
-            self.clicked.emit({**self.config, 'action': 'set_input_number', 'value': final_val})
-        except (ValueError, TypeError):
-            pass
-
     def _handle_click(self, pos):
         if self.config:
-            self.trigger_feedback()  # Show feedback BEFORE emit
+            self.trigger_feedback(pos)  # Show feedback BEFORE emit
         btn_type = self.config.get('type') if self.config else None
         if btn_type == 'sun':
             return  # informational only: feedback, no service call
@@ -1916,16 +1925,23 @@ class DashboardButton(QFrame):
             self.pulse_anim.stop()
             self.pulse_anim.start()
 
-        overlay = _OVERLAY_REQUESTS.get(btn_type)
-        if overlay:
-            signal_name, with_config = overlay
-            rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
-            args = (self.slot, rect, self.config) if with_config else (self.slot, rect)
-            getattr(self, signal_name).emit(*args)
-        elif btn_type == 'lock':
+        if self._open_card():
+            return
+        if btn_type == 'lock':
             self.clicked.emit({**self.config, 'action': self._lock_resolve_action()})
         else:
             self.clicked.emit(self.config)
+
+    def _open_card(self) -> bool:
+        """Ask for the card of a tile that opens one on a click; False for any other tile."""
+        overlay = _OVERLAY_REQUESTS.get(self.config.get('type') if self.config else None)
+        if overlay is None:
+            return False
+        signal_name, with_config = overlay
+        rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+        args = (self.slot, rect, self.config) if with_config else (self.slot, rect)
+        getattr(self, signal_name).emit(*args)
+        return True
 
     def _media_action_at(self, pos) -> str:
         """The media command for a click; the zones depend on the tile's shape."""
@@ -1990,12 +2006,7 @@ class DashboardButton(QFrame):
 
     def leaveEvent(self, event):
         """Reset handle when mouse leaves."""
-        if hasattr(self, 'bounce_anim') and self._bounce_offset > 0:
-            self.bounce_anim.stop()
-            self.bounce_anim.setDuration(300)
-            self.bounce_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-            self.bounce_anim.setEndValue(0.0)
-            self.bounce_anim.start()
+        self._spring_back()
 
         if self.resize_anim.state() == QPropertyAnimation.State.Running or self._resize_handle_opacity > 0.0:
             self.resize_anim.stop()
@@ -2030,7 +2041,7 @@ class DashboardButton(QFrame):
         # The button lives under the LTR-pinned grid; align the menu (and its
         # submenus) with the application direction so it mirrors under RTL.
         menu.setLayoutDirection(QApplication.layoutDirection())
-        menu.setStyleSheet(_CONTEXT_MENU_STYLE)
+        round_menu(menu, self.theme_manager.get_colors() if self.theme_manager else ThemeManager.DARK_COLORS)
         if self.config:
             self._add_tile_actions(menu)
         else:
@@ -2061,6 +2072,7 @@ class DashboardButton(QFrame):
             menu.addAction(t("context_menu.move_to")).setEnabled(False)
             return
         move_menu = menu.addMenu(t("context_menu.move_to"))
+        move_menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         move_menu.setStyleSheet(menu.styleSheet())
         for p in range(self._page_count):
             if p != self._current_page:
@@ -2083,71 +2095,5 @@ class DashboardButton(QFrame):
             self.pulse_anim.stop()
             self.pulse_anim.start()
 
-        # Climate widgets open overlay
-        if self.config.get('type') == 'climate':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.climate_requested.emit(self.slot, rect)
-        elif self.config.get('type') == 'weather':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.weather_requested.emit(self.slot, rect)
-        elif self.config.get('type') == '3d_printer':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.printer_requested.emit(self.slot, rect, self.config)
-        elif self.config.get('type') == 'lawn_mower':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.mower_requested.emit(self.slot, rect)
-        elif self.config.get('type') == 'vacuum':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.vacuum_requested.emit(self.slot, rect)
-        elif self.config.get('type') == 'alarm_control_panel':
-            global_pos = self.mapToGlobal(QPoint(0, 0))
-            rect = QRect(global_pos, self.size())
-            self.alarm_requested.emit(self.slot, rect)
-        else:
+        if not self._open_card():
             self.clicked.emit(self.config)
-
-
-# ── Weather tile text ──
-# On Linux the condition icons are MDI glyphs, which need their own font family
-# (elsewhere they are emoji). HA-derived values are escaped before they go into
-# rich text; the icon comes from a fixed internal mapping.
-
-
-def _weather_readings(attrs: dict) -> list[tuple[str, str]]:
-    """Humidity and wind, where Home Assistant has them; km/h is shown in m/s."""
-    readings = []
-    if attrs.get('humidity') is not None:
-        readings.append((get_icon('water-percent'), f"{attrs['humidity']}%"))
-    unit = attrs.get('wind_speed_unit', 'km/h')
-    try:
-        wind = float(attrs['wind_speed'])
-        text = f"{round(wind / 3.6, 1)} m/s" if unit == 'km/h' else f"{wind:g} {unit}"
-        readings.append((get_icon('weather-windy'), text))
-    except (KeyError, TypeError, ValueError):
-        pass
-    return readings
-
-
-_CONTEXT_MENU_STYLE = """
-    QMenu {
-        background-color: #2b2b2b;
-        border: 1px solid #3d3d3d;
-        border-radius: 6px;
-        padding: 4px;
-    }
-    QMenu::item {
-        background: transparent;
-        padding: 6px 24px 6px 12px;
-        color: #e0e0e0;
-        border-radius: 4px;
-    }
-    QMenu::item:selected {
-        background-color: #007aff;
-        color: white;
-    }
-"""

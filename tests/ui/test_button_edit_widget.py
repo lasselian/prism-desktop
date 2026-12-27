@@ -1,8 +1,9 @@
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QColor
 
-from ui.button_edit_widget import ButtonEditWidget, HueSlider
+from core.localization_manager import init_localization
+from ui.button_edit_widget import DEFAULT_COLOR, ButtonEditWidget, HueSlider
 from ui.theme_manager import ThemeManager
 
 ENTITIES = [
@@ -64,7 +65,7 @@ def set_type(w, type_name):
 
 def test_new_button_defaults_to_light_switch(make, qtbot):
     w = make()
-    assert w._current_type() == 'switch' and w.selected_color == '#4285F4'
+    assert w._current_type() == 'switch' and w.selected_color == DEFAULT_COLOR
     cfg = saved_of(w, qtbot)
     assert cfg['slot'] == 3 and cfg['type'] == 'switch' and cfg['entity_id'] == ''
     assert cfg['custom_shortcut'] == {'enabled': False, 'value': ''}
@@ -248,8 +249,15 @@ def test_display_style_controls_range_rows(make):
     assert w.form.isRowVisible(w.sensor_min_spin) and not w.form.isRowVisible(w.entry_animation_toggle)
     w.display_style_combo.setCurrentIndex(1)
     assert w.form.isRowVisible(w.entry_animation_toggle)
-    w.display_style_combo.setCurrentIndex(0)
-    assert not w.form.isRowVisible(w.sensor_min_spin)
+    for style in (0, 4):  # normal, and a line of the last 24 hours
+        w.display_style_combo.setCurrentIndex(style)
+        assert not w.form.isRowVisible(w.sensor_min_spin) and not w.form.isRowVisible(w.entry_animation_toggle)
+
+
+@pytest.mark.parametrize("style", ['normal', 'gauge', 'bar', 'perimeter', 'history'])
+def test_display_style_round_trip(make, qtbot, style):
+    w = make({'type': 'widget', 'entity_id': 'sensor.temp', 'display_style': style})
+    assert saved_of(w, qtbot)['display_style'] == style
 
 
 def test_icon_can_be_chosen_for_every_sensor_style(make):
@@ -381,6 +389,29 @@ def test_hue_slider_maps_x_to_hue(qtbot):
     assert not s.grab().isNull()
 
 
+@pytest.mark.parametrize("language,ends", [('en', [0, 359]), ('he', [359, 0])])
+def test_hue_slider_is_held_by_the_left_button_only(qtbot, language, ends):
+    init_localization(language)
+    try:
+        s = HueSlider()
+        qtbot.addWidget(s)
+        s.resize(300, 30)
+        s.set_hue(180)
+        got = []
+        s.hue_changed.connect(got.append)
+        qtbot.mousePress(s, Qt.MouseButton.RightButton, pos=QPoint(5, 15))
+        assert got == [] and not s.sliding
+        for x in (5, 295):
+            qtbot.mousePress(s, Qt.MouseButton.LeftButton, pos=QPoint(x, 15))
+            assert s.sliding and not s.grab().isNull()
+            qtbot.mouseRelease(s, Qt.MouseButton.LeftButton, pos=QPoint(x, 15))
+        assert got == ends and not s.sliding
+        s.setEnabled(False)
+        assert not s.grab().isNull()
+    finally:
+        init_localization('en')
+
+
 def test_content_height_positive(make):
     assert make().get_content_height() > 0
 
@@ -410,12 +441,13 @@ def rows_shown(w):
     [
         ('kitchen', 'light.kitchen', 'switch', 'Kitchen Light'),
         ('temp', 'sensor.temp', 'widget', 'Temp'),
-        ('print', 'sensor.print_state', 'widget', 'Print State'),
+        ('print', 'sensor.print_state', 'widget', 'Print state'),
         ('hall', 'climate.hall', 'climate', 'Hall'),
+        ('charge', 'number.limit', 'input_number', 'Charge limit'),
     ],
 )
 def test_adding_by_search_fills_in_the_tile(make, qtbot, text, entity_id, btn_type, label):
-    w = make()
+    w = make(entities=[*ENTITIES, {'entity_id': 'number.limit', 'attributes': {'friendly_name': 'Charge limit'}}])
     assert w.form_page.isHidden() and w.save_btn.isHidden()
     pick(w, qtbot, text)
     assert not w.form_page.isHidden() and w.picker.isHidden()
@@ -433,6 +465,31 @@ def test_the_rest_is_under_more_options(make, qtbot):
     assert not w.service_combo.isHidden() and w.printer_state_combo.isHidden() and w.precision_spin.isHidden()
 
 
+def test_a_thermostat_has_a_colour_of_its_own_only_when_asked_for(make, qtbot):
+    w = make()
+    pick(w, qtbot, 'hall')
+    assert [w.own_color_toggle.isHidden(), w.color_widget.isHidden()] == [False, True]
+    w.own_color_toggle.click()
+    assert not w.color_widget.isHidden()
+    w.select_color('#6A1B9A')
+    cfg = saved_of(w, qtbot)
+    assert (cfg['own_color'], cfg['color']) == (True, '#6A1B9A')
+
+    w = make({'type': 'climate', 'entity_id': 'climate.hall', 'color': '#6A1B9A'})  # from before there was a switch
+    assert not w.own_color_toggle.isChecked() and saved_of(w, qtbot)['color'] == '#6A1B9A'
+    w = make(cfg)
+    assert w.own_color_toggle.isChecked() and not w.color_widget.isHidden()
+    w.own_color_toggle.click()
+    cfg = saved_of(w, qtbot)
+    assert (cfg['own_color'], cfg['color']) == (False, DEFAULT_COLOR) and w.color_widget.isHidden()
+
+
+def test_only_a_thermostat_has_that_switch(make, qtbot):
+    w = make({'type': 'switch', 'entity_id': 'light.kitchen', 'color': '#6A1B9A'})
+    assert w.own_color_toggle.isHidden() and not w.color_widget.isHidden()
+    assert 'own_color' not in saved_of(w, qtbot)
+
+
 def test_editing_a_tile_shows_everything(make):
     w = make({'type': 'switch', 'entity_id': 'light.kitchen'})
     assert w.picker.isHidden() and rows_shown(w) == [True, True, True, True, False]
@@ -444,7 +501,7 @@ def test_back_returns_to_the_search_and_then_cancels(make, qtbot):
     w.cancel_btn.click()
     assert w.form_page.isHidden() and not w.picker.isHidden()
     pick(w, qtbot, 'kitchen')
-    assert saved_of(w, qtbot)['color'] == '#4285F4'  # not the grey a sensor gets
+    assert saved_of(w, qtbot)['color'] == DEFAULT_COLOR  # not the grey a sensor gets
     w.cancel_btn.click()
     with qtbot.waitSignal(w.cancelled):
         qtbot.keyClick(w.picker.input, Qt.Key.Key_Escape)
@@ -453,7 +510,7 @@ def test_back_returns_to_the_search_and_then_cancels(make, qtbot):
 def test_search_offers_only_what_can_be_a_tile(make):
     w = make(entities=[*ENTITIES, {'entity_id': 'person.me', 'attributes': {'friendly_name': 'Me'}}])
     names = {w.picker.results.item(i).text() for i in range(w.picker.results.count())}
-    assert names == {'Kitchen Light', 'Fan', 'Temp', 'Print State', 'Go', 'Hall'}
+    assert names == {'Kitchen Light', 'Fan', 'Temp', 'Print state', 'Go', 'Hall'}
 
 
 def test_without_entities_the_form_opens(make, qtbot):

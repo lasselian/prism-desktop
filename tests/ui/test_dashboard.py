@@ -2,7 +2,7 @@ import copy
 
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRect
-from PyQt6.QtGui import QKeyEvent, QPixmap, QWheelEvent
+from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPixmap, QWheelEvent
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication
 
@@ -314,6 +314,23 @@ def test_resize_clamped_to_grid_edge(dash):
 def test_resize_ignores_unknown_slot_and_empty_button(dash):
     dash.handle_button_resize(99, 2, 2)
     dash.handle_button_resize(2, 2, 2)
+
+
+def test_a_tile_can_be_resized_twice_in_a_row(dash, qtbot):
+    dash.show()
+    tile = next(b for b in dash.buttons if b.config and b.config.get('entity_id'))
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    clicks = []
+    dash.button_clicked.connect(clicks.append)
+    for _ in range(2):
+        corner = QPoint(tile.width() - 5, tile.height() - 5)
+        at = QPointF(corner)
+        tile.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, at, at, none, none, Qt.KeyboardModifier(0)))
+        qtbot.waitUntil(lambda: tile._resize_handle_opacity == 1.0, timeout=1000)
+        qtbot.mousePress(tile, left, pos=corner)
+        assert tile._is_resizing
+        qtbot.mouseRelease(tile, left, pos=corner)
+    assert clicks == []
 
 
 def test_resize_finished_saves(dash, qtbot):
@@ -786,11 +803,16 @@ def test_resize_drag_measures_in_stable_coordinates(dash, monkeypatch, qt_platfo
     assert (point.x(), point.y()) == expected
 
 
-@pytest.mark.parametrize('qt_platform, calls', [('xcb', [0.5]), ('wayland', [])])
-def test_window_opacity_is_left_alone_on_wayland(dash, monkeypatch, qt_platform, calls):
+@pytest.mark.parametrize(
+    'qt_platform, gnome, calls', [('xcb', False, [0.5]), ('xcb', True, []), ('wayland', False, [])]
+)
+def test_window_opacity_is_left_alone_on_wayland_and_gnome(dash, monkeypatch, qt_platform, gnome, calls):
     from PyQt6.QtWidgets import QApplication
 
+    import ui.dashboard as dashboard_mod
+
     seen = []
+    monkeypatch.setattr(dashboard_mod, 'is_gnome_wayland_session', lambda: gnome)
     monkeypatch.setattr(QApplication, 'platformName', staticmethod(lambda: qt_platform))
     monkeypatch.setattr(dash, 'setWindowOpacity', seen.append)
     dash.set_anim_progress(0.5)
@@ -1132,6 +1154,18 @@ def test_switching_type_on_a_short_screen_gives_the_new_fields_room(forms, qtbot
     assert e.height() >= e.sizeHint().height()
 
 
+def test_editor_has_room_for_a_tile_with_more_fields_than_the_last_one(forms):
+    d = forms.dash
+    e = d.edit_widget
+    forms(lambda: d.show_edit_button(0, {'type': 'switch', 'entity_id': 'light.a'}), 3000)
+    before = e.height()
+    forms(lambda: d.transition_to('grid'), 3000)
+    gauge = {'type': 'widget', 'entity_id': 'sensor.a', 'display_style': 'gauge'}
+    forms(lambda: d.show_edit_button(0, gauge), 3000)
+    assert e.height() > before
+    assert e.height() >= e.sizeHint().height()
+
+
 def test_back_drops_unsaved_settings(forms):
     d = forms.dash
     w = d.settings_widget
@@ -1172,9 +1206,32 @@ def test_connect_screen_takes_the_place_of_the_grid(dash, qtbot):
     screen = dash.connect_screen
     assert screen.isVisible() and not dash.grid_widget.isVisible()
     assert screen.address.text() == 'http://10.0.0.5:8123'
-    assert not dash._quick_search_available()
+    assert not dash._only_grid_shown()
     screen.show_waiting()
     dash.show_connect_screen(True)  # another setting was saved meanwhile
     assert 'browser window' in screen.message.text()
     dash.show_connect_screen(False)
-    assert not screen.isVisible() and dash.grid_widget.isVisible() and dash._quick_search_available()
+    assert not screen.isVisible() and dash.grid_widget.isVisible() and dash._only_grid_shown()
+
+
+def test_page_keys_and_escape(dash, monkeypatch):
+    dash.show()
+
+    def press(key):
+        dash.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+
+    press(Qt.Key.Key_PageDown)
+    assert dash._current_page == 1
+    press(Qt.Key.Key_PageDown)  # there is no third page
+    assert dash._current_page == 1
+    press(Qt.Key.Key_PageUp)
+    assert dash._current_page == 0
+
+    closed = []
+    monkeypatch.setattr(dash, 'close_animated', lambda: closed.append(True))
+    dash._init_settings_widget(dash.config)
+    dash.show_settings()
+    press(Qt.Key.Key_PageDown)  # scrolls there, and must not change the page behind it
+    assert dash._current_page == 0
+    press(Qt.Key.Key_Escape)
+    assert dash._current_view != 'settings' and closed == []

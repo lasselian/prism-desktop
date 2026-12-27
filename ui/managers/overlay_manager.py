@@ -1,10 +1,14 @@
+import time
+
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QRect, QPoint, QEvent
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QWidget
 
 from ui.widgets.overlays import (
     DimmerOverlay,
+    SpeakerOverlay,
     ClimateOverlay,
+    NumberOverlay,
     PrinterOverlay,
     WeatherOverlay,
     CameraOverlay,
@@ -13,6 +17,9 @@ from ui.widgets.overlays import (
     AlarmOverlay,
 )
 from ui.constants import BUTTON_HEIGHT, BUTTON_SPACING, BUTTON_WIDTH
+from ui.icons import Icons
+from core.localization_manager import t
+from core.quick_search import entity_domain
 from core.temperature_utils import (
     convert_temperature,
     convert_temperature_delta,
@@ -21,6 +28,15 @@ from core.temperature_utils import (
 )
 
 TWO_ROW_MIN_HEIGHT = (BUTTON_HEIGHT * 2) + BUTTON_SPACING
+
+# What the slider card of a tile type calls, and the name each of its values has there.
+_SLIDER_SERVICES = {
+    'switch': ('light.turn_on', {'level': 'brightness_pct', 'warmth': 'color_temp_kelvin', 'hue': 'hs_color'}),
+    'curtain': ('cover.set_cover_position', {'level': 'position'}),
+    'fan': ('fan.set_percentage', {'level': 'percentage'}),
+}
+_LONGEST_WAIT = 1.0  # seconds for an answer before the next value is sent anyway
+_TYPE_NAMES = {'curtain': 'cover', 'fan': 'fan'}
 
 
 class OverlayManager(QObject):
@@ -45,8 +61,14 @@ class OverlayManager(QObject):
         # Overlays
         self.dimmer_overlay = DimmerOverlay(parent)
         self.dimmer_overlay.value_changed.connect(self.on_dimmer_value_changed)
+        self.dimmer_overlay.power_changed.connect(self.on_dimmer_power_changed)
         self.dimmer_overlay.finished.connect(self.on_dimmer_finished)
         self.dimmer_overlay.morph_changed.connect(self.on_morph_changed)
+
+        self.speaker_overlay = SpeakerOverlay(parent)
+        self.speaker_overlay.command_requested.connect(self.on_speaker_command)
+        self.speaker_overlay.finished.connect(self.on_speaker_finished)
+        self.speaker_overlay.morph_changed.connect(self.on_morph_changed)
 
         self.climate_overlay = ClimateOverlay(parent)
         self.climate_overlay.value_changed.connect(self.on_climate_value_changed)
@@ -85,11 +107,18 @@ class OverlayManager(QObject):
         self.alarm_overlay.morph_changed.connect(self.on_morph_changed)
         self.alarm_overlay.keypad_toggled.connect(self.on_alarm_keypad_toggled)
 
+        self.number_overlay = NumberOverlay(parent)
+        self.number_overlay.value_changed.connect(self.on_number_value_changed)
+        self.number_overlay.finished.connect(self.on_number_finished)
+        self.number_overlay.morph_changed.connect(self.on_morph_changed)
+
         # Per-overlay state: siblings faded by the overlay, and the source button it morphed from
         # Every overlay, with the name of the handler that cleans up after it closes.
         self._overlay_finishers = {
             self.dimmer_overlay: 'on_dimmer_finished',
+            self.speaker_overlay: 'on_speaker_finished',
             self.climate_overlay: 'on_climate_finished',
+            self.number_overlay: 'on_number_finished',
             self.printer_overlay: 'on_printer_finished',
             self.weather_overlay: 'on_weather_finished',
             self.camera_overlay: 'on_camera_finished',
@@ -102,11 +131,17 @@ class OverlayManager(QObject):
         # State Tracking
         self._active_dimmer_entity = None
         self._active_dimmer_type = None
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = None
+        self._pending_levels = {}
+        self._unanswered = set()  # what was sent for it
+        self._sent_at = 0.0
+
+        self._active_speaker_entity = None
 
         self._active_climate_entity = None
         self._pending_climate_val = None
+
+        self._active_number_entity = None
+        self._pending_number = None
 
         self._active_printer_entity = None
         self._active_printer_config = None
@@ -126,17 +161,41 @@ class OverlayManager(QObject):
         self.climate_timer.setInterval(500)
         self.climate_timer.timeout.connect(self.process_pending_climate)
 
+        # Automations can react to every value, so a few quick presses count as one change.
+        self.number_timer = QTimer(self)
+        self.number_timer.setSingleShot(True)
+        self.number_timer.setInterval(300)
+        self.number_timer.timeout.connect(self.process_pending_number)
+
         self._border_effect = 'Rainbow'
-        self._live_dimming = True
         self._pending_open_action = None
         self._temperature_unit_preference = "celsius"
 
         parent.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj is self.parent_widget and event.type() == QEvent.Type.Resize:
+        if obj is self.parent_widget and event.type() == QEvent.Type.Resize and not self._makes_room_for_notice():
             self.close_all_overlays()
         return False
+
+    def _makes_room_for_notice(self) -> bool:
+        """The window grows or shrinks below the tiles, which moves nothing under an open card."""
+        notices = getattr(self.parent_widget, 'notice_center', None)
+        return notices is not None and notices.drawer.running
+
+    def go_back(self) -> bool:
+        """Escape: one step back in the open card; False when none is open."""
+        overlay = self._open_overlay()
+        if overlay is not None:
+            overlay.go_back()
+        return overlay is not None
+
+    def take_key(self, event) -> bool:
+        overlay = self._open_overlay()
+        return overlay is not None and overlay.take_key(event)
+
+    def _open_overlay(self):
+        return next((o for o in self._overlay_finishers if o.isVisible() and not o._is_closing), None)
 
     def _emit_service(self, request: dict):
         """Forward an overlay's service call to the app.
@@ -221,8 +280,17 @@ class OverlayManager(QObject):
             if entity_id in relevant_entities:
                 self._push_printer_state()
 
+        if self.dimmer_overlay.isVisible() and self._active_dimmer_entity == entity_id:
+            self.dimmer_overlay.update_state(state)
+
+        if self.speaker_overlay.isVisible() and self._active_speaker_entity == entity_id:
+            self.speaker_overlay.update_state(state)
+
         if self.climate_overlay.isVisible() and self._active_climate_entity == entity_id:
-            self.climate_overlay.update_state(state)
+            self.climate_overlay.update_state(state, self._climate_targets(state.get('attributes') or {}))
+
+        if self.number_overlay.isVisible() and self._active_number_entity == entity_id:
+            self.number_overlay.update_state(state)
 
         if self.weather_overlay.isVisible() and self._active_weather_entity == entity_id:
             self.weather_overlay.update_state(state)
@@ -244,6 +312,10 @@ class OverlayManager(QObject):
         if self.camera_overlay.isVisible() and self._active_camera_entity == entity_id:
             self.camera_overlay.set_camera_pixmap(pixmap)
 
+    def update_media_art(self, entity_id: str, pixmap):
+        if self.speaker_overlay.isVisible() and self._active_speaker_entity == entity_id:
+            self.speaker_overlay.set_cover(pixmap)
+
     def _push_printer_state(self):
         """Consolidate entities into a virtual state for the printer overlay."""
         if not self._active_printer_config:
@@ -257,7 +329,7 @@ class OverlayManager(QObject):
 
         # Mix in Nozzle
         noz_data = self._entity_states.get(cfg.get('printer_nozzle_entity'), {})
-        attrs['hotend_actual'] = noz_data.get('attributes', {}).get('actual_temperature', noz_data.get('state', 0.0))
+        attrs['hotend_actual'] = noz_data.get('attributes', {}).get('actual_temperature', noz_data.get('state'))
         noz_unit = noz_data.get('attributes', {}).get('unit_of_measurement')
         if noz_unit:
             attrs['temperature_unit'] = noz_unit
@@ -276,7 +348,7 @@ class OverlayManager(QObject):
 
         # Mix in Bed
         bed_data = self._entity_states.get(cfg.get('printer_bed_entity'), {})
-        attrs['bed_actual'] = bed_data.get('attributes', {}).get('actual_temperature', bed_data.get('state', 0.0))
+        attrs['bed_actual'] = bed_data.get('attributes', {}).get('actual_temperature', bed_data.get('state'))
 
         bed_target_ent = cfg.get('printer_bed_target_entity')
         if bed_target_ent:
@@ -308,7 +380,9 @@ class OverlayManager(QObject):
     def set_border_effect(self, effect: str):
         self._border_effect = effect
         self.dimmer_overlay.set_border_effect(effect)
+        self.speaker_overlay.set_border_effect(effect)
         self.climate_overlay.set_border_effect(effect)
+        self.number_overlay.set_border_effect(effect)
         self.printer_overlay.set_border_effect(effect)
         self.weather_overlay.set_border_effect(effect)
         self.mower_overlay.set_border_effect(effect)
@@ -318,6 +392,7 @@ class OverlayManager(QObject):
     def set_temperature_unit_preference(self, preference: str):
         self._temperature_unit_preference = preference
         self.weather_overlay.set_temperature_unit_preference(preference)
+        self.number_overlay.set_temperature_unit_preference(preference)
         self.printer_overlay.set_temperature_unit_preference(preference)
 
     # ==========================
@@ -363,102 +438,32 @@ class OverlayManager(QObject):
         return True
 
     def start_dimmer(self, slot: int, global_rect: QRect, config: dict):
-        """Start the dimmer morph sequence."""
+        """The card of a light, a cover or a fan."""
         if self._queue_or_start_overlay(self.start_dimmer, slot, global_rect, config):
             return
-
-        if not config:
-            return
-
-        entity_id = config.get('entity_id')
+        entity_id = (config or {}).get('entity_id')
         if not entity_id:
             return
-
         self._active_dimmer_entity = entity_id
-        self._active_dimmer_type = config.get('type', 'switch')
-
+        self._active_dimmer_type = tile_type = config.get('type', 'switch')
+        self._pending_levels = {}
         source_btn = self._button_at(slot)
-        current_val = self._dimmer_start_value(self._active_dimmer_type, entity_id, source_btn)
-
-        # Colors
-        base_color, accent_color = self._overlay_colors(config, "#FFD700")
-
-        # Geometries
-        start_rect = self._local_rect(global_rect)
-
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
         target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='dimmer')
-
-        # Start
+        if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
+            self._add_covered_siblings(self.dimmer_overlay, source_btn, target_rect)
         self.dimmer_overlay.set_border_effect(self._border_effect)
-
-        label = config.get('label', 'Dimmer')
-
         self.dimmer_overlay.start_morph(
-            start_rect, target_rect, current_val, label, color=accent_color, base_color=base_color
+            self._local_rect(global_rect),
+            target_rect,
+            self._entity_states.get(entity_id, {}),
+            config.get('label') or t(f"button_editor.type.{_TYPE_NAMES.get(tile_type, 'light_switch')}"),
+            tile_type=tile_type,
+            color=accent_color,
+            base_color=base_color,
+            icon=source_btn._icon_or('') if source_btn else '',
         )
         self.dimmer_timer.start()
-
-    def _dimmer_start_value(self, dimmer_type: str, entity_id: str, source_btn) -> int:
-        """0-100: a cover's position or a light's brightness, else the tile's on/off state."""
-        attrs = self._entity_states.get(entity_id, {}).get('attributes', {})
-        if dimmer_type == 'curtain':
-            pos = attrs.get('current_position')
-            if pos is not None:
-                return int(pos)
-            on_state, has_state = "open", bool(source_btn)
-        else:
-            bri = attrs.get('brightness')
-            if bri is not None:
-                return int((bri / 255.0) * 100)
-            on_state, has_state = "on", bool(source_btn) and hasattr(source_btn, '_state')
-        return 100 if has_state and source_btn._state == on_state else 0
-
-    def start_volume(self, slot: int, global_rect: QRect, config: dict):
-        """Start volume slider using dimmer overlay."""
-        if self._queue_or_start_overlay(self.start_volume, slot, global_rect, config):
-            return
-
-        if not config:
-            return
-        entity_id = config.get('entity_id')
-        if not entity_id:
-            return
-
-        source_btn = self._button_at(slot)
-        if not source_btn:
-            return
-
-        current_vol = source_btn._media_state.get('attributes', {}).get('volume_level', 0.5)
-        start_pct = int(current_vol * 100)
-
-        self._active_dimmer_entity = entity_id
-        self._active_dimmer_type = 'media_player'
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = None
-
-        # Geometries
-        local_rect = self.parent_widget.mapFromGlobal(global_rect.topLeft())
-        start_rect = QRect(local_rect, global_rect.size())
-
-        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='dimmer')
-
-        # Color
-        accent = config.get('color')
-        color = QColor(accent) if accent else QColor("#4285F4")
-
-        self.dimmer_overlay.set_border_effect(self._border_effect)
-        self.dimmer_overlay.start_morph(
-            start_rect,
-            target_rect,
-            start_pct,
-            "Volume",
-            color=color,
-            base_color=QColor(self.theme_manager.get_colors().get('base', '#2d2d2d'))
-            if self.theme_manager
-            else QColor("#2d2d2d"),
-        )
-        if not self.dimmer_timer.isActive():
-            self.dimmer_timer.start()
 
     def _add_covered_siblings(self, overlay, source_btn, target_rect):
         """Append any buttons covered by target_rect to the overlay's sibling list and fade them.
@@ -508,7 +513,7 @@ class OverlayManager(QObject):
 
     def _calculate_target_rect_and_siblings(self, source_btn, slot, overlay_type='dimmer'):
         """Rect an overlay opens into: the source button's row (at most six columns
-        wide), one button tall. Buttons it covers are faded and remembered."""
+        wide), as tall as the source. Buttons it covers are faded and remembered."""
         if not source_btn:
             return QRect()
         src_pos = source_btn.mapTo(self.parent_widget, QPoint(0, 0))
@@ -522,15 +527,17 @@ class OverlayManager(QObject):
             return QRect(src_pos, source_btn.size())
 
         target_x, target_width = self._row_extent(row_buttons, source_btn, src_pos)
-        # Single-row height — overlays that need more vertical space expand via their own loops
-        final_rect = QRect(int(target_x), src_pos.y(), int(target_width), BUTTON_HEIGHT)
-        state['siblings'] = self._fade_row_siblings(row_buttons, source_btn, final_rect)
+        # Never shorter than the source, which is hidden: that would leave a hole. Overlays that need more grow.
+        final_rect = QRect(int(target_x), src_pos.y(), int(target_width), max(BUTTON_HEIGHT, source_btn.height()))
+        self._add_covered_siblings(self._overlay_for(overlay_type), source_btn, final_rect)
         return final_rect
 
     def _overlay_for(self, overlay_type: str):
         overlays = {
             'dimmer': self.dimmer_overlay,
+            'speaker': self.speaker_overlay,
             'climate': self.climate_overlay,
+            'number': self.number_overlay,
             'printer': self.printer_overlay,
             'weather': self.weather_overlay,
             'camera': self.camera_overlay,
@@ -574,96 +581,98 @@ class OverlayManager(QObject):
         target_width = min(target_width, self.parent_widget.width() - target_x)
         return max(target_x, 0), target_width
 
-    def _fade_row_siblings(self, row_buttons: list, source_btn, final_rect: QRect) -> list:
-        """Fade the row's buttons by how much final_rect covers them; return the covered ones."""
-        covered = []
-        for btn, btn_pos in row_buttons:
-            if btn == source_btn:
-                continue
-            opacity = self._fade_opacity_for_coverage(final_rect, QRect(btn_pos, btn.size()))
-            btn.set_opacity(opacity if opacity < 1.0 else 1.0)
-            if opacity < 1.0:
-                covered.append(btn)
-        return covered
+    def _send_level(self, request: dict):
+        """Send it, and remember that until it is answered."""
+        unanswered, call = self._unanswered, object()
+        unanswered.add(call)
+        self._sent_at = time.monotonic()
+        self._emit_service({**request, 'when_done': lambda: unanswered.discard(call)})
 
-    def on_dimmer_value_changed(self, value):
-        self._pending_dimmer_val = value
+    def on_dimmer_value_changed(self, name: str, value):
+        if name != 'level':  # a light is either white or coloured, and both turn it on
+            level = self._pending_levels.get('level')
+            self._pending_levels = {'level': level} if level else {}
+        self._pending_levels[name] = value
+
+    def on_dimmer_power_changed(self, on: bool):
+        if self._active_dimmer_entity:
+            self._pending_levels = {}
+            self._send_level(
+                {
+                    "service": f"{entity_domain(self._active_dimmer_entity)}.turn_{'on' if on else 'off'}",
+                    "entity_id": self._active_dimmer_entity,
+                }
+            )
 
     def process_pending_dimmer(self):
-        if self._pending_dimmer_val is None or not self._active_dimmer_entity:
+        """Lights follow the slider; the others get the value where it is let go."""
+        live = self._active_dimmer_type == 'switch'
+        if not self._active_dimmer_entity or not self._pending_levels or (self.dimmer_overlay.sliding and not live):
             return
-
-        val = self._pending_dimmer_val
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = val
-
-        dimmer_type = getattr(self, '_active_dimmer_type', 'switch')
-
-        if dimmer_type in ['curtain', 'media_player']:
-            # Send only on release
-            return
-
-        if not self._live_dimming:
-            return
-
-        # Live update for lights
-        self._emit_service(
-            {
-                "service": "light.turn_on",
-                "entity_id": self._active_dimmer_entity,
-                "service_data": {"brightness_pct": val},
-                "skip_debounce": True,
-            }
-        )
+        if self._unanswered and time.monotonic() - self._sent_at < _LONGEST_WAIT:
+            return  # the light is slower than the mouse: it gets the latest value next
+        levels, self._pending_levels = self._pending_levels, {}
+        service, names = _SLIDER_SERVICES[self._active_dimmer_type]
+        data = {names[name]: value for name, value in levels.items()}
+        self._send_level({"service": service, "entity_id": self._active_dimmer_entity, "service_data": data})
 
     def on_dimmer_finished(self):
         self.dimmer_timer.stop()
-
-        final_val = getattr(self, '_final_dimmer_val', None)
-        dimmer_type = getattr(self, '_active_dimmer_type', 'switch')
-        entity_id = self._active_dimmer_entity
-
-        if final_val is not None and entity_id:
-            if dimmer_type == 'curtain':
-                self._emit_service(
-                    {
-                        "service": "cover.set_cover_position",
-                        "entity_id": entity_id,
-                        "service_data": {"position": final_val},
-                    }
-                )
-            elif dimmer_type == 'media_player':
-                self._emit_service(
-                    {
-                        "service": "media_player.volume_set",
-                        "entity_id": entity_id,
-                        "service_data": {"volume_level": final_val / 100.0},
-                        "skip_debounce": True,
-                    }
-                )
-            # Lights are usually handled by live update, but send one final to be sure?
-            # Or if live dimming was off.
-            elif dimmer_type != 'curtain' and (not self._live_dimming or final_val is not None):
-                self._emit_service(
-                    {
-                        "service": "light.turn_on",
-                        "entity_id": entity_id,
-                        "service_data": {"brightness_pct": final_val},
-                        "skip_debounce": True,
-                    }
-                )
-
+        self.dimmer_overlay.sliding = ''
+        self._unanswered = set()
+        self.process_pending_dimmer()  # set after the timer's last tick
         self._reset_dimmer_state()
         self.parent_widget.activateWindow()
 
     def _reset_dimmer_state(self):
         self._active_dimmer_entity = None
         self._active_dimmer_type = None
-        self._pending_dimmer_val = None
-        self._final_dimmer_val = None
+        self._pending_levels = {}
 
         self._restore_overlay_state(self.dimmer_overlay)
 
+        self._check_pending_actions()
+
+    # ==========================
+    # Speaker Logic
+    # ==========================
+
+    def start_speaker(self, slot: int, global_rect: QRect, config: dict):
+        if self._queue_or_start_overlay(self.start_speaker, slot, global_rect, config):
+            return
+        entity_id = (config or {}).get('entity_id')
+        source_btn = self._button_at(slot)
+        if not entity_id or not source_btn:
+            return
+        self._active_speaker_entity = entity_id
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
+        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='speaker')
+        if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
+            self._add_covered_siblings(self.speaker_overlay, source_btn, target_rect)
+        self.speaker_overlay.set_border_effect(self._border_effect)
+        self.speaker_overlay.start_morph(
+            self._local_rect(global_rect),
+            target_rect,
+            self._entity_states.get(entity_id, {}),
+            config.get('label') or t('button_editor.type.media_player'),
+            config=config,
+            slot=slot,
+            cover=source_btn._album_art,
+            frame=source_btn._anim_bg_frame,
+            color=accent_color,
+            base_color=base_color,
+            icon=source_btn._icon_or(''),
+        )
+
+    def on_speaker_command(self, service: str, data: dict):
+        if self._active_speaker_entity:
+            request = {"service": f"media_player.{service}", "entity_id": self._active_speaker_entity}
+            self._emit_service({**request, "service_data": data})
+
+    def on_speaker_finished(self):
+        self._active_speaker_entity = None
+        self._restore_overlay_state(self.speaker_overlay)
+        self.parent_widget.activateWindow()
         self._check_pending_actions()
 
     # ==========================
@@ -698,20 +707,18 @@ class OverlayManager(QObject):
         attrs = current_state.get('attributes', {})
         source_unit = attrs.get('temperature_unit')
         display_unit = preference_to_unit(self._temperature_unit_preference, fallback=source_unit)
-        tile_temp = _tile_temperature(source_btn)
-        converted_temp = convert_temperature(attrs.get('temperature', tile_temp), source_unit, display_unit)
-        curr_temp = converted_temp if converted_temp is not None else tile_temp
         self._configure_climate_range(attrs, source_unit, display_unit)
 
         self.climate_overlay.set_border_effect(self._border_effect)
         self.climate_overlay.start_morph(
             start_rect,
             target_rect,
-            curr_temp,
+            self._climate_targets(attrs),
             config.get('label', 'Climate'),
             color=accent_color,
             base_color=base_color,
             current_state=current_state,
+            own_color=config.get('own_color', False),
         )
         self.climate_timer.start()
 
@@ -728,28 +735,39 @@ class OverlayManager(QObject):
             normalize_temperature_unit(display_unit),
         )
 
-    def on_climate_value_changed(self, value):
-        self._pending_climate_val = value
+    def _climate_targets(self, attrs: dict) -> tuple:
+        """The target in the unit shown, or the lowest and the highest; empty when there is none, such as when off."""
+        source_unit = attrs.get('temperature_unit')
+        display_unit = preference_to_unit(self._temperature_unit_preference, fallback=source_unit)
+        single, *both = (
+            convert_temperature(attrs.get(key), source_unit, display_unit)
+            for key in ('temperature', 'target_temp_low', 'target_temp_high')
+        )
+        if single is not None:
+            return (single,)
+        return () if None in both else tuple(both)
+
+    def on_climate_value_changed(self, targets: tuple):
+        self._pending_climate_val = targets
 
     def process_pending_climate(self):
         if self._pending_climate_val is None or not self._active_climate_entity:
             return
 
-        val = self._pending_climate_val
+        targets = self._pending_climate_val
         self._pending_climate_val = None
 
         attrs = self._entity_states.get(self._active_climate_entity, {}).get('attributes', {})
         source_unit = attrs.get('temperature_unit')
         display_unit = preference_to_unit(self._temperature_unit_preference, fallback=source_unit)
-        service_temp = convert_temperature(val, display_unit, source_unit)
-        if service_temp is None:
-            service_temp = val
+        keys = ('temperature',) if len(targets) == 1 else ('target_temp_low', 'target_temp_high')
+        values = (convert_temperature(target, display_unit, source_unit) for target in targets)
 
         self._emit_service(
             {
                 "service": "climate.set_temperature",
                 "entity_id": self._active_climate_entity,
-                "service_data": {"temperature": service_temp},
+                "service_data": dict(zip(keys, values, strict=True)),
             }
         )
 
@@ -775,11 +793,62 @@ class OverlayManager(QObject):
 
     def on_climate_finished(self):
         self.climate_timer.stop()
-        self._pending_climate_val = None
+        self.process_pending_climate()  # a press just before closing
         self._active_climate_entity = None
 
         self._restore_overlay_state(self.climate_overlay)
 
+        self.parent_widget.activateWindow()
+        self._check_pending_actions()
+
+    # ==========================
+    # Number Logic
+    # ==========================
+
+    def start_number(self, slot: int, global_rect: QRect, config: dict):
+        if self._queue_or_start_overlay(self.start_number, slot, global_rect, config):
+            return
+        entity_id = (config or {}).get('entity_id')
+        if not entity_id:
+            return
+        self._active_number_entity = entity_id
+        source_btn = self._button_at(slot)
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
+        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='number')
+        if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
+            self._add_covered_siblings(self.number_overlay, source_btn, target_rect)
+        self.number_overlay.set_border_effect(self._border_effect)
+        self.number_overlay.start_morph(
+            self._local_rect(global_rect),
+            target_rect,
+            self._entity_states.get(entity_id, {}),
+            config.get('label') or t('button_editor.type.input_number'),
+            icon=source_btn._icon_or(Icons.GAUGE) if source_btn else Icons.GAUGE,
+            color=accent_color,
+            base_color=base_color,
+        )
+
+    def on_number_value_changed(self, value: tuple):
+        self._pending_number = value[0]
+        self.number_timer.start()
+
+    def process_pending_number(self):
+        if self._pending_number is None or not self._active_number_entity:
+            return
+        value, self._pending_number = self._pending_number, None
+        self._emit_service(
+            {
+                "service": f"{entity_domain(self._active_number_entity)}.set_value",
+                "entity_id": self._active_number_entity,
+                "service_data": {"value": value},
+            }
+        )
+
+    def on_number_finished(self):
+        self.number_timer.stop()
+        self.process_pending_number()  # a press just before closing
+        self._active_number_entity = None
+        self._restore_overlay_state(self.number_overlay)
         self.parent_widget.activateWindow()
         self._check_pending_actions()
 
@@ -825,8 +894,10 @@ class OverlayManager(QObject):
         self._overlay_state[self.printer_overlay]['source'] = source_btn
 
         # Push initial camera if available on button
-        if source_btn and hasattr(source_btn, '_last_camera_pixmap') and source_btn._last_camera_pixmap:
-            self.printer_overlay.set_camera_pixmap(source_btn._last_camera_pixmap)
+        self.printer_overlay.set_camera_pixmap(getattr(source_btn, '_last_camera_pixmap', None))
+        self.printer_overlay.configure_actions(
+            bool(config.get('printer_pause_entity')), bool(config.get('printer_stop_entity'))
+        )
 
         # Colors
         base_color, accent_color = self._overlay_colors(config, "#FF6D00")
@@ -1001,7 +1072,7 @@ class OverlayManager(QObject):
         source_btn = self._button_at(slot)
 
         # Colors
-        base_color, accent_color = self._overlay_colors(config, "#4285F4")
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
 
         start_rect = self._local_rect(global_rect)
 
@@ -1098,7 +1169,8 @@ class OverlayManager(QObject):
     # Weather Logic
     # ==========================
 
-    def start_weather(self, slot: int, global_rect: QRect, config: dict, forecasts: list):
+    def start_weather(self, slot: int, global_rect: QRect, config: dict, forecasts: list | None):
+        """forecasts: None while they are still being fetched."""
         if self._queue_or_start_overlay(self.start_weather, slot, global_rect, config, forecasts):
             return
 
@@ -1111,7 +1183,7 @@ class OverlayManager(QObject):
         self._active_weather_entity = entity_id
         source_btn = self._button_at(slot)
 
-        base_color, accent_color = self._overlay_colors(config, "#4285F4")
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
 
         start_rect = self._local_rect(global_rect)
 
@@ -1132,6 +1204,10 @@ class OverlayManager(QObject):
             color=accent_color,
             base_color=base_color,
         )
+
+    def update_forecast(self, entity_id: str, forecasts: list):
+        if self._active_weather_entity == entity_id:
+            self.weather_overlay.set_forecasts(forecasts)
 
     def on_weather_finished(self):
         self._active_weather_entity = None
@@ -1202,11 +1278,3 @@ class OverlayManager(QObject):
         self._restore_overlay_state(self.camera_overlay)
         self.parent_widget.activateWindow()
         self._check_pending_actions()
-
-
-def _tile_temperature(source_btn) -> float:
-    """The temperature a climate tile shows (e.g. "21.5°"), or 20 when it shows none."""
-    try:
-        return float(str(source_btn._value).replace('°', '').strip())
-    except (AttributeError, TypeError, ValueError):
-        return 20.0

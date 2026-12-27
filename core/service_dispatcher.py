@@ -15,27 +15,27 @@ class ServiceDispatcher:
         self._last_click_time: dict[str, float] = {}  # entity_id -> timestamp
         self._click_cooldown = 0.5
 
-    async def handle_button_click(self, config: dict):
-        """Process a standard button click."""
+    async def handle_button_click(self, config: dict) -> bool | None:
+        """Process a standard button click. False: Home Assistant didn't do it; None: nothing to do, or not known."""
         entity_id = config.get('entity_id', '')
         if not entity_id or self._debounced(entity_id, config):
-            return
+            return None
 
         call = self._explicit_service_call(config, entity_id)
         if call is None:
             call = await self._service_call_for_type(config, entity_id)
         if call is None:
-            return
+            return None
         domain, service, target, data = call
-        await self.ha_client.call_service(domain, service, target, data)
+        return await self.ha_client.call_service(domain, service, target, data)
 
-    async def handle_volume_scroll(self, entity_id: str, volume: float):
+    async def handle_volume_scroll(self, entity_id: str, volume: float) -> bool | None:
         """Handle mouse wheel scroll for volume adjustment."""
-        await self.ha_client.call_service('media_player', 'volume_set', entity_id, {'volume_level': volume})
+        return await self.ha_client.call_service('media_player', 'volume_set', entity_id, {'volume_level': volume})
 
-    async def handle_media_command(self, entity_id: str, command: str):
+    async def handle_media_command(self, entity_id: str, command: str) -> bool | None:
         """Handle specific media playback commands."""
-        await self.ha_client.call_service('media_player', command, entity_id)
+        return await self.ha_client.call_service('media_player', command, entity_id)
 
     # ── Click → service call ──
 
@@ -43,7 +43,9 @@ class ServiceDispatcher:
         """True if this click follows the previous one on the same entity too closely."""
         now = time.time()
         last = self._last_click_time.get(entity_id, 0)
-        if not config.get('skip_debounce', False) and now - last < self._click_cooldown:
+        # A second toggle undoes the first, but a second value is meant: it is the next step.
+        wanted = config.get('skip_debounce', False) or config.get('action') == 'set_input_number'
+        if not wanted and now - last < self._click_cooldown:
             return True
         self._last_click_time[entity_id] = now
         return False
@@ -72,7 +74,7 @@ class ServiceDispatcher:
         if handler is not None:
             return handler(config, entity_id)
         if config.get('action') == 'set_input_number':
-            return 'input_number', 'set_value', entity_id, {'value': config.get('value', 0.0)}
+            return entity_id.split('.')[0], 'set_value', entity_id, {'value': config.get('value', 0.0)}
         return 'homeassistant', 'toggle', entity_id, {}
 
     async def _lock(self, config: dict, entity_id: str) -> ServiceCall | None:

@@ -1,4 +1,5 @@
 from ui.grid_layout_engine import GridLayoutEngine, is_real_button
+from ui.visuals.dashboard_effects import chosen_border
 from PyQt6.QtCore import QPropertyAnimation
 
 
@@ -63,6 +64,7 @@ class GridManager:
             btn.resize_handle_opacity = 0.0
             if hasattr(btn, 'resize_anim'):
                 btn.resize_anim.stop()
+                btn.resize_anim.setEndValue(0.0)  # hidden now, so that it can fade in again
         btn.slot = r * dash._cols + c
         if not preview_mode and btn.config:
             btn.config['row'] = r
@@ -106,35 +108,20 @@ class GridManager:
             dash.buttons.append(dash._get_button_from_pool(len(dash.buttons)))
 
         dash._virtual_buttons = []
-        for button in dash.buttons:
-            # Stash the pre-clear entity_id: it's compared against the incoming
-            # config below to tell "reassigned to a different entity" (which
-            # should reset the button) from "same entity, just rebuilt" (which
-            # shouldn't) -- reading button.config for that after clearing it
-            # here would always see {}, making that comparison always true.
-            button._prev_entity_id = button.config.get('entity_id')
+        shown = [cfg for cfg in configs if self._fits_grid(cfg)][: len(dash.buttons)]
+        # Tiles in use come first, so a shrinking grid recycles the empty ones at the end.
+        dash.buttons[:] = _match_buttons(dash.buttons, shown)
+        for button, cfg in zip(dash.buttons, shown, strict=False):
+            self._bind_button(button, cfg)
+        for button in dash.buttons[len(shown) :]:
             button.config = {}
             button.set_spans(1, 1)
-
-        free_buttons = iter(dash.buttons)
-        used = 0
-        for cfg in configs:
-            if not self._fits_grid(cfg):
-                continue
-            button = next(free_buttons, None)
-            if button is None:
-                continue
-            used += 1
-            self._bind_button(button, cfg)
-
-        for button in dash.buttons[used:]:
             self._apply_dashboard_look(button)
         self.rebuild_grid(update_height=update_height)
 
     def _apply_appearance(self, appearance: dict):
         dash = self.dashboard
-        dash._live_dimming = True
-        dash._border_effect = appearance.get('border_effect', 'Rainbow')
+        dash._border_effect = chosen_border(appearance)
         dash._show_dimming = appearance.get('show_dimming', False)
         dash._refresh_indicators_enabled = appearance.get('refresh_indicators', False)
         dash.set_glass_ui(appearance.get('glass_ui', False))
@@ -157,15 +144,25 @@ class GridManager:
         return True
 
     def _bind_button(self, button, cfg: dict):
+        """Show cfg on the button. Only the end result is drawn: each restyling is slow."""
+        button.updates_held = True
+        try:
+            self._apply_config(button, cfg)
+        finally:
+            button.updates_held = False
+        self._apply_dashboard_look(button)
+
+    def _apply_config(self, button, cfg: dict):
         dash = self.dashboard
-        old_entity = getattr(button, '_prev_entity_id', None)
-        new_entity = cfg.get('entity_id')
+        same_tile = _identity(button.config) == _identity(cfg)
         button.config = cfg
         if cfg.get('type') == 'pin_window':
             button._app_config = dash.config
+            button._content_fp = None  # it doesn't know about the pin
 
-        known_state = dash._entity_states.get(new_entity) if new_entity else None
-        if old_entity != new_entity:
+        entity_id = cfg.get('entity_id')
+        known_state = dash._entity_states.get(entity_id) if entity_id else None
+        if not same_tile:
             button.reset_state()
             if known_state is not None:
                 button.apply_ha_state(known_state)
@@ -178,7 +175,6 @@ class GridManager:
         button.set_spans(cfg.get('span_x', 1), cfg.get('span_y', 1))
         button._page_count = getattr(dash, '_page_count', 1)
         button._current_page = getattr(dash, '_current_page', 0)
-        self._apply_dashboard_look(button)
         button.show_dimming = dash._show_dimming
         button.refresh_indicators_enabled = dash._refresh_indicators_enabled
         _reconnect(button.resize_requested, dash.handle_button_resize)
@@ -192,6 +188,23 @@ class GridManager:
         button.set_temperature_unit_preference(getattr(dash, '_temperature_unit', 'celsius'))
         button.update_style()
         button.set_border_effect(dash._border_effect)
+
+
+def _identity(cfg: dict) -> tuple:
+    """What a tile's state belongs to: with the same identity, it can be kept."""
+    return cfg.get('entity_id'), cfg.get('type')
+
+
+def _match_buttons(buttons: list, configs: list) -> list:
+    """The buttons in the order of the configs, each one that already shows such a tile kept for it; spares last."""
+    spare = list(buttons)
+    kept = {}
+    for index, cfg in enumerate(configs):
+        button = next((b for b in spare if _identity(b.config) == _identity(cfg)), None)
+        if button is not None:
+            kept[index] = button
+            spare.remove(button)
+    return [kept[index] if index in kept else spare.pop(0) for index in range(len(configs))] + spare
 
 
 def _is_real(btn) -> bool:

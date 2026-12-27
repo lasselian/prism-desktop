@@ -212,7 +212,7 @@ def test_icon_constants_are_single_private_use_chars():
 
 def test_get_mdi_font_returns_requested_size(qtbot):
     font = icons.get_mdi_font(18)
-    assert font.pointSize() == 18
+    assert font.pixelSize() == 18
     assert font.family() == icons.MDI_FONT_FAMILY
 
 
