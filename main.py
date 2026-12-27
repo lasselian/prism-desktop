@@ -103,6 +103,9 @@ HISTORY_MAX_AGE = 60 * 60  # seconds; Home Assistant adds a number every hour
 # After a remote shutdown/restart: if Prism is still running this long after the
 # command succeeded, something (an app with unsaved work, say) stopped it.
 _SHUTDOWN_GRACE = 180  # seconds
+# After a wake-up the network takes a while to come back: wait this long before
+# each attempt to report the PC as logged in again.
+_RESUME_RETRY_DELAYS = (3, 5, 10, 30, 60)  # seconds
 
 if __name__ == '__main__' and TOGGLE_ARG in sys.argv[1:]:
     if send_local_command("toggle"):
@@ -168,6 +171,7 @@ from services.power_control import (
 )
 from services.power_buttons import needs_sync as power_buttons_need_sync, sync_power_buttons
 from services.location_manager import get_location
+from services.session_watcher import create_session_watcher
 from ui.icons import load_mdi_font, icon_signals
 from services.update_checker import UpdateCheckerThread
 from services.auto_updater import SHOW_ARG
@@ -271,6 +275,7 @@ class PrismDesktopApp(QObject):
         self.init_theme()
         self.init_ha_client()
         self.init_ui()
+        self._watch_session()
         self.init_local_ipc()
         self._write_pid_file()
         self._setup_signal_handlers()
@@ -995,6 +1000,33 @@ class PrismDesktopApp(QObject):
         except (requests.RequestException, OSError, ValueError) as e:
             # Type only: the message quotes the URL, which holds the secret webhook ID.
             logger.debug(f"[Main] logged_in sensor push at shutdown failed: {type(e).__name__}")
+
+    def _watch_session(self):
+        """Report logged out when the PC shuts down or sleeps, and logged in on wake-up."""
+        self._resume_task = None
+        self._session_watcher = create_session_watcher(self._on_pc_leaving, self._on_pc_resumed)
+
+    def _on_pc_leaving(self):
+        """The PC is about to shut down or sleep."""
+        if self._resume_task:
+            self._resume_task.cancel()  # it must not report logged in after this
+        self._push_sensor_state_sync(False)
+
+    def _on_pc_resumed(self):
+        def start():
+            if self._resume_task:
+                self._resume_task.cancel()
+            self._resume_task = asyncio.create_task(self._report_resumed())
+
+        QTimer.singleShot(0, start)  # deferred for qasync, as in _create_task_safe
+
+    async def _report_resumed(self):
+        # A short sleep may leave the WebSocket up, and then nothing else
+        # would report the PC as back.
+        for delay in _RESUME_RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            if await self._push_sensor_state(True):
+                return
 
     @pyqtSlot(dict)
     def on_settings_saved(self, new_config: dict):
@@ -1780,9 +1812,13 @@ class PrismDesktopApp(QObject):
 
         # Register sensors and push initial state
         if webhook_id:
-            await register_sensors(ha_url, webhook_id)
-            if self.config.get('mobile_app', {}).get('send_logged_in', True):
-                await update_sensor_states(ha_url, webhook_id, {"logged_in": "logged-in"})
+            # Registering again overwrites each sensor's state in HA, so register
+            # logged_in with its real value: this runs on every reconnect.
+            send_logged_in = self.config.get('mobile_app', {}).get('send_logged_in', True)
+            logged_in = {"logged_in": "logged-in"} if send_logged_in else {}
+            await register_sensors(ha_url, webhook_id, logged_in)
+            if logged_in:
+                await update_sensor_states(ha_url, webhook_id, logged_in)
             # A new registration means a new device and notify service for the buttons.
             await self._sync_power_buttons(refresh=webhook_id != old_webhook_id)
 
@@ -1803,15 +1839,20 @@ class PrismDesktopApp(QObject):
             except Exception as e:
                 logger.warning(f"[PowerButtons] Sync failed: {type(e).__name__}: {e}")
 
-    async def _push_sensor_state(self, value: bool):
-        """Push the logged_in sensor state to HA. Best-effort — errors are swallowed."""
+    async def _push_sensor_state(self, value: bool) -> bool:
+        """Push the logged_in sensor state to HA. Best-effort — errors are swallowed.
+
+        False only if there was something to send and it did not get through.
+        """
         mobile_cfg = self.config.get('mobile_app', {})
         if not mobile_cfg.get('send_logged_in', True):
-            return
+            return True
         webhook_id = mobile_cfg.get('webhook_id', '')
         ha_url = self._ha_url()
-        if webhook_id and ha_url:
-            await update_sensor_states(ha_url, webhook_id, {"logged_in": "logged-in" if value else "logged-out"})
+        if not (webhook_id and ha_url):
+            return True
+        states = {"logged_in": "logged-in" if value else "logged-out"}
+        return await update_sensor_states(ha_url, webhook_id, states)
 
     def _start_location_loop(self):
         """Start (or restart) the periodic location update task."""
@@ -1914,7 +1955,7 @@ class PrismDesktopApp(QObject):
         self._ws_connected = False
         if not self._offline_timer.isActive():  # also called after every failed retry
             self._offline_timer.start()
-        _create_task_safe(self._push_sensor_state(False))
+        # Nothing about logged_in: the PC is still on. _watch_session reports when it isn't.
 
     def _make_offline_timer(self) -> QTimer:
         """Waits a moment before the tiles say "offline": most dropped connections are back within seconds."""
