@@ -52,12 +52,19 @@ Prism has a new design. Every tile says in plain words what its device is doing,
 - **Thermostat:** **-**, the temperature and **+** are one control that stays in place while you press. Every mode and fan speed is one press away, and you only see the ones your device has. If yours has a lowest and a highest temperature, both are shown and move together.
 - **Lights:** the card has a power button and sliders for brightness, warmth and colour, and shows only what your light can do. While you hold a slider, the colour under your mouse is the real one. Open it with the round button on tiles larger than 1x1, or hold the tile.
 - **Fans:** a fan that has more than one speed has the same card, with a power button and a slider that stops at the speeds your fan has. Before, Prism only showed the speed.
-- **Speakers:** hold a speaker's tile for its album cover, how far the song is, play and skip, the volume and the source. Without a cover, the moving light of the tile is in its place, also when nothing is playing. Before, there was only a volume slider.
 - **Curtains:** the slider stays open until you close it, so you can adjust it again. Before, it closed as soon as you let go.
 - **Weather:** the card opens at once and shows up to seven days, with the chance of rain and the names of the days in your language.
 - **3D printer:** the camera has the full height of the card, and the nozzle and bed temperatures are in large type when nothing is printing. **Pause** and **Stop** are there only while there is a print to pause or stop.
 - **Numbers:** `number` entities can now be changed, not only `input_number` helpers. A number tile you already have stays a sensor until you choose *Input number* as its type. Click a number tile for a card with a slider and **-** and **+**. The value is sent when you let go of the slider. Before, you had to hold the tile and drag without seeing how far.
 - The colour slider in the tile editor looks and moves like the one for lights, and is mirrored in Hebrew and Arabic.
+
+### A card for your speakers
+
+![The card of a speaker while a song plays, and with the moving light when nothing is playing](https://raw.githubusercontent.com/lasselian/prism-desktop/2.0/docs/images/2.0/speaker-card.png)
+
+- Hold a speaker's tile for its album cover, how far the song is, play and skip, the volume and the source. Before, there was only a volume slider.
+- Without an album cover, a soft moving light takes its place, also when nothing is playing.
+- The card shows only what your speaker can do.
 
 ### Four new border effects
 
