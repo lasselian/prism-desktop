@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0
 
 Prism has a new design. Every tile says in plain words what its device is doing, colour shows what is on and what needs attention, and larger tiles make use of their space. You connect to Home Assistant with one button and your browser, and add a tile by searching for the device. The look you know is still there, as **Classic**.
 
