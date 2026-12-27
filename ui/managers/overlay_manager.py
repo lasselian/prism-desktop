@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import QWidget
 
 from ui.widgets.overlays import (
     DimmerOverlay,
+    SpeakerOverlay,
     ClimateOverlay,
     NumberOverlay,
     PrinterOverlay,
@@ -16,7 +17,7 @@ from ui.widgets.overlays import (
     AlarmOverlay,
 )
 from ui.constants import BUTTON_HEIGHT, BUTTON_SPACING, BUTTON_WIDTH
-from ui.icons import Icons, get_icon
+from ui.icons import Icons
 from core.localization_manager import t
 from core.quick_search import entity_domain
 from core.temperature_utils import (
@@ -33,10 +34,9 @@ _SLIDER_SERVICES = {
     'switch': ('light.turn_on', {'level': 'brightness_pct', 'warmth': 'color_temp_kelvin', 'hue': 'hs_color'}),
     'curtain': ('cover.set_cover_position', {'level': 'position'}),
     'fan': ('fan.set_percentage', {'level': 'percentage'}),
-    'media_player': ('media_player.volume_set', {'level': 'volume_level'}),
 }
 _LONGEST_WAIT = 1.0  # seconds for an answer before the next value is sent anyway
-_TYPE_NAMES = {'curtain': 'cover', 'fan': 'fan', 'media_player': 'media_player'}
+_TYPE_NAMES = {'curtain': 'cover', 'fan': 'fan'}
 
 
 class OverlayManager(QObject):
@@ -64,6 +64,11 @@ class OverlayManager(QObject):
         self.dimmer_overlay.power_changed.connect(self.on_dimmer_power_changed)
         self.dimmer_overlay.finished.connect(self.on_dimmer_finished)
         self.dimmer_overlay.morph_changed.connect(self.on_morph_changed)
+
+        self.speaker_overlay = SpeakerOverlay(parent)
+        self.speaker_overlay.command_requested.connect(self.on_speaker_command)
+        self.speaker_overlay.finished.connect(self.on_speaker_finished)
+        self.speaker_overlay.morph_changed.connect(self.on_morph_changed)
 
         self.climate_overlay = ClimateOverlay(parent)
         self.climate_overlay.value_changed.connect(self.on_climate_value_changed)
@@ -111,6 +116,7 @@ class OverlayManager(QObject):
         # Every overlay, with the name of the handler that cleans up after it closes.
         self._overlay_finishers = {
             self.dimmer_overlay: 'on_dimmer_finished',
+            self.speaker_overlay: 'on_speaker_finished',
             self.climate_overlay: 'on_climate_finished',
             self.number_overlay: 'on_number_finished',
             self.printer_overlay: 'on_printer_finished',
@@ -128,6 +134,8 @@ class OverlayManager(QObject):
         self._pending_levels = {}
         self._unanswered = set()  # what was sent for it
         self._sent_at = 0.0
+
+        self._active_speaker_entity = None
 
         self._active_climate_entity = None
         self._pending_climate_val = None
@@ -275,6 +283,9 @@ class OverlayManager(QObject):
         if self.dimmer_overlay.isVisible() and self._active_dimmer_entity == entity_id:
             self.dimmer_overlay.update_state(state)
 
+        if self.speaker_overlay.isVisible() and self._active_speaker_entity == entity_id:
+            self.speaker_overlay.update_state(state)
+
         if self.climate_overlay.isVisible() and self._active_climate_entity == entity_id:
             self.climate_overlay.update_state(state, self._climate_targets(state.get('attributes') or {}))
 
@@ -300,6 +311,10 @@ class OverlayManager(QObject):
                 self.printer_overlay.set_camera_pixmap(pixmap)
         if self.camera_overlay.isVisible() and self._active_camera_entity == entity_id:
             self.camera_overlay.set_camera_pixmap(pixmap)
+
+    def update_media_art(self, entity_id: str, pixmap):
+        if self.speaker_overlay.isVisible() and self._active_speaker_entity == entity_id:
+            self.speaker_overlay.set_cover(pixmap)
 
     def _push_printer_state(self):
         """Consolidate entities into a virtual state for the printer overlay."""
@@ -365,6 +380,7 @@ class OverlayManager(QObject):
     def set_border_effect(self, effect: str):
         self._border_effect = effect
         self.dimmer_overlay.set_border_effect(effect)
+        self.speaker_overlay.set_border_effect(effect)
         self.climate_overlay.set_border_effect(effect)
         self.number_overlay.set_border_effect(effect)
         self.printer_overlay.set_border_effect(effect)
@@ -422,7 +438,7 @@ class OverlayManager(QObject):
         return True
 
     def start_dimmer(self, slot: int, global_rect: QRect, config: dict):
-        """The card of a light, a cover, a fan or a speaker."""
+        """The card of a light, a cover or a fan."""
         if self._queue_or_start_overlay(self.start_dimmer, slot, global_rect, config):
             return
         entity_id = (config or {}).get('entity_id')
@@ -436,10 +452,6 @@ class OverlayManager(QObject):
         target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='dimmer')
         if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
             self._add_covered_siblings(self.dimmer_overlay, source_btn, target_rect)
-        if tile_type == 'media_player':
-            icon = get_icon('volume-high')
-        else:
-            icon = source_btn._icon_or('') if source_btn else ''
         self.dimmer_overlay.set_border_effect(self._border_effect)
         self.dimmer_overlay.start_morph(
             self._local_rect(global_rect),
@@ -449,7 +461,7 @@ class OverlayManager(QObject):
             tile_type=tile_type,
             color=accent_color,
             base_color=base_color,
-            icon=icon,
+            icon=source_btn._icon_or('') if source_btn else '',
         )
         self.dimmer_timer.start()
 
@@ -523,6 +535,7 @@ class OverlayManager(QObject):
     def _overlay_for(self, overlay_type: str):
         overlays = {
             'dimmer': self.dimmer_overlay,
+            'speaker': self.speaker_overlay,
             'climate': self.climate_overlay,
             'number': self.number_overlay,
             'printer': self.printer_overlay,
@@ -618,6 +631,48 @@ class OverlayManager(QObject):
 
         self._restore_overlay_state(self.dimmer_overlay)
 
+        self._check_pending_actions()
+
+    # ==========================
+    # Speaker Logic
+    # ==========================
+
+    def start_speaker(self, slot: int, global_rect: QRect, config: dict):
+        if self._queue_or_start_overlay(self.start_speaker, slot, global_rect, config):
+            return
+        entity_id = (config or {}).get('entity_id')
+        source_btn = self._button_at(slot)
+        if not entity_id or not source_btn:
+            return
+        self._active_speaker_entity = entity_id
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
+        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='speaker')
+        if self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT):
+            self._add_covered_siblings(self.speaker_overlay, source_btn, target_rect)
+        self.speaker_overlay.set_border_effect(self._border_effect)
+        self.speaker_overlay.start_morph(
+            self._local_rect(global_rect),
+            target_rect,
+            self._entity_states.get(entity_id, {}),
+            config.get('label') or t('button_editor.type.media_player'),
+            config=config,
+            slot=slot,
+            cover=source_btn._album_art,
+            frame=source_btn._anim_bg_frame,
+            color=accent_color,
+            base_color=base_color,
+            icon=source_btn._icon_or(''),
+        )
+
+    def on_speaker_command(self, service: str, data: dict):
+        if self._active_speaker_entity:
+            request = {"service": f"media_player.{service}", "entity_id": self._active_speaker_entity}
+            self._emit_service({**request, "service_data": data})
+
+    def on_speaker_finished(self):
+        self._active_speaker_entity = None
+        self._restore_overlay_state(self.speaker_overlay)
+        self.parent_widget.activateWindow()
         self._check_pending_actions()
 
     # ==========================

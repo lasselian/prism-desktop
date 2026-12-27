@@ -898,14 +898,18 @@ def _media_play_icon(state: str) -> str:
     return Icons.PLAY_PAUSE
 
 
-def _draw_media_background(painter, button, rect, accent: str):
-    """A generated light field seeded by the track (or the slot), animated unless switched off."""
-    attrs = (button._media_state or {}).get('attributes', {})
-    title = attrs.get('media_title', '')
-    artist = attrs.get('media_artist', '')
+def light_seed(state: dict | None, slot: int) -> int:
+    """What the light field of a media player looks like: each song has its own, else each tile."""
+    attrs = (state or {}).get('attributes') or {}
+    song = f"{attrs.get('media_title', '')}{attrs.get('media_artist', '')}"
     # crc32, not hash(): str hashes change on every start, and the same track
     # should get the same background each time.
-    seed = zlib.crc32(f"{title}{artist}".encode("utf-8")) if title or artist else button.slot
+    return zlib.crc32(song.encode("utf-8")) if song else slot
+
+
+def _draw_media_background(painter, button, rect, accent: str):
+    """A generated light field seeded by the track (or the slot), animated unless switched off."""
+    seed = light_seed(button._media_state, button.slot)
     w, h = rect.width(), rect.height()
     if button.config.get('animated_bg', True):
         button._ensure_anim_bg_layers(seed)

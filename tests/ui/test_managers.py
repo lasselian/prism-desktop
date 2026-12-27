@@ -2,7 +2,7 @@ import copy
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtGui import QKeyEvent, QPixmap
 
 from ui.dashboard import Dashboard
 from ui.managers.grid_manager import GridManager, VirtualButton
@@ -240,6 +240,30 @@ def test_dimmer_open_shows_the_brightness_and_follows_it(dash, om, qtbot):
     assert om.dimmer_overlay._parts == {'level': 1.0}
 
 
+def test_speaker_card_follows_its_player_and_sends_what_is_pressed(qtbot, emitted, dash, om):
+    entity = 'media_player.a'
+    dash.set_buttons([{'type': 'media_player', 'entity_id': entity, 'row': 0, 'col': 0, 'span_x': 2, 'span_y': 2}])
+    dash.update_entity_state(entity, {'state': 'playing', 'attributes': {'entity_picture': '/a', 'media_title': 'One'}})
+    first, second = QPixmap(8, 8), QPixmap(8, 8)
+    dash.update_media_art(entity, first)
+    btn(dash, entity)._on_long_press()
+    o = om.speaker_overlay
+    assert o.isVisible() and o._cover is first and o._states() == ('One',)
+    dash.update_media_art(entity, second)
+    dash.update_media_art('media_player.b', first)
+    assert o._cover is second
+    dash.update_entity_state(entity, {'state': 'paused', 'attributes': {'media_title': 'Two'}})
+    assert o._states() == ('Two',)
+    o.command_requested.emit('volume_set', {'volume_level': 0.2})
+    assert emitted[0]['service'] == 'media_player.volume_set' and emitted[0]['entity_id'] == entity
+    assert emitted[0]['service_data'] == {'volume_level': 0.2}
+    with qtbot.waitSignal(o.finished):
+        o.close_morph()
+    assert om._active_speaker_entity is None and btn(dash, entity)._morph_eff.get_opacity() == 1.0
+    o.command_requested.emit('media_play', {})
+    assert len(emitted) == 1  # no card is open
+
+
 def test_dimmer_ignores_missing_config_or_entity(dash, om):
     om.start_dimmer(0, QRect(0, 0, 10, 10), {})
     om.start_dimmer(0, QRect(0, 0, 10, 10), {'type': 'switch'})
@@ -254,7 +278,6 @@ def test_dimmer_ignores_missing_config_or_entity(dash, om):
         ('switch', 'hue', [120, 100], 'light.turn_on', {'hs_color': [120, 100]}),
         ('curtain', 'level', 30, 'cover.set_cover_position', {'position': 30}),
         ('fan', 'level', 66, 'fan.set_percentage', {'percentage': 66}),
-        ('media_player', 'level', 0.25, 'media_player.volume_set', {'volume_level': 0.25}),
     ],
 )
 def test_only_lights_follow_the_slider_while_it_moves(om, emitted, kind, name, value, service, data):

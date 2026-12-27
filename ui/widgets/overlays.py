@@ -1,6 +1,8 @@
 import math
 import re
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from functools import partial
 
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import (
@@ -27,6 +29,7 @@ from core.temperature_utils import format_temperature
 from core.localization_manager import is_rtl, t
 from ui import motion
 from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
+from ui.visuals.background_generator import BackgroundGenerator
 from ui.visuals.dashboard_effects import draw_border
 from ui.widgets import tile_text
 from ui.widgets.dashboard_button_painter import (
@@ -34,6 +37,7 @@ from ui.widgets.dashboard_button_painter import (
     cover_crop,
     draw_forecast,
     draw_readings,
+    light_seed,
     shade_picture,
 )
 from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, state_tone
@@ -541,6 +545,7 @@ class CardOverlay(SliderMotion, BaseOverlay):
         return rects
 
 
+_BOLD = QFont.Weight.DemiBold
 _ICON_W = 18 + 6  # an icon in a button and the gap to its label
 _ONE_LINE = 50  # a button higher than this has its label below the icon
 
@@ -554,7 +559,7 @@ _WHITE = 0.08  # of the colours is white, for a light that has no warmth to go b
 
 
 class DimmerOverlay(CardOverlay):
-    """A light's brightness, warmth and colour, a cover's position, a fan's speed or a speaker's volume.
+    """A light's brightness, warmth and colour, a cover's position or a fan's speed.
 
     Only what the device can do is shown.
     """
@@ -618,7 +623,7 @@ class DimmerOverlay(CardOverlay):
 
     @property
     def _has_power(self) -> bool:
-        return self._type not in ('curtain', 'media_player')
+        return self._type != 'curtain'
 
     # ── State ──
 
@@ -647,8 +652,6 @@ class DimmerOverlay(CardOverlay):
         state, attrs = state_obj.get('state'), state_obj.get('attributes') or {}
         if state in (None, 'unknown', 'unavailable'):
             return {}
-        if self._type == 'media_player':
-            return {'level': attrs.get('volume_level') or 0.0}
         percent = tile_text.percent(self._type, attrs)
         if self._type == 'curtain':
             return {'level': float(state == 'open') if percent is None else percent / 100}
@@ -680,7 +683,7 @@ class DimmerOverlay(CardOverlay):
     def _value(self, name: str):
         part = self._parts[name]
         if name == 'level':
-            return round(part, 2) if self._type == 'media_player' else round(part * 100)
+            return round(part * 100)
         if name == 'warmth':
             low, high = self._kelvins
             return round(low + part * (high - low))
@@ -759,8 +762,6 @@ class DimmerOverlay(CardOverlay):
             state = 'on' if self._on else 'off'
         word = tile_text.state_word(state)
         percent = round(self._parts.get('level', 0) * 100)
-        if self._type == 'media_player' and self._parts:
-            return (f"{percent}%",)
         return (f"{word} · {percent}%", word) if percent else (word,)
 
     def paintEvent(self, event):
@@ -803,6 +804,323 @@ class DimmerOverlay(CardOverlay):
                 painter, name, track, colour_at, knob=lit and part is not None, outline=self._is_light_bg()
             )
             painter.setOpacity(opacity)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+# What a media player can do, as Home Assistant numbers it (MediaPlayerEntityFeature).
+_PAUSE, _SET_VOLUME, _PREVIOUS, _NEXT, _TURN_ON = 1, 4, 16, 32, 128
+_SELECT_SOURCE, _STOP, _PLAY = 2048, 4096, 16384
+
+
+class SpeakerOverlay(DimmerOverlay):
+    """A media player: its album cover, how far the song is, its controls, volume and sources.
+
+    Without a cover, the moving light of its tile is in that place. Only what the player can do is shown.
+    """
+
+    command_requested = pyqtSignal(str, dict)  # a service of media_player and its data
+
+    SMALL_COVER = 40
+    ROW = 44  # from one row of sources to the next
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._config = {}
+        self._slot = 0
+        self._cover = None
+        self._cover_rect = QRect()
+        self._light = {}
+        self._frame = 0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._buttons = []  # (rect, what a click on it does)
+        self._choosing = False  # a source, instead of the controls
+        self._scroll = 0.0
+        self._scroll_to = None  # None: to the source it plays now
+        self._scroll_end = 0
+        self._scroll_anim = QPropertyAnimation(self, b"scroll")
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._buttons = []
+
+    def start_morph(self, start_geo, target_geo, state, text, config=None, slot=0, cover=None, frame=0, **look):
+        """`frame` is how far the light on the tile has moved: it goes on from there."""
+        self._config, self._slot, self._cover, self._frame = config or {}, slot, cover, frame
+        self._choosing = False
+        super().start_morph(start_geo, target_geo, state, text, tile_type='media_player', **look)
+
+    def set_cover(self, pixmap):
+        self._cover = pixmap
+        self._run_timer()
+        self.update()
+
+    # ── State ──
+
+    @property
+    def _state(self) -> str:
+        return self._state_obj.get('state') or 'unknown'
+
+    @property
+    def _attrs(self) -> dict:
+        return self._state_obj.get('attributes') or {}
+
+    @property
+    def _offline(self) -> bool:
+        return self._state in ('unknown', 'unavailable')
+
+    def _can(self, features: int) -> bool:
+        return bool(int(self._attrs.get('supported_features') or 0) & features)
+
+    def _show_state(self):
+        super()._show_state()
+        self._run_timer()
+
+    def _read(self, state_obj: dict) -> dict:
+        if self._offline or self._state == 'off' or not self._can(_SET_VOLUME):
+            return {}
+        return {'level': self._attrs.get('volume_level') or 0.0}
+
+    def _value(self, name: str) -> float:
+        return round(self._parts[name], 2)
+
+    def _states(self) -> tuple:
+        title, artist = self._attrs.get('media_title'), self._attrs.get('media_artist')
+        if title and self._state in ('playing', 'paused', 'buffering'):
+            return (f"{title} · {artist}", title) if artist else (title,)
+        return (tile_text.state_word(self._state),)
+
+    def _progress(self) -> float | None:
+        """0 to 1: how far the song is. Home Assistant only says where it was at some moment."""
+        try:
+            length, at = float(self._attrs['media_duration']), float(self._attrs['media_position'])
+            if self._state == 'playing':
+                since = datetime.fromisoformat(self._attrs['media_position_updated_at'])
+                at += (datetime.now(timezone.utc) - since).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return None
+        known = length > 0 and self._state in ('playing', 'paused', 'buffering')
+        return max(0.0, min(1.0, at / length)) if known else None
+
+    # ── Movement ──
+
+    def _shown_cover(self):
+        """The album cover, when the tile shows it too; the last one stays in memory after the music stopped."""
+        on = state_tone('media_player', self._state) == 'on'
+        wanted = on and self._attrs.get('entity_picture') and self._config.get('show_album_art', True)
+        return self._cover if wanted and self._cover is not None and not self._cover.isNull() else None
+
+    def _light_moves(self) -> bool:
+        still = self._offline or self._shown_cover() is not None or not self._config.get('animated_bg', True)
+        return motion.decorate and not still
+
+    def _run_timer(self):
+        moves = self._light_moves()
+        if self.isVisible() and (moves or (self._state == 'playing' and self._progress() is not None)):
+            self._timer.start(33 if moves else 1000)
+        else:
+            self._timer.stop()
+
+    def _tick(self):
+        if not self.isVisible():
+            self._timer.stop()
+        self._frame += 1
+        if self._light_moves() and self._frame % 30:
+            self.update(self._cover_rect)
+        else:
+            self.update()  # the song moves on too
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._run_timer()
+
+    def get_scroll(self):
+        return self._scroll
+
+    def set_scroll(self, v):
+        self._scroll = v
+        self.update()
+
+    scroll = pyqtProperty(float, get_scroll, set_scroll)
+
+    # ── Mouse ──
+
+    def _on_press(self, pos: QPoint):
+        for rect, action in self._buttons:
+            if rect.contains(pos):
+                action()
+                return
+        super()._on_press(pos)
+
+    def mouseReleaseEvent(self, event):
+        self._send_volume()
+        super().mouseReleaseEvent(event)
+
+    def close_morph(self):
+        self._send_volume()  # Escape, with the mouse still down
+        super().close_morph()
+
+    def _send_volume(self):
+        if self.sliding:
+            self.command_requested.emit('volume_set', {'volume_level': self._value('level')})
+
+    def wheelEvent(self, event):
+        if self._choosing and self._scroll_to is not None:
+            to = self._scroll_to - event.angleDelta().y() / 120 * self.ROW
+            self._scroll_to = max(0, min(self._scroll_end, to))
+            self._animate(self._scroll_anim, self._scroll, self._scroll_to, motion.CHANGE)
+        event.accept()
+
+    def go_back(self):
+        if self._choosing:
+            self._choose(False)
+        else:
+            super().go_back()
+
+    def _choose(self, choosing: bool):
+        self._scroll_anim.stop()
+        self._choosing, self._scroll_to = choosing, None
+        self.update()
+
+    def _select_source(self, source: str):
+        self._choose(False)
+        self.command_requested.emit('select_source', {'source': source})
+
+    # ── Painting ──
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        icon = self._icon or get_icon('speaker')
+        if self._offline:
+            self._draw_header(painter, icon, self._text, self._states(), top=(self.height() - 64) // 2)
+            painter.end()
+            return
+        top, bottom = 10, self.height() - 10
+        side = min(bottom - top, self.width() - 236)
+        if side >= 100:  # beside the controls, as high as the card
+            song = x = 10 + side + 14
+            self._cover_rect = self._place(10, top, side, bottom - top)
+        else:
+            x, song = MARGIN, MARGIN + self.SMALL_COVER + 10
+            self._cover_rect = self._place(MARGIN, top, self.SMALL_COVER, self.SMALL_COVER)
+        self._draw_cover(painter, icon)
+        self._draw_song(painter, song, top)
+        if self._choosing:
+            self._draw_sources(painter, self._place(x, top + 50, self.width() - x - MARGIN, bottom - top - 50))
+        else:
+            self._draw_controls(painter, x, bottom)
+        painter.end()
+
+    def _draw_cover(self, painter, icon: str):
+        rect, cover = self._cover_rect, self._shown_cover()
+        if cover is not None:
+            self._draw_picture(painter, rect, cover, 8)
+            return
+        seed = light_seed(self._state_obj, self._slot)
+        if self._light.get('seed') != seed:
+            self._light = BackgroundGenerator.generate_layers(rect.width(), rect.height(), seed=seed)
+        frame = self._frame if self._config.get('animated_bg', True) else seed % 1000
+        light = BackgroundGenerator.render_frame(rect.width(), rect.height(), self._light, frame)
+        self._draw_picture(painter, rect, light, 8)
+        self._draw_icon(painter, rect, icon, 24 if rect.width() == self.SMALL_COVER else 48, QColor(255, 255, 255, 230))
+
+    def _draw_song(self, painter, x: float, top: float):
+        """The player's name and what it plays, and the button to close the card, or to go back to the controls."""
+        corner = self._place(self.width() - MARGIN - 28, top + 4, 28, 28)
+        if self._choosing:
+            self._buttons.append((corner, partial(self._choose, False)))
+            self._draw_round(painter, corner, get_icon('arrow-right' if is_rtl() else 'arrow-left'), 16)
+        else:
+            self._btn_close = corner
+            self._draw_round(painter, corner, get_icon('close'), 16)
+        width = self.width() - x - MARGIN - 28 - 8
+        self._draw_text(painter, self._place(x, top - 1, width, 20), self._text, 14, self._fg_color(), _BOLD)
+        song = tile_text.fit(self._states(), QFontMetrics(tile_text.text_font(13)), width)[0]
+        self._draw_text(painter, self._place(x, top + 18, width, 19), song, 13, self._muted())
+
+    def _playing_color(self) -> str | None:
+        """Paused is grey here, to tell it from playing; the tile has only one look for both."""
+        return self._color.name() if self._state in ('playing', 'buffering', 'on') else None
+
+    def _controls(self) -> list:
+        """(icon, service) of what can be pressed now; previous is on the left in every language."""
+        active = self._state in ('playing', 'paused', 'buffering', 'on')
+        controls = [('skip-previous', 'media_previous_track')] if active and self._can(_PREVIOUS) else []
+        if self._state in ('playing', 'buffering'):
+            if self._can(_PAUSE | _STOP):
+                pause = self._can(_PAUSE)
+                controls.append(('pause', 'media_pause') if pause else ('stop', 'media_stop'))
+        elif self._state == 'off' and self._can(_TURN_ON):
+            controls.append(('power', 'turn_on'))
+        elif self._can(_PLAY):
+            controls.append(('play', 'media_play'))
+        if active and self._can(_NEXT):
+            controls.append(('skip-next', 'media_next_track'))
+        return controls[::-1] if is_rtl() else controls
+
+    def _draw_controls(self, painter, x: float, bottom: float):
+        """From the bottom up: the volume, the buttons and how far the song is."""
+        color, width = self._playing_color(), self.width() - x - MARGIN
+        controls = self._controls()
+        sources = self._can(_SELECT_SOURCE) and self._attrs.get('source_list')
+        if 'level' in self._parts:
+            height = 32 if controls or sources else 56
+            bottom -= height
+            volume = 'volume-off' if self._attrs.get('is_volume_muted') else 'volume-high'
+            self._draw_icon(painter, self._place(x, bottom, 24, height), get_icon(volume), 20, self._muted())
+            track = self._place(x + 32, bottom, width - 32, height)
+            self._tracks['level'] = track
+            self._hot.append(track)
+            self._draw_filled_slider(painter, 'level', track, color)
+            bottom -= 12
+        actions = [partial(self.command_requested.emit, service, {}) for _, service in controls]
+        row = []
+        for icon, service in controls:
+            main = 'track' not in service
+            row.append((get_icon(icon), '', color if main else None, main))
+        if sources:
+            actions.append(partial(self._choose, True))
+            row.append((get_icon('login-variant'), '', None, False))
+        if row:
+            bottom -= 36
+            self._buttons += zip(self._draw_row(painter, bottom, 36, row, x=x), actions, strict=True)
+            bottom -= 11
+        progress = self._progress()
+        if progress is not None:
+            line = QRectF(self._place(x, bottom - 5, width, 5))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._fg_color(50))
+            painter.drawRoundedRect(line, 2.5, 2.5)
+            line.setWidth(max(5.0, width * progress))
+            painter.setBrush(QColor(color) if color else self._muted())
+            painter.drawRoundedRect(line, 2.5, 2.5)
+
+    def _draw_sources(self, painter, area: QRect):
+        """Two columns that scroll with the wheel; a row that is cut off shows that there is more."""
+        sources, playing = self._attrs.get('source_list') or [], self._attrs.get('source')
+        gap, height = 8, self.ROW - 8
+        used = (len(sources) + 1) // 2 * self.ROW - gap
+        self._scroll_end = max(0, used - area.height())
+        if self._scroll_to is None:
+            row = sources.index(playing) // 2 if playing in sources else 0
+            self._scroll = self._scroll_to = float(min(self._scroll_end, row * self.ROW))
+        top = area.y() + max(0, area.height() - used) - self._scroll
+        width = (area.width() - gap) // 2
+        painter.save()
+        painter.setClipRect(area)
+        for i, source in enumerate(sources):
+            row, column = divmod(i, 2)
+            x = area.x() + (column != is_rtl()) * (width + gap)
+            rect = QRect(x, round(top + row * self.ROW), width, height)
+            if rect.intersects(area):
+                chosen = source == playing
+                self._draw_button(painter, rect, '', source, self._playing_color() if chosen else None, chosen)
+                self._buttons.append((rect.intersected(area), partial(self._select_source, source)))
+        painter.restore()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

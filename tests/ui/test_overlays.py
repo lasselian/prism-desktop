@@ -1,6 +1,8 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QRect, QPoint, QPointF
-from PyQt6.QtGui import QColor, QMouseEvent, QPixmap
+from PyQt6.QtGui import QColor, QMouseEvent, QPixmap, QWheelEvent
 
 from core.localization_manager import init_localization
 from ui import motion
@@ -12,6 +14,7 @@ from ui.widgets.overlays import (
     NumberOverlay,
     ClimateOverlay,
     PrinterOverlay,
+    SpeakerOverlay,
     WeatherOverlay,
     CameraOverlay,
     MowerOverlay,
@@ -395,18 +398,171 @@ def test_power_button(qtbot):
     [
         ('curtain', 'open', {'current_position': 70}, 'Open · 70%', 100),
         ('curtain', 'closed', {}, 'Closed', 100),
-        ('media_player', 'playing', {'volume_level': 0.35}, '35%', 1.0),
-        ('media_player', 'off', {}, '0%', 1.0),
         ('fan', 'on', {'percentage': 40, 'percentage_step': 1.0}, 'On · 40%', 100),
         ('fan', 'off', {'percentage': 0, 'percentage_step': 100 / 3}, 'Off', 100),
         ('fan', 'on', {'percentage': None}, 'On', 100),  # it runs a preset
     ],
 )
-def test_cover_fan_and_volume_have_one_slider(qtbot, tile_type, state, attrs, text, value):
+def test_cover_and_fan_have_one_slider(qtbot, tile_type, state, attrs, text, value):
     o, got = open_light(qtbot, state, tile_type, **attrs)
     assert o._states()[0] == text and list(o._tracks) == ['level'] and o._btn_power.isNull() is (tile_type != 'fan')
     slide(qtbot, o, 'level', 1.0)
     assert got == [('level', value)]
+
+
+EVERYTHING = 1 | 4 | 16 | 32 | 128 | 2048 | 4096 | 16384
+SONG = {'media_title': 'Evening Light', 'media_artist': 'Nova'}
+PREVIOUS, PLAY, PAUSE, STOP, NEXT = (
+    f'media_{name}' for name in ('previous_track', 'play', 'pause', 'stop', 'next_track')
+)
+
+
+def open_speaker(qtbot, state='playing', cover=None, config=None, target=WIDE, **attrs):
+    o = add(qtbot, SpeakerOverlay())
+    attrs = {'supported_features': EVERYTHING, 'volume_level': 0.4, **attrs}
+    o.start_morph(START, target, {'state': state, 'attributes': attrs}, "Kitchen", config=config, cover=cover)
+    settle(qtbot, o)
+    got = []
+    o.command_requested.connect(lambda service, data: got.append((service, data)))
+    return o, got
+
+
+def picture():
+    pixmap = QPixmap(60, 60)
+    pixmap.fill(QColor('red'))
+    return pixmap
+
+
+@pytest.mark.parametrize("language", ['en', 'he'])
+@pytest.mark.parametrize(
+    "state,features,services",
+    [
+        ('playing', EVERYTHING, [PREVIOUS, PAUSE, NEXT]),
+        ('playing', 4096, [STOP]),  # a radio stream
+        ('paused', EVERYTHING, [PREVIOUS, PLAY, NEXT]),
+        ('idle', EVERYTHING, [PLAY]),
+        ('off', EVERYTHING, ['turn_on']),
+        ('off', 16384, [PLAY]),
+        ('playing', 0, []),
+        ('unavailable', EVERYTHING, []),
+    ],
+)
+def test_speaker_has_the_buttons_it_can_use_from_left_to_right(qtbot, language, state, features, services):
+    init_localization(language)
+    try:
+        o, got = open_speaker(qtbot, state, supported_features=features)
+        for rect, _ in sorted(o._buttons, key=lambda button: button[0].x()):
+            click(qtbot, o, rect)
+        assert got == [(service, {}) for service in services]
+        assert ('level' in o._tracks) is (state not in ('off', 'unavailable') and features == EVERYTHING)
+    finally:
+        init_localization('en')
+
+
+def test_speaker_volume_counts_when_it_is_let_go(qtbot):
+    o, got = open_speaker(qtbot)
+    track = o._tracks['level']
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=track.center())
+    assert got == [] and o._parts['level'] == pytest.approx(0.5, abs=0.02)
+    qtbot.mouseRelease(o, Qt.MouseButton.LeftButton, pos=track.center())
+    assert got == [('volume_set', {'volume_level': 0.5})]
+    o.update_state({'state': 'playing', 'attributes': {'supported_features': EVERYTHING, 'volume_level': 0.4}})
+    assert o._parts['level'] == pytest.approx(0.5, abs=0.02)  # Home Assistant is a moment behind
+    qtbot.mousePress(o, Qt.MouseButton.LeftButton, pos=QPoint(track.right() - 2, track.center().y()))
+    o.close_morph()  # Escape, with the mouse still down
+    assert got[1:] == [('volume_set', {'volume_level': 1.0})]
+
+
+@pytest.mark.parametrize(
+    "state,cover,config,moves",
+    [
+        ('idle', False, {}, True),
+        ('off', False, {}, True),
+        ('playing', False, {}, True),
+        ('playing', True, {}, False),
+        ('playing', True, {'show_album_art': False}, True),
+        ('idle', True, {}, True),  # some still report the last cover
+        ('idle', False, {'animated_bg': False}, False),
+        ('unavailable', False, {}, False),
+    ],
+)
+def test_speaker_without_a_cover_has_the_moving_light_of_its_tile(qtbot, state, cover, config, moves):
+    song = {**SONG, 'entity_picture': '/cover'} if cover else {}
+    o, _ = open_speaker(qtbot, state, cover=picture() if cover else None, config=config, **song)
+    assert o._timer.isActive() is moves
+    before, frame = o.grab(o._cover_rect).toImage(), o._frame
+    qtbot.wait(400)
+    assert (o._frame > frame) is moves and (o.grab(o._cover_rect).toImage() != before) is moves
+    o.hide()
+    qtbot.waitUntil(lambda: not o._timer.isActive(), timeout=2000)
+
+
+def test_speaker_light_stands_still_without_animations(qtbot, monkeypatch):
+    monkeypatch.setattr(motion, 'decorate', False)
+    o, _ = open_speaker(qtbot, 'idle')
+    assert not o._timer.isActive()
+
+
+def test_speaker_cover_arrives_later_and_goes_with_the_music(qtbot):
+    o, _ = open_speaker(qtbot, **SONG, entity_picture='/cover')
+    assert o._shown_cover() is None and o._timer.isActive()
+    o.set_cover(picture())
+    assert o._shown_cover() is not None and not o._timer.isActive()
+    assert o.grab().toImage().pixelColor(o._cover_rect.center()) == QColor('red')
+    o.update_state({'state': 'idle', 'attributes': {'supported_features': EVERYTHING}})
+    assert o._shown_cover() is None and o._timer.isActive() and o._states() == ('Idle',)
+
+
+@pytest.mark.parametrize(
+    "state,change,part",
+    [
+        ('playing', {}, 0.5),  # 40 s when it was reported, 10 s ago
+        ('paused', {}, 0.4),
+        ('idle', {}, None),
+        ('playing', {'media_duration': None}, None),  # radio
+        ('playing', {'media_duration': 0}, None),
+        ('playing', {'media_position': 99}, 1.0),
+        ('playing', {'media_position_updated_at': 'soon'}, None),
+    ],
+)
+def test_speaker_knows_how_far_the_song_is(qtbot, state, change, part):
+    reported = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    song = {'media_duration': 100, 'media_position': 40, 'media_position_updated_at': reported}
+    o, _ = open_speaker(qtbot, state, **{**SONG, **song, **change})
+    assert o._progress() == (part if part is None else pytest.approx(part, abs=0.05))
+
+
+def test_speaker_source_is_chosen_from_a_list_that_scrolls(qtbot):
+    names = [f'Source {i}' for i in range(9)]
+    o, got = open_speaker(qtbot, source_list=names, source=names[0], target=QRect(10, 10, 384, 168))
+
+    def choose():
+        click(qtbot, o, o._buttons[-1][0])
+        assert o._choosing and not o.grab().isNull()
+
+    def wheel(steps):
+        at = QPointF(o.rect().center())
+        buttons, keys = Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier
+        phase = Qt.ScrollPhase.NoScrollPhase
+        o.wheelEvent(QWheelEvent(at, at, QPoint(), QPoint(0, 120 * steps), buttons, keys, phase, False))
+        qtbot.wait(100)
+        assert not o.grab().isNull()
+
+    choose()
+    o.go_back()  # Escape goes to the controls first
+    assert not o._choosing and o.isVisible() and not o.grab().isNull()
+    choose()
+    click(qtbot, o, o._buttons[0][0])  # the arrow
+    assert not o._choosing and got == [] and not o.grab().isNull()
+    choose()
+    wheel(-20)
+    assert o._scroll == o._scroll_end > 0
+    click(qtbot, o, o._buttons[-1][0])
+    assert got == [('select_source', {'source': names[-1]})] and not o._choosing
+    wheel(5)  # does nothing outside the list
+    choose()
+    wheel(20)
+    assert o._scroll == 0
 
 
 def open_number(qtbot, state='5', **attrs):

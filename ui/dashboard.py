@@ -844,7 +844,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         button.mower_requested.connect(self._on_mower_requested)
         button.vacuum_requested.connect(self._on_vacuum_requested)
         button.alarm_requested.connect(self._on_alarm_requested)
-        button.volume_requested.connect(self._on_dimmer_requested)
+        button.volume_requested.connect(self._on_speaker_requested)
         button.volume_scroll.connect(self.volume_scroll_requested.emit)
         button.media_command_requested.connect(self.media_command_requested.emit)
         button.resize_requested.connect(self.handle_button_resize)
@@ -1677,6 +1677,9 @@ class Dashboard(WindowMoveMixin, QWidget):
         config = self._get_button_config(slot)
         self.overlay_manager.start_dimmer(slot, rect, config)
 
+    def _on_speaker_requested(self, slot: int, rect: QRect):
+        self.overlay_manager.start_speaker(slot, rect, self._get_button_config(slot))
+
     def _on_climate_requested(self, slot: int, rect: QRect):
         config = self._get_button_config(slot)
         self.overlay_manager.start_climate(slot, rect, config)
@@ -1719,6 +1722,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         for btn in self.buttons:
             if btn.config.get('entity_id') == entity_id and btn.config.get('type') == 'media_player':
                 btn.set_album_art(pixmap)
+        self.overlay_manager.update_media_art(entity_id, pixmap)
 
     def update_entity_state(self, entity_id: str, state: dict, live: bool = False):
         """Update a button/widget when entity state changes.
