@@ -11,13 +11,13 @@
       forAllSystems = f:
         nixpkgs.lib.genAttrs systems
           (system: f (import nixpkgs { inherit system; }));
-      buildCommit = "b92876445213";
+      buildCommit = "552c49f681d0";
       buildDirty = false;
     in
     {
       packages = forAllSystems (pkgs:
         let
-          version = "1.9.2";
+          version = "2.0";
 
           pythonEnv = pkgs.python3.withPackages (ps: with ps; [
             pyqt6
@@ -42,8 +42,8 @@
             src = pkgs.fetchFromGitHub {
               owner = "lasselian";
               repo = "prism-desktop";
-              rev = "b92876445213517113c0c34c579ee4725e30ae78";
-              hash = "sha256-Buh/TW0IZW9U/nMMGlxvj+4aFE8PsvgyE6CBdqNkrsY=";
+              rev = "552c49f681d026e845e58543dbd610df715c36c3";
+              hash = "sha256-A20fp90VFlAlQGGxuJcOuSqpzJ4gOCZEJa8r7ijNQEY=";
             };
 
             nativeBuildInputs = [
