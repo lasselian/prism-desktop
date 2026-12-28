@@ -139,6 +139,14 @@ def _make_ha_app(log):  # noqa: C901
         body = await request.json()
         return web.json_response({"service_response": {body["entity_id"]: {"forecast": [{"temp": 1}]}}})
 
+    async def events(request):
+        await record(request)
+        entity_id = (await request.json())["entity_id"]
+        if entity_id == "calendar.gone":
+            return web.Response(status=400)
+        found = [] if entity_id == "calendar.empty" else [{"summary": "Dentist"}]
+        return web.json_response({"changed_states": [], "service_response": {entity_id: {"events": found}}})
+
     async def camera(request):
         await record(request)
         return web.Response(body=b"\xff\xd8jpeg")
@@ -166,6 +174,7 @@ def _make_ha_app(log):  # noqa: C901
     app.router.add_get("/api/states/{eid}", state)
     app.router.add_post("/api/services/{domain}/{service}", service)
     app.router.add_post("/api/services/weather/get_forecasts", forecast)
+    app.router.add_post("/api/services/calendar/get_events", events)
     app.router.add_get("/api/camera_proxy/{eid}", camera)
     app.router.add_get("/api/img/1", img)
     app.router.add_get("/api/redirect", redirect)

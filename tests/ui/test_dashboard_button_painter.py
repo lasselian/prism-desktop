@@ -38,6 +38,7 @@ def cfg(btype='switch', **extra):
         'climate',
         'widget',
         'weather',
+        'calendar',
         'media_player',
         'camera',
         '3d_printer',

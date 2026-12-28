@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1
+
+### Calendar tiles
+
+- Add a calendar from Home Assistant as a tile. It has today's date on its icon and says what comes next: *14:30 Dentist*, *Tomorrow 09:00 Swimming* or *Nothing planned*.
+- The tile has its colour while an event is happening, and says until when. Events of whole days, such as holidays, don't colour it.
+- On tiles that are two rows tall the time is in large type. From 2x2 the tile also says what comes after that.
+- Press the tile for the coming two weeks, day by day.
+- Turn on **Day line** when you edit a calendar that is two columns wide or more, and the tile has a line of today with its events and a dot for now.
+- Calendar tiles belong to the new design. In Classic they show only an icon and a name.
+
 ## 2.0
 
 Prism has a new design. Every tile says in plain words what its device is doing, colour shows what is on and what needs attention, and larger tiles make use of their space. You connect to Home Assistant with one button and your browser, and add a tile by searching for the device. The look you know is still there, as **Classic**.

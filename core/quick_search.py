@@ -45,6 +45,7 @@ _DOMAIN_ACTIONS = {
 ENTITY_DOMAINS = {
     'alarm_control_panel': {'alarm_control_panel'},
     'automation': {'automation'},
+    'calendar': {'calendar'},
     'switch': {'light', 'switch', 'input_boolean', 'button', 'input_button'},
     'widget': {'sensor', 'binary_sensor', 'number'},
     'input_number': {'input_number', 'number'},  # after 'widget': a number is a tile that can set it
@@ -161,6 +162,7 @@ _DOMAIN_ICONS = {
     'input_number': 'ray-vertex',
     'weather': 'weather-partly-cloudy',
     'sun': 'white-balance-sunny',
+    'calendar': 'calendar-blank',
     'alarm_control_panel': 'shield-home',
     'image': 'image',
 }

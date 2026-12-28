@@ -110,6 +110,7 @@ class ButtonEditWidget(QWidget):
     TYPE_DEFINITIONS = [
         ("Alarm Control Panel", "alarm_control_panel"),
         ("Automation", "automation"),
+        ("Calendar", "calendar"),
         ("Camera", "camera"),
         ("Climate", "climate"),
         ("Cover", "curtain"),
@@ -144,6 +145,7 @@ class ButtonEditWidget(QWidget):
         'show_album_art': {'media_player'},
         'animated_bg': {'media_player'},
         'own_color': {'climate'},
+        'day_line': {'calendar'},
         'camera_mode': {'camera'},
         'camera_size': {'camera'},
         'printer_state_entity': {'3d_printer'},
@@ -162,6 +164,7 @@ class ButtonEditWidget(QWidget):
         return [
             (t("button_editor.type.alarm_control_panel"), "alarm_control_panel"),
             (t("button_editor.type.automation"), "automation"),
+            (t("button_editor.type.calendar"), "calendar"),
             (t("button_editor.type.camera"), "camera"),
             (t("button_editor.type.climate"), "climate"),
             (t("button_editor.type.cover"), "curtain"),
@@ -348,6 +351,12 @@ class ButtonEditWidget(QWidget):
         self.animated_bg_toggle.setChecked(True)
         self.animated_bg_toggle.setVisible(False)
         self.form.addRow("", self.animated_bg_toggle)
+
+        # Day Line (Calendar Only)
+        self.day_line_toggle = ToggleSwitch(t("button_editor.day_line_toggle"))
+        self.day_line_toggle.setToolTip(t("button_editor.day_line_tooltip"))
+        self.day_line_toggle.setVisible(False)
+        self.form.addRow("", self.day_line_toggle)
 
         # Precision (Widget/Sensor Only)
         self.precision_spin = QSpinBox()
@@ -896,6 +905,7 @@ class ButtonEditWidget(QWidget):
 
         self.show_album_art_check.setVisible(current_type == 'media_player')
         self.animated_bg_toggle.setVisible(current_type == 'media_player')
+        self.day_line_toggle.setVisible(current_type == 'calendar')
         self.service_combo.setVisible(current_type == 'switch')
         self.service_label.setVisible(current_type == 'switch')
 
@@ -1249,6 +1259,7 @@ class ButtonEditWidget(QWidget):
 
         self.show_album_art_check.setChecked(config.get('show_album_art', True))
         self.animated_bg_toggle.setChecked(config.get('animated_bg', True))
+        self.day_line_toggle.setChecked(config.get('day_line', False))
         # Precision
         self.precision_spin.setValue(config.get('precision', 1))
 
@@ -1341,6 +1352,9 @@ class ButtonEditWidget(QWidget):
         cfg.pop('advanced_mode', None)  # deprecated legacy key
         cfg['own_color'] = self.own_color_toggle.isChecked()
 
+    def _collect_calendar(self, cfg: dict):
+        cfg['day_line'] = self.day_line_toggle.isChecked()
+
     def _collect_media_player(self, cfg: dict):
         cfg['show_album_art'] = self.show_album_art_check.isChecked()
         cfg['animated_bg'] = self.animated_bg_toggle.isChecked()
@@ -1391,6 +1405,7 @@ class ButtonEditWidget(QWidget):
 
     _TYPE_FIELD_COLLECTORS = {
         'climate': _collect_climate,
+        'calendar': _collect_calendar,
         'media_player': _collect_media_player,
         'switch': _collect_switch,
         'widget': _collect_widget,

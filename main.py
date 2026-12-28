@@ -7,6 +7,7 @@ import sys
 import os
 import json
 import time
+from datetime import datetime, timedelta
 import asyncio
 import signal
 from pathlib import Path
@@ -99,6 +100,8 @@ _RESUME_WATCH = 120  # seconds
 _RESUME_GAP = 10  # seconds
 
 FORECAST_MAX_AGE = 15 * 60  # seconds
+EVENTS_MAX_AGE = 15 * 60  # seconds
+CALENDAR_DAYS = 14
 HISTORY_MAX_AGE = 60 * 60  # seconds; Home Assistant adds a number every hour
 # After a remote shutdown/restart: if Prism is still running this long after the
 # command succeeded, something (an app with unsaved work, say) stopped it.
@@ -253,6 +256,7 @@ class PrismDesktopApp(QObject):
         # Media player album art cache (entity_id -> last entity_picture URL)
         self._media_art_cache = {}
         self._forecast_times = {}  # weather entity_id -> when its forecast was fetched
+        self._event_times = {}  # calendar entity_id -> when its events were fetched
         self._history_times = {}  # sensor entity_id -> when its last 24 hours were fetched
         # Camera image cache (entity_id -> (timestamp, QPixmap))
         self._camera_cache = {}
@@ -616,6 +620,8 @@ class PrismDesktopApp(QObject):
         self.dashboard.volume_scroll_requested.connect(self.on_volume_scroll)
         self.dashboard.media_command_requested.connect(self.on_media_command)
         self.dashboard.weather_forecast_requested.connect(self.on_weather_forecast_requested)
+        if not ui.CLASSIC:
+            self.dashboard.calendar_events_requested.connect(self.on_calendar_events_requested)
         self.dashboard.move_to_page_requested.connect(self.on_move_to_page_requested)
         self.dashboard.camera_pip_requested.connect(self.camera_pip.open)
         # Quick search can open any camera, so its windows aren't tied to a tile.
@@ -1538,6 +1544,23 @@ class PrismDesktopApp(QObject):
         if self.dashboard:
             self.dashboard.set_forecast(entity_id, forecasts)
 
+    @pyqtSlot(str)
+    def on_calendar_events_requested(self, entity_id: str, changed: bool = False):
+        """Fetch a calendar's events if the last ones are too old, or if it changed."""
+        # Not time.monotonic(): on Linux and macOS that stands still while the computer sleeps.
+        age = time.time() - self._event_times.get(entity_id, 0)
+        if changed or not 0 <= age <= EVENTS_MAX_AGE:
+            self._event_times[entity_id] = time.time()  # here, as opening the dashboard asks twice in a row
+            _create_task_safe(self._fetch_events(entity_id))
+
+    async def _fetch_events(self, entity_id: str):
+        start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        entries = await self.ha_client.get_calendar_events(entity_id, start, start + timedelta(days=CALENDAR_DAYS))
+        if entries is None:
+            self._event_times.pop(entity_id, None)  # try again within a minute
+        if self.dashboard:
+            self.dashboard.set_events(entity_id, entries)
+
     def _shows_history(self, entity_id: str) -> bool:
         return not ui.CLASSIC and any(
             b.get('entity_id') == entity_id and b.get('display_style') == 'history'
@@ -1569,6 +1592,8 @@ class PrismDesktopApp(QObject):
                 fetched = self._forecast_times.get(entity_id)
                 if fetched is None or time.monotonic() - fetched > FORECAST_MAX_AGE:
                     _create_task_safe(self._fetch_forecast(entity_id))
+            elif entity_id.startswith('calendar.') and not ui.CLASSIC:
+                self.on_calendar_events_requested(entity_id, changed=live)
             elif entity_id.startswith('sensor.'):
                 fetched = self._history_times.get(entity_id)
                 old = fetched is None or time.monotonic() - fetched > HISTORY_MAX_AGE

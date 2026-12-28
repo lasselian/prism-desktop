@@ -44,7 +44,7 @@ from ui.widgets.dashboard_button_painter import (
 )
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager, tile_tone
 from ui.visuals.weather_sky import SKIES
-from ui.widgets import tile_text
+from ui.widgets import calendar_text, tile_text
 import math
 import re
 import time
@@ -92,6 +92,7 @@ _OVERLAY_REQUESTS = {
     'climate': ('climate_requested', False),
     'input_number': ('number_requested', False),
     'weather': ('weather_requested', False),
+    'calendar': ('calendar_requested', False),
     'camera': ('camera_requested', True),
     '3d_printer': ('printer_requested', True),
     'lawn_mower': ('mower_requested', False),
@@ -146,6 +147,7 @@ class _NameLabel(QLabel):
         painter = QPainter(self)
         painter.setFont(self.font())
         painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)  # that of the text
         align = QStyle.visualAlignment(self.layoutDirection(), self.alignment()) & Qt.AlignmentFlag.AlignHorizontal_Mask
         lines, height = self.text().split('\n'), self._line_height()
         top = (self.height() - 2 - height * len(lines)) // 2
@@ -291,6 +293,7 @@ class DashboardButton(QFrame):
     climate_requested = pyqtSignal(int, QRect)  # slot, geometry
     number_requested = pyqtSignal(int, QRect)  # slot, geometry
     weather_requested = pyqtSignal(int, QRect)  # slot, geometry
+    calendar_requested = pyqtSignal(int, QRect)  # slot, geometry
     printer_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
     camera_requested = pyqtSignal(int, QRect, dict)  # slot, geometry, config
     pip_requested = pyqtSignal(str, str)  # camera entity_id, title
@@ -830,6 +833,9 @@ class DashboardButton(QFrame):
             return str(printer_values(self))
         if btn_type == 'sun':
             return self.sun_state, self._sun_countdown()
+        if btn_type == 'calendar':
+            now = calendar_text.local_now()
+            return now.day, calendar_text.tile_text(self.coming_events, now), self._day_line(now)
         return (
             tile_text.percent(btn_type, self._attributes),
             self._attributes.get('battery_level'),
@@ -866,6 +872,15 @@ class DashboardButton(QFrame):
             return []  # of a new sensor there is only a stub to see
         return [*hours] if counted else [*hours, self._reading]
 
+    @property
+    def coming_events(self) -> list | None:
+        """The coming events of this tile's calendar; None while they aren't known."""
+        return getattr(self.window(), '_events', {}).get(self.config.get('entity_id'))
+
+    def _day_line(self, now) -> tuple | None:
+        wanted = self.config.get('day_line') and self.span_x >= 2 and self.coming_events is not None
+        return calendar_text.day_line(self.coming_events, now) if wanted else None
+
     def _set_stretches(self, top: int, middle: int, bottom: int):
         """The space above the icon or value, between it and the name, and below everything."""
         for index, stretch in ((0, top), (2, middle), (5, bottom)):
@@ -888,6 +903,8 @@ class DashboardButton(QFrame):
         self.readings = ()  # (icon, text) pairs in the corner across from the icon
         self.dial = None  # (how far it is filled, dots on it): in the corner across from the icon
         self.edge = None  # 0 to 1: along the tile's edge
+        self.day_line = None  # (now, today's events) as parts of the day
+        self.date = ''  # today's, on the calendar icon
         self.headline = ('', 0)  # (text, pixels): the value in large type, above the name
         self._set_margins(8, 8, 8, 8)
         self.layout().setSpacing(4)
@@ -1100,6 +1117,21 @@ class DashboardButton(QFrame):
             self.readings = tile_text.weather_readings(attrs)
         self._show_tile('weather', icon, state, headline=headline)
 
+    def _update_calendar_view(self):
+        """What comes next, or what is happening now, with its time in large type on two rows."""
+        now = calendar_text.local_now()
+        text = calendar_text.tile_text(self.coming_events, now)
+        self.day_line = self._day_line(now)
+        icon = self._icon_or(Icons.CALENDAR)
+        self.date = str(now.day) if icon == Icons.CALENDAR else ''
+        big, name, after = text.large
+        if self.large:
+            self._show_tile('calendar', icon, after, name=name or None, max_lines=2, headline=(big,))
+        elif self.span_y >= 2 and tile_text.fit_large((big,), self.width_for_text, 28)[0]:
+            self._show_tile('calendar', icon, text.short if text.is_on else name, headline=(big,))
+        else:
+            self._show_tile('calendar', icon, text.short if self.span_x == 1 else text.long)
+
     def _update_widget_view(self):
         """Update generic sensor widget."""
         num, _unit, formatted = _parse_sensor_value(self._value, self.config.get('precision', 1))
@@ -1274,6 +1306,7 @@ class DashboardButton(QFrame):
 
     _VIEW_UPDATERS = {
         'weather': _update_weather_view,
+        'calendar': _update_calendar_view,
         'widget': _update_widget_view,
         'climate': _update_climate_view,
         'curtain': _update_curtain_view,
@@ -1445,6 +1478,14 @@ class DashboardButton(QFrame):
     def _apply_weather_state(self, state: dict, attributes: dict):
         self.set_weather_state(state)  # needs the full object for the forecast attributes
 
+    def _apply_calendar_state(self, state: dict, attributes: dict):
+        self.refresh_calendar()  # Home Assistant's state is also "on" during an event of whole days
+
+    def refresh_calendar(self):
+        """After new events, and as time passes."""
+        is_on = calendar_text.tile_text(self.coming_events, calendar_text.local_now()).is_on
+        self.set_state('on' if is_on else 'off')
+
     def _apply_input_number_state(self, state: dict, attributes: dict):
         self._value = state
         self.update_content()
@@ -1473,6 +1514,7 @@ class DashboardButton(QFrame):
         'climate': _apply_climate_state,
         'curtain': _apply_curtain_state,
         'weather': _apply_weather_state,
+        'calendar': _apply_calendar_state,
         'input_number': _apply_input_number_state,
         'media_player': _apply_media_state,
         'sun': _apply_sun_state,
@@ -1626,6 +1668,9 @@ class DashboardButton(QFrame):
         elif btn_type == 'weather':
             self._ignore_release = True
             self.weather_requested.emit(self.slot, rect)
+        elif btn_type == 'calendar':
+            self._ignore_release = True
+            self.calendar_requested.emit(self.slot, rect)
         elif btn_type == 'media_player':
             # Long press on media player -> Volume overlay
             self._ignore_release = True

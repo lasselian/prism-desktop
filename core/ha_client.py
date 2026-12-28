@@ -348,6 +348,23 @@ class HAClient:
             self.logger.error(f"Error fetching weather forecast for {entity_id}: {e}")
             return []
 
+    async def get_calendar_events(self, entity_id: str, start: datetime, end: datetime) -> Optional[list]:
+        """The events between two times that have a time zone. None if they couldn't be fetched, [] if there are none."""
+        try:
+            session = self._get_session()
+            payload = {"entity_id": entity_id, "start_date_time": start.isoformat(), "end_date_time": end.isoformat()}
+            async with session.post(
+                f"{self.url}/api/services/calendar/get_events?return_response=true", json=payload, timeout=10
+            ) as response:
+                if response.status != 200:
+                    return None
+                data = await response.json()
+                # {"changed_states": [], "service_response": {"calendar.home": {"events": [...]}}}
+                return data["service_response"][entity_id]["events"]
+        except Exception as e:
+            self.logger.error(f"Error fetching events for {entity_id}: {e}")
+            return None
+
     async def call_service(
         self, domain: str, service: str, entity_id: Optional[str] = None, data: Optional[dict] = None
     ) -> bool | None:

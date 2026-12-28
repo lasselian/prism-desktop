@@ -179,6 +179,7 @@ def test_click_empty_button_emits_empty_config(make, qtbot):
     [
         ('climate', 'climate_requested'),
         ('weather', 'weather_requested'),
+        ('calendar', 'calendar_requested'),
         ('lawn_mower', 'mower_requested'),
         ('vacuum', 'vacuum_requested'),
         ('alarm_control_panel', 'alarm_requested'),

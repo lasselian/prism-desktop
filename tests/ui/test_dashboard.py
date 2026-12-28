@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timedelta
 
 import pytest
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRect
@@ -10,6 +11,8 @@ from core.localization_manager import current_language, t
 from ui.constants import calculate_width
 from ui.dashboard import Dashboard
 from ui.theme_manager import ThemeManager
+from ui.utils.wayland_stage import WaylandStageWindow
+from ui.widgets import calendar_text, tile_text
 
 BUTTONS = [
     {'type': 'switch', 'entity_id': 'light.kitchen', 'label': 'Kitchen', 'row': 0, 'col': 0},
@@ -1051,6 +1054,7 @@ def shown_on(tile):
         {'type': 'media_player'},
         {'type': 'climate'},
         {'type': 'weather'},
+        {'type': 'calendar'},
         {'type': 'camera'},
         {'type': 'sun'},
         {'type': 'lock'},
@@ -1235,3 +1239,118 @@ def test_page_keys_and_escape(dash, monkeypatch):
     assert dash._current_page == 0
     press(Qt.Key.Key_Escape)
     assert dash._current_view != 'settings' and closed == []
+
+
+# --- calendar tiles ---
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock that the calendar tiles read, at noon."""
+    now = [datetime(2026, 12, 28, 12).astimezone()]
+    monkeypatch.setattr(calendar_text, 'local_now', lambda: now[0])
+    for module in (tile_text, calendar_text):
+        monkeypatch.setattr(module, 'clock', lambda local: local.strftime('%H:%M'))
+    return now
+
+
+def event(title, start, hours, day=28):
+    start = datetime(2026, 12, day, start).astimezone()
+    return {'summary': title, 'start': start.isoformat(), 'end': (start + timedelta(hours=hours)).isoformat()}
+
+
+def calendar(make_dashboard, *events, **extra):
+    config = {'type': 'calendar', 'entity_id': 'calendar.x', 'label': 'Family', 'row': 0, 'col': 0, **extra}
+    d = make_dashboard([config])
+    d.update_entity_state('calendar.x', {'state': 'on', 'attributes': {}})  # as it also is on a day off
+    if events:
+        d.set_events('calendar.x', events)
+    return d, by_entity(d, 'calendar.x')
+
+
+def says(tile):
+    assert not tile.grab().isNull()
+    return tile.headline[0], tile.name_label.text(), '' if tile.state_label.isHidden() else tile.state_label.text()
+
+
+@pytest.mark.parametrize(
+    "span,before,during",
+    [
+        ((1, 1), ('', 'Family', '14:00'), ('', 'Family', 'Until 15:00')),
+        ((2, 1), ('', 'Family', '14:00 Dentist'), ('', 'Family', 'Dentist until 15:00')),
+        ((1, 2), ('14:00', 'Family', 'Dentist'), ('Now', 'Family', 'Until 15:00')),
+        ((2, 2), ('14:00', 'Dentist', 'Then 18:00 Dinner'), ('Now', 'Dentist', 'Until 15:00')),
+    ],
+)
+def test_calendar_tile_at_every_size(make_dashboard, clock, span, before, during):
+    d, tile = calendar(make_dashboard, event('Dentist', 14, 1), event('Dinner', 18, 2), span_x=span[0], span_y=span[1])
+    assert says(tile) == before and tile._state == 'off' and tile.date == '28'
+    clock[0] += timedelta(hours=2)
+    d._on_minute()
+    assert says(tile) == during and tile._state == 'on'
+    clock[0] += timedelta(hours=12)  # a new day
+    d._on_minute()
+    assert tile._state == 'off' and tile.date == '29'
+
+
+def test_calendar_tile_keeps_its_events_when_new_ones_cannot_be_had(make_dashboard, clock):
+    d, tile = calendar(make_dashboard)
+    d.set_events('calendar.x', None)
+    assert says(tile)[2] == '--'
+    d.set_events('calendar.x', [event('Dentist', 14, 1)])
+    d.set_events('calendar.x', None)
+    assert says(tile)[2] == '14:00'
+    d.set_events('calendar.x', [])
+    assert says(tile)[2] == 'Free'
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_calendar_tile_stays_offline_as_time_passes(make_dashboard, clock, lost):
+    d, tile = calendar(make_dashboard, event('Dentist', 14, 1))
+    if lost:
+        d.set_connection_lost(True)
+    else:
+        d.update_entity_state('calendar.x', {'state': 'unavailable', 'attributes': {}})
+    clock[0] += timedelta(hours=2)
+    d._on_minute()
+    d.set_events('calendar.x', [event('Dentist', 14, 1)])
+    assert says(tile)[2] == 'Offline' and tile.date == '' and 'background: transparent' in tile.styleSheet()
+
+
+def test_calendar_tile_finds_its_events_in_the_window_that_hosts_the_dashboard(make_dashboard, clock, qtbot):
+    d, tile = calendar(make_dashboard, event('Dentist', 14, 1))
+    stage = WaylandStageWindow(d)  # as with frosted glass on Wayland
+    qtbot.addWidget(stage)
+    d._on_minute()
+    assert tile.window() is stage and says(tile)[2] == '14:00'
+
+
+def test_day_line_is_for_wide_tiles_that_ask_for_it(make_dashboard, clock):
+    for extra, shown in (({}, False), ({'day_line': True}, False), ({'day_line': True, 'span_x': 2}, True)):
+        _, tile = calendar(make_dashboard, event('Dentist', 18, 3), **extra)
+        assert (tile.day_line == (0.5, ((0.75, 0.875),))) is shown and (tile.day_line is None) is not shown
+        assert not tile.grab().isNull()
+
+
+def test_an_icon_of_your_own_has_no_date_on_it(make_dashboard, clock):
+    _, tile = calendar(make_dashboard, event('Dentist', 14, 1), icon='trash-can')
+    assert tile.date == '' and not tile.grab().isNull()
+    d, tile = calendar(make_dashboard, event('Dentist', 14, 1))
+    d.set_connection_lost(True)
+    assert tile.date == '' and says(tile)[2] == 'Offline'
+
+
+def test_calendars_are_looked_at_every_minute_while_the_dashboard_is_shown(make_dashboard, clock):
+    d, _ = calendar(make_dashboard)
+    asked = []
+    d.calendar_events_requested.connect(asked.append)
+    assert not d._minute_timer.isActive()
+    d.show()
+    assert asked == ['calendar.x'] and 0 < d._minute_timer.interval() <= 60_000 and d._minute_timer.isActive()
+    d._minute_timer.timeout.emit()
+    assert len(asked) == 2 and d._minute_timer.isActive()
+    d.set_connection_lost(True)
+    d._on_minute()
+    assert len(asked) == 2
+    d.hide()
+    assert not d._minute_timer.isActive()

@@ -2,7 +2,7 @@ import math
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from PyQt6.QtCore import QLocale, Qt, QRectF, QPointF, QPropertyAnimation
+from PyQt6.QtCore import Qt, QRectF, QPointF, QPropertyAnimation
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -209,12 +209,10 @@ class DashboardButtonPainter:
         elif btn_type in ('switch', 'curtain', 'fan'):
             card = button.card_button_rect()
             _draw_round_buttons(painter, button, () if card.isNull() else (card,), (get_icon('tune-variant'),))
-        elif button.dial is not None:
-            _draw_dial(painter, button, *button.dial)
-        elif button.edge is not None:
-            _draw_edge(painter, button)
-        elif button.day:
-            _draw_day(painter, button)
+        else:
+            _draw_values(painter, button)
+        if button.date:
+            _draw_date(painter, button)
         if button.level is not None and not button.name_label.isHidden():
             _draw_level(painter, button)
         if button.headline[0]:
@@ -656,15 +654,10 @@ def _draw_picture(painter, button):
 
 
 def _draw_level(painter, button):
-    """A slim line: how far a print is, how bright a light is, or a sensor in the "bar" style.
-
-    It is above the text, or beside the icon on a tile of one row, unless there are readings in that corner.
-    """
+    """A slim line: how far a print is, how bright a light is, or a sensor in the "bar" style."""
     fill, track = _drawing_colors(button)
-    height = 4 if button.span_x == 1 or button.span_y == 1 else 5
-    line = QRectF(9, _text_top(button) - height - 1, button.width() - 18, height)
-    if button.span_y == 1 and not button.readings:
-        line = _beside_icon(button, height)
+    line = _slim_line(button)
+    height = line.height()
     path = QPainterPath()
     path.addRoundedRect(line, height / 2, height / 2)
     painter.fillPath(path, track)
@@ -675,6 +668,14 @@ def _draw_level(painter, button):
     path = QPainterPath()
     path.addRoundedRect(done, height / 2, height / 2)
     painter.fillPath(path, fill)
+
+
+def _slim_line(button) -> QRectF:
+    """Above the text, or beside the icon on a tile of one row, unless there are readings in that corner."""
+    height = 4 if button.span_x == 1 or button.span_y == 1 else 5
+    if button.span_y == 1 and not button.readings:
+        return _beside_icon(button, height)
+    return QRectF(9, _text_top(button) - height - 1, button.width() - 18, height)
 
 
 def _text_top(button) -> float:
@@ -1034,7 +1035,7 @@ def sun_clock(when) -> str:
         local = _parse_iso(when).astimezone()
     except (AttributeError, TypeError, ValueError):
         return ''
-    return QLocale.system().toString(local.time(), QLocale.FormatType.ShortFormat)
+    return tile_text.clock(local)
 
 
 def _draw_sun_track(painter, square: QRectF, color: QColor) -> QRectF:
@@ -1121,6 +1122,51 @@ def _draw_edge(painter, button):
     painter.setPen(QPen(fill, 3))
     painter.drawRoundedRect(line, 10.5, 10.5)
     painter.restore()
+
+
+def _draw_values(painter, button):
+    """A sensor's reading in the style chosen for it, a thermostat's dial, or a calendar's day."""
+    if button.dial is not None:
+        _draw_dial(painter, button, *button.dial)
+    elif button.edge is not None:
+        _draw_edge(painter, button)
+    elif button.day:
+        _draw_day(painter, button)
+    elif button.day_line is not None:
+        _draw_day_line(painter, button, *button.day_line)
+
+
+def _draw_day_line(painter, button, now: float, events):
+    """Today from midnight to midnight: a block for each event, and a dot of colour for now."""
+    fill, track = _drawing_colors(button)
+    line = _slim_line(button)
+    painter.setPen(Qt.PenStyle.NoPen)
+
+    def block(start: float, end: float, color: QColor):
+        width = max(line.height() + 2, (end - start) * line.width())  # a short event is still more than a dot
+        x = min(start * line.width(), line.width() - width)
+        x = line.right() - x - width if is_rtl() else line.x() + x
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(x, line.y(), width, line.height()), line.height() / 2, line.height() / 2)
+
+    block(0, 1, track)
+    for start, end in events:
+        block(start, end, _ink(button.state_label))
+    x = 4 + now * (line.width() - 8)
+    painter.setPen(QPen(QColor(0, 0, 0, 90), 1))  # or a white dot can't be seen on a white block
+    painter.setBrush(fill)
+    painter.drawEllipse(QPointF(line.right() - x if is_rtl() else line.x() + x, line.center().y()), 4, 4)
+
+
+def _draw_date(painter, button):
+    """Today's date on the page of the calendar icon."""
+    painter.setFont(tile_text.text_font(9, QFont.Weight.Bold))
+    painter.setPen(_ink(button.value_label))
+    middle = 9 + TILE_ICON * 9 / 24  # the icon is 18 of 24 parts wide, and its page is a little below its middle
+    page = QRectF(
+        button.width() - middle - 10 if is_rtl() else middle - 10, _ICON_Y - 10 + TILE_ICON * 1.5 / 24, 20, 20
+    )
+    painter.drawText(page, Qt.AlignmentFlag.AlignCenter, button.date)
 
 
 def _draw_day(painter, button):

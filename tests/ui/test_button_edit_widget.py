@@ -555,3 +555,13 @@ def test_nothing_stays_hidden_after_the_short_form(make, qtbot, expand_first):
     assert not w.icon_input.isHidden() and not w.custom_shortcut_check.isHidden()
     labels = [w.form.labelForField(x) for x in (w.type_combo, w.entity_combo, w.icon_input)]
     assert not any(label.isHidden() for label in labels)
+
+
+def test_only_a_calendar_has_a_day_line(make, qtbot):
+    w = make({'type': 'calendar', 'entity_id': 'calendar.home'})
+    assert not w.day_line_toggle.isHidden() and saved_of(w, qtbot)['day_line'] is False
+    w.day_line_toggle.click()
+    cfg = saved_of(w, qtbot)
+    assert cfg['day_line'] is True and make(cfg).day_line_toggle.isChecked()
+    w = make({'type': 'switch', 'entity_id': 'light.kitchen'})
+    assert w.day_line_toggle.isHidden() and 'day_line' not in saved_of(w, qtbot)

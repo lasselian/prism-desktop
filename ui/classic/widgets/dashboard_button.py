@@ -1366,7 +1366,12 @@ class DashboardButton(QFrame):
         if self._show_dimming:
             self.update_style()
 
+    def _apply_calendar_state(self, state: dict, attributes: dict):
+        """Never coloured: Home Assistant's state is also "on" during events of whole days."""
+        self.set_state('off')
+
     _STATE_APPLIERS = {
+        'calendar': _apply_calendar_state,
         'widget': _apply_widget_state,
         'climate': _apply_climate_state,
         'curtain': _apply_curtain_state,

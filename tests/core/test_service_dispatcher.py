@@ -75,6 +75,13 @@ async def test_click_without_entity_id_does_nothing(dispatcher, ha):
     ha.call_service.assert_not_awaited()
 
 
+async def test_a_calendar_is_never_switched(dispatcher, ha):
+    config = {"type": "calendar", "entity_id": "calendar.home"}
+    assert await dispatcher.handle_button_click(config) is None  # False would tell the user that it failed
+    assert await dispatcher.handle_button_click({**config, "skip_debounce": True}) is None
+    ha.call_service.assert_not_awaited()
+
+
 async def test_script_with_variables_calls_script_by_name(dispatcher, ha):
     await dispatcher.handle_button_click(
         {"type": "script", "entity_id": "script.movie_night", "script_variables": {"level": 3}}

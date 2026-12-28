@@ -7,9 +7,11 @@ from PyQt6.QtGui import QColor, QMouseEvent, QPixmap, QWheelEvent
 from core.localization_manager import init_localization
 from ui import motion
 from ui.visuals.dashboard_effects import BORDER_EFFECTS
+from ui.widgets import calendar_text
 from ui.widgets import overlays as ov
 from ui.widgets.overlays import (
     BaseOverlay,
+    CalendarOverlay,
     DimmerOverlay,
     NumberOverlay,
     ClimateOverlay,
@@ -916,6 +918,33 @@ def test_weather_close_button(qtbot):
     o = add(qtbot, WeatherOverlay())
     o.start_morph(START, TARGET, {'state': 'cloudy', 'attributes': {}}, [], "Home")
     settle(qtbot, o)
+    with qtbot.waitSignal(o.finished, timeout=5000):
+        click(qtbot, o, o._btn_close)
+
+
+def test_calendar_card_scrolls_through_its_days(qtbot):
+    def wheel(steps):
+        at = QPointF(o.rect().center())
+        buttons, keys = Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier
+        phase = Qt.ScrollPhase.NoScrollPhase
+        o.wheelEvent(QWheelEvent(at, at, QPoint(), QPoint(0, 120 * steps), buttons, keys, phase, False))
+        qtbot.wait(100)
+        assert not o.grab().isNull()
+
+    today = calendar_text.local_now().date()
+    days = [today + timedelta(days=i) for i in range(10)]
+    days = [{'summary': 'Day', 'start': str(day), 'end': str(day + timedelta(days=1))} for day in days]
+    o = add(qtbot, CalendarOverlay())
+    o.start_morph(START, TARGET, calendar_text.parse_events(days), 'Family', QColor('#0078d4'), QColor('#2d2d2d'))
+    settle(qtbot, o)
+    wheel(-50)
+    assert o._scroll == o._scroll_end > 0
+    wheel(50)
+    assert o._scroll == 0
+    for events in ([], None):  # nothing planned, and not known
+        wheel(-50)
+        o.set_events(events)
+        assert not o.grab().isNull()
     with qtbot.waitSignal(o.finished, timeout=5000):
         click(qtbot, o, o._btn_close)
 

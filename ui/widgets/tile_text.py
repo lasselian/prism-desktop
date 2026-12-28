@@ -112,13 +112,25 @@ class Day:
     is_today: bool
 
 
+def app_locale() -> QLocale:
+    """For names of days and months in the app's language. Qt has Serbian in Cyrillic; the app's is in Latin letters."""
+    return QLocale({'sr': 'sr-Latn'}.get(current_language(), current_language()))
+
+
+def clock(local: datetime) -> str:
+    """A time of day, as the computer writes times."""
+    return QLocale.system().toString(local.time(), QLocale.FormatType.ShortFormat)
+
+
+def short_day_name(day: date) -> str:
+    return app_locale().standaloneDayName(day.isoweekday(), QLocale.FormatType.ShortFormat).rstrip('.')
+
+
 def forecast_days(forecasts, source_unit, unit_preference) -> list[Day]:
     def degrees(value):
         text = format_temperature(value, source_unit, unit_preference, precision=0, fallback='')
         return text.rstrip('CF') if value is not None else ''
 
-    # Qt has Serbian in Cyrillic; the app's is in Latin letters.
-    locale = QLocale({'sr': 'sr-Latn'}.get(current_language(), current_language()))
     days = []
     for entry in forecasts or ():
         try:
@@ -131,7 +143,7 @@ def forecast_days(forecasts, source_unit, unit_preference) -> list[Day]:
         rain = entry.get('precipitation_probability')
         days.append(
             Day(
-                locale.standaloneDayName(day.isoweekday(), QLocale.FormatType.ShortFormat).rstrip('.'),
+                short_day_name(day),
                 entry.get('condition') or '',
                 degrees(entry.get('temperature')),
                 degrees(entry.get('templow')),
@@ -206,10 +218,13 @@ def _climate_state(state_obj: dict, target: str) -> tuple:
     if activity == 'off' or not target:
         return (state_word(state_obj.get('state') or 'off'),)
     key = {'heating': 'heating_to', 'cooling': 'cooling_to'}.get(activity, 'set_to')
-    # The mark in front makes the text run from right to left: it has no letters that would.
-    arrow = '\u200f← ' if is_rtl() else '→ '
-    short = arrow + target if activity != 'on' else target
+    short = arrow_to(target) if activity != 'on' else target
     return t(f'tile_state.{key}', temp=target), short
+
+
+def arrow_to(text: str) -> str:
+    # The mark in front makes the text run from right to left: it has no letters that would.
+    return ('\u200f← ' if is_rtl() else '→ ') + text
 
 
 def weather_readings(attrs: dict) -> list[tuple[str, str]]:

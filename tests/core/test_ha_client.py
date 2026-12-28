@@ -211,6 +211,23 @@ async def test_weather_forecast_failure_returns_empty_list():
     assert await HAClient("http://127.0.0.1:1", "t").get_weather_forecast("weather.x") == []
 
 
+async def test_calendar_events(ha):
+    client, log = ha
+    start = datetime(2026, 12, 28, tzinfo=timezone(timedelta(hours=1)))
+    end = start + timedelta(days=14)
+    assert await client.get_calendar_events("calendar.home", start, end) == [{"summary": "Dentist"}]
+    assert log[0][1].endswith("/calendar/get_events?return_response=true")
+    assert json.loads(log[0][3]) == {
+        "entity_id": "calendar.home",
+        "start_date_time": "2026-12-28T00:00:00+01:00",
+        "end_date_time": "2027-01-11T00:00:00+01:00",
+    }
+    # A calendar without events isn't the same as one that didn't answer.
+    assert await client.get_calendar_events("calendar.empty", start, end) == []
+    assert await client.get_calendar_events("calendar.gone", start, end) is None
+    assert await HAClient("http://127.0.0.1:1", "t").get_calendar_events("calendar.home", start, end) is None
+
+
 async def test_camera_image_bytes(ha):
     client, _ = ha
     assert await client.get_camera_image("camera.door") == b"\xff\xd8jpeg"

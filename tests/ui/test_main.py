@@ -131,6 +131,7 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj._pin_lock = asyncio.Lock()
     obj._media_art_cache = {}
     obj._forecast_times = {}
+    obj._event_times = {}
     obj._history_times = {}
     obj._camera_cache = {}
     obj._image_pic_paths = {}
@@ -611,6 +612,49 @@ async def test_forecast_is_fetched_once_in_a_while(app, monkeypatch, main_mod):
     await change(main_mod.FORECAST_MAX_AGE)
     await change(1)
     assert len(asked) == 3  # so it was asked again at the next change
+
+
+async def test_events_are_fetched_when_old_or_when_the_calendar_changes(app, monkeypatch, main_mod):
+    asked, entries, clock = [], [{'summary': 'Dentist'}], [1_000_000.0]
+
+    async def get_calendar_events(entity_id, start, end):
+        asked.append((entity_id, start, end))
+        return entries
+
+    app.ha_client = SimpleNamespace(get_calendar_events=get_calendar_events)
+    app.dashboard.set_events = lambda entity_id, events: app.dashboard.updates.append((entity_id, events))
+    tasks = []
+    monkeypatch.setattr(main_mod, '_create_task_safe', tasks.append)
+    monkeypatch.setattr(main_mod.time, 'time', lambda: clock[0])
+
+    async def look(after=0, times=1):
+        clock[0] += after
+        for _ in range(times):
+            app.on_calendar_events_requested('calendar.home')
+        while tasks:
+            await tasks.pop()
+        return len(asked)
+
+    assert await look(times=2) == 1  # the dashboard asks more than once as it opens
+    assert app.dashboard.updates == [('calendar.home', entries)]
+    entity_id, start, end = asked[0]
+    assert entity_id == 'calendar.home' and (end - start).days == main_mod.CALENDAR_DAYS
+    assert start.tzinfo and (start.hour, start.minute) == (0, 0)  # events of today that are over are on the day line
+    assert await look(after=main_mod.EVENTS_MAX_AGE - 1) == 1
+    assert await look(after=2) == 2
+    assert await look(after=-3600) == 3  # the clock was set back
+
+    state = {'state': 'on', 'attributes': {}}
+    app.on_state_changed('calendar.home', state, live=False)  # as after connecting: nothing new
+    assert await look() == 3
+    app.on_state_changed('calendar.home', state)
+    assert await look() == 4
+
+    entries = None  # Home Assistant isn't ready
+    assert await look(after=main_mod.EVENTS_MAX_AGE + 1) == 5 and await look(after=60) == 6
+    monkeypatch.setattr(main_mod.ui, 'CLASSIC', True)
+    app.on_state_changed('calendar.home', state)
+    assert not tasks
 
 
 async def _noop():

@@ -323,6 +323,7 @@ _TYPE_ICONS = {
     "curtain": lambda state: Icons.BLINDS_OPEN if state == "open" else Icons.BLINDS,
     "climate": lambda state: _CLIMATE_ICONS.get(state, Icons.THERMOMETER),
     "widget": Icons.GAUGE,
+    "calendar": lambda state: get_icon("calendar-blank"),
     "fan": Icons.FAN,
     "lock": _lock_icon,
     "alarm_control_panel": lambda state: get_icon(_ALARM_ICON_MAP.get(state, "shield-off-outline")),

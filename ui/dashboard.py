@@ -47,6 +47,7 @@ from ui.theme_manager import ThemeManager
 # Cross-platform system font
 from core.utils import SYSTEM_FONT
 from core.localization_manager import t
+from ui.widgets import calendar_text
 from ui.widgets.dashboard_button import DashboardButton, MIME_TYPE
 from ui.widgets.footer_button import FooterButton
 from ui.widgets.page_indicator_button import PageIndicatorButton
@@ -167,6 +168,7 @@ class Dashboard(WindowMoveMixin, QWidget):
     volume_scroll_requested = pyqtSignal(str, float)  # entity_id, new_volume (for scroll wheel)
     media_command_requested = pyqtSignal(int, str)  # slot, command
     weather_forecast_requested = pyqtSignal(str)  # entity_id
+    calendar_events_requested = pyqtSignal(str)  # entity_id
     camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (from a tile)
     detached_camera_pip_requested = pyqtSignal(str, str)  # camera entity_id, title (no tile owns it)
     quick_search_opened = pyqtSignal()  # main refreshes the entity list
@@ -202,6 +204,10 @@ class Dashboard(WindowMoveMixin, QWidget):
         self._entity_states: dict = {}  # Map entity_id -> full state dict
         self._forecasts: dict = {}  # Map weather entity_id -> its daily forecast
         self._histories: dict = {}  # Map sensor entity_id -> HAClient.get_last_day()
+        self._events: dict = {}  # Map calendar entity_id -> its events for the coming two weeks
+        self._minute_timer = QTimer(self)
+        self._minute_timer.setSingleShot(True)
+        self._minute_timer.timeout.connect(self._on_minute)
         self._connection_lost = False
         self._settings_editor_target: tuple | None = None  # (page, row, col) stashed for the editor
 
@@ -838,6 +844,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         button.climate_requested.connect(self._on_climate_requested)
         button.number_requested.connect(self._on_number_requested)
         button.weather_requested.connect(self._on_weather_requested)
+        button.calendar_requested.connect(self._on_calendar_requested)
         button.camera_requested.connect(self._on_camera_requested)
         button.pip_requested.connect(self.camera_pip_requested)
         button.printer_requested.connect(self._on_printer_requested)
@@ -1694,6 +1701,13 @@ class Dashboard(WindowMoveMixin, QWidget):
             self.overlay_manager.start_weather(slot, rect, config, self._forecasts.get(entity_id))
             self.weather_forecast_requested.emit(entity_id)  # the app has the connection to Home Assistant
 
+    def _on_calendar_requested(self, slot: int, rect: QRect):
+        config = self._get_button_config(slot)
+        entity_id = config.get('entity_id')
+        if entity_id:
+            self.overlay_manager.start_calendar(slot, rect, config, self._events.get(entity_id))
+            self.calendar_events_requested.emit(entity_id)
+
     def _on_printer_requested(self, slot: int, rect: QRect, config: dict):
         self.overlay_manager.start_printer(slot, rect, config)
 
@@ -1749,6 +1763,31 @@ class Dashboard(WindowMoveMixin, QWidget):
             return  # a request that failed: keep the last good one
         self._forecasts[entity_id] = forecasts
         self.overlay_manager.update_forecast(entity_id, forecasts)
+
+    def set_events(self, entity_id: str, entries: list | None):
+        """What a calendar has for the coming two weeks. None if that couldn't be fetched: the last answer stays."""
+        if entries is None:
+            return
+        self._events[entity_id] = calendar_text.parse_events(entries)
+        self._redraw_calendars()
+
+    def _redraw_calendars(self):
+        for button in self.buttons:
+            if button.config and button.config.get('type') == 'calendar':
+                button.refresh_calendar()
+        self.overlay_manager.update_calendar(self._events)
+
+    def _refresh_calendars(self):
+        """As time passes: what the tiles say, and new events where the app finds the last ones too old."""
+        self._redraw_calendars()
+        for entity_id in {cfg.get('entity_id') for cfg in self._all_button_configs if cfg.get('type') == 'calendar'}:
+            if entity_id and not self._connection_lost:
+                self.calendar_events_requested.emit(entity_id)
+
+    def _on_minute(self):
+        """With every new minute while the dashboard can be seen."""
+        self._refresh_calendars()
+        self._minute_timer.start(60_000 - int(time.time() * 1000) % 60_000)
 
     def set_history(self, entity_id: str, history: tuple):
         """The last 24 hours of a sensor, for the line on its tile."""
@@ -1821,6 +1860,7 @@ class Dashboard(WindowMoveMixin, QWidget):
             return
 
         self.refresh_tray_anchor(tray_geometry=tray_geometry)
+        self._refresh_calendars()  # before the picture that the Wayland stage fades in
 
         if self._wayland_stage is not None:
             self.anim.stop()
@@ -2130,11 +2170,13 @@ class Dashboard(WindowMoveMixin, QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._on_minute()
         self._sync_wayland_blur()
         self.notice_center.dashboard_shown()
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._minute_timer.stop()
         self.quick_search.close_bar()
         self.notice_center.dashboard_hidden()
 

@@ -427,6 +427,39 @@ def test_weather_card_opens_at_once_and_gets_the_forecast_later(dash, om):
     assert om.weather_overlay._forecasts == days and dash._forecasts['weather.home'] == days
 
 
+def test_calendar_card_follows_its_calendar_only(dash, om, qtbot):
+    b = btn(dash, 'climate.c')
+    om.start_calendar(b.slot, rect_of(dash, 'climate.c'), {'entity_id': 'calendar.home'}, None)
+    card = om.calendar_overlay
+    assert card.isVisible() and card._events is None and card._text == 'Calendar'
+    dash.set_events('calendar.other', [{'summary': 'x', 'start': '2026-12-28', 'end': '2026-12-29'}])
+    assert card._events is None
+    dash.set_events('calendar.home', [])
+    dash.set_events('calendar.home', None)  # a failed request
+    assert card._events == []
+    with qtbot.waitSignal(card.finished, timeout=5000):
+        card.close_morph()
+    assert om._active_calendar_entity is None
+
+
+@pytest.mark.parametrize("rows,row,top,tall", [(1, 0, 0, 1), (2, 0, 0, 2), (2, 1, 0, 2), (4, 0, 0, 3), (4, 3, 1, 3)])
+def test_calendar_card_is_three_rows_tall_where_there_is_room(qtbot, rows, row, top, tall):
+    d = Dashboard({'appearance': {}}, ThemeManager(), None, "1.0", rows=rows, cols=4)
+    qtbot.addWidget(d)
+    tiles = [{'entity_id': f'light.{r}', 'type': 'light', 'row': r, 'col': 3} for r in range(rows)]
+    d.set_buttons([{'entity_id': 'calendar.x', 'type': 'calendar', 'row': row, 'col': 0}, *tiles], {'pages': 1})
+    d.show()
+    om = d.overlay_manager
+    d._on_calendar_requested(btn(d, 'calendar.x').slot, rect_of(d, 'calendar.x'))
+    first, last = (btn(d, f'light.{r}') for r in (top, top + tall - 1))
+    card = om.calendar_overlay._target_geom
+    assert card.top() == first.mapTo(d, QPoint(0, 0)).y()
+    assert card.bottom() == last.mapTo(d, QPoint(0, last.height() - 1)).y()
+    faded = {b.config['entity_id'] for b in om._overlay_state[om.calendar_overlay]['siblings'] if b.config}
+    assert faded >= {f'light.{r}' for r in range(top, top + tall)}
+    om.close_all_overlays()
+
+
 def test_climate_open_and_close_cycle(dash, om, qtbot):
     b = btn(dash, 'climate.c')
     om.start_climate(b.slot, rect_of(dash, 'climate.c'), b.config)

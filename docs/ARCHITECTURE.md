@@ -102,9 +102,9 @@ sequenceDiagram
 `core/service_dispatcher.py`, which picks the service by tile type (toggle,
 `cover.toggle`, `media_player.*`, `script.<name>` with variables, lock with a
 hold-to-unlock rule, …) and calls it through `HAClient.call_service`. Tiles that
-open an overlay (climate, weather, camera, 3D printer, mower, vacuum, alarm)
-emit their own signal instead, and the overlay sends service calls when it is
-used.
+open an overlay (climate, weather, calendar, camera, 3D printer, mower, vacuum,
+alarm) emit their own signal instead, and the overlay sends service calls when
+it is used.
 
 ## Configuration and secrets
 

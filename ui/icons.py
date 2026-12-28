@@ -150,6 +150,8 @@ class Icons:
     # Forbidden / blocked
     FORBIDDEN = "\U000f00ad"  # mdi-block-helper
 
+    CALENDAR = "\U000f00ee"  # mdi-calendar-blank
+
     # Weather
     WEATHER_NIGHT = "\U000f0594"  # mdi-weather-night
     WEATHER_CLOUDY = "\U000f0590"  # mdi-weather-cloudy
@@ -387,5 +389,6 @@ _TYPE_ICONS = {
     "camera": Icons.VIDEO_OFF,
     "input_number": Icons.GAUGE,
     "weather": Icons.WEATHER_CLOUDY,
+    "calendar": Icons.CALENDAR,
     "sun": Icons.WEATHER_SUNNY,  # MDI fallback; the painter draws the real sun tile
 }

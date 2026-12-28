@@ -11,6 +11,7 @@ from ui.widgets.overlays import (
     NumberOverlay,
     PrinterOverlay,
     WeatherOverlay,
+    CalendarOverlay,
     CameraOverlay,
     MowerOverlay,
     VacuumOverlay,
@@ -86,6 +87,10 @@ class OverlayManager(QObject):
         self.weather_overlay.finished.connect(self.on_weather_finished)
         self.weather_overlay.morph_changed.connect(self.on_morph_changed)
 
+        self.calendar_overlay = CalendarOverlay(parent)
+        self.calendar_overlay.finished.connect(self.on_calendar_finished)
+        self.calendar_overlay.morph_changed.connect(self.on_morph_changed)
+
         self.camera_overlay = CameraOverlay(parent)
         self.camera_overlay.finished.connect(self.on_camera_finished)
         self.camera_overlay.morph_changed.connect(self.on_morph_changed)
@@ -121,6 +126,7 @@ class OverlayManager(QObject):
             self.number_overlay: 'on_number_finished',
             self.printer_overlay: 'on_printer_finished',
             self.weather_overlay: 'on_weather_finished',
+            self.calendar_overlay: 'on_calendar_finished',
             self.camera_overlay: 'on_camera_finished',
             self.mower_overlay: 'on_mower_finished',
             self.vacuum_overlay: 'on_vacuum_finished',
@@ -147,6 +153,7 @@ class OverlayManager(QObject):
         self._active_printer_config = None
 
         self._active_weather_entity = None
+        self._active_calendar_entity = None
         self._active_camera_entity = None
         self._active_mower_entity = None
         self._active_vacuum_entity = None
@@ -385,6 +392,7 @@ class OverlayManager(QObject):
         self.number_overlay.set_border_effect(effect)
         self.printer_overlay.set_border_effect(effect)
         self.weather_overlay.set_border_effect(effect)
+        self.calendar_overlay.set_border_effect(effect)
         self.mower_overlay.set_border_effect(effect)
         self.vacuum_overlay.set_border_effect(effect)
         self.alarm_overlay.set_border_effect(effect)
@@ -540,6 +548,7 @@ class OverlayManager(QObject):
             'number': self.number_overlay,
             'printer': self.printer_overlay,
             'weather': self.weather_overlay,
+            'calendar': self.calendar_overlay,
             'camera': self.camera_overlay,
             'mower': self.mower_overlay,
             'vacuum': self.vacuum_overlay,
@@ -1212,6 +1221,50 @@ class OverlayManager(QObject):
     def on_weather_finished(self):
         self._active_weather_entity = None
         self._restore_overlay_state(self.weather_overlay)
+        self.parent_widget.activateWindow()
+        self._check_pending_actions()
+
+    # ==========================
+    # Calendar Logic
+    # ==========================
+
+    def start_calendar(self, slot: int, global_rect: QRect, config: dict, events: list | None):
+        """events: None while they aren't known."""
+        if self._queue_or_start_overlay(self.start_calendar, slot, global_rect, config, events):
+            return
+        entity_id = (config or {}).get('entity_id')
+        source_btn = self._button_at(slot)
+        if not entity_id or not source_btn:
+            return
+        self._active_calendar_entity = entity_id
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
+        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type='calendar')
+        self._grow_to_rows(target_rect, source_btn, 3)
+        self._add_covered_siblings(self.calendar_overlay, source_btn, target_rect)
+        self.calendar_overlay.set_border_effect(self._border_effect)
+        self.calendar_overlay.start_morph(
+            self._local_rect(global_rect),
+            target_rect,
+            events,
+            config.get('label') or t('button_editor.type.calendar'),
+            color=accent_color,
+            base_color=base_color,
+        )
+
+    def _grow_to_rows(self, target_rect: QRect, source_btn, rows: int):
+        """Make target_rect that many rows tall, or as many as the dashboard has. It moves up where it has to."""
+        there_are, row = self.parent_widget._rows, source_btn.slot // self.parent_widget._cols
+        rows, pitch = min(rows, there_are), BUTTON_HEIGHT + BUTTON_SPACING
+        target_rect.setHeight(max(target_rect.height(), rows * pitch - BUTTON_SPACING))
+        target_rect.translate(0, -pitch * max(0, row + rows - there_are))
+
+    def update_calendar(self, events: dict):
+        if self._active_calendar_entity:
+            self.calendar_overlay.set_events(events.get(self._active_calendar_entity))
+
+    def on_calendar_finished(self):
+        self._active_calendar_entity = None
+        self._restore_overlay_state(self.calendar_overlay)
         self.parent_widget.activateWindow()
         self._check_pending_actions()
 

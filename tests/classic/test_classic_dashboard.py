@@ -14,6 +14,7 @@ from core.localization_manager import init_localization
 from ui import motion
 from ui.button_edit_widget import ButtonEditWidget
 from ui.dashboard import Dashboard
+from ui.icons import get_icon
 from ui.notifications import notify_new_design
 from ui.settings_widget import SettingsWidget
 from ui.theme_manager import ThemeManager
@@ -187,9 +188,18 @@ def test_the_offer_moves_once_and_not_without_animations(dash, offer, monkeypatc
     assert pill._show_time.currentValue() == 1.0 and pill._show_time.state() == QTimeLine.State.NotRunning
 
 
+def test_a_calendar_is_an_icon_and_a_name(qtbot):
+    b = DashboardButton(0, {'type': 'calendar', 'entity_id': 'calendar.x', 'label': 'Family'})
+    qtbot.addWidget(b)
+    b.apply_ha_state({'state': 'on', 'attributes': {}})  # as it also is during events of whole days
+    assert b.value_label.text() == get_icon('calendar-blank') and b._state == 'off'
+    assert b.name_label.text().lower() == 'family' and not b.grab().isNull()
+
+
 def test_everything_the_app_uses_is_there(dash):
     """main.py is shared, so something new in the dashboard, its settings or the tray must also be in Classic."""
     dash._init_settings_widget({'appearance': {}})
+    only_new = {'set_history', 'calendar_events_requested', 'set_events'}  # for tiles that Classic doesn't have
     source = (Path(__file__).resolve().parents[2] / 'main.py').read_text(encoding='utf-8')
     for pattern, target in (
         (r'(?:self\.dashboard|\bdash)\.(\w+)', dash),
@@ -198,7 +208,7 @@ def test_everything_the_app_uses_is_there(dash):
         (r'\.assist_overlay\.(\w+)', dash.assist_overlay),
         (r'tray_manager\.signals\.(\w+)', TraySignals()),
     ):
-        used = set(re.findall(pattern, source)) - {'set_history'}  # only for a display style Classic doesn't have
+        used = set(re.findall(pattern, source)) - only_new
         assert not [name for name in used if not hasattr(target, name)], pattern
 
 

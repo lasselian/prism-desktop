@@ -31,7 +31,7 @@ from ui import motion
 from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
 from ui.visuals.background_generator import BackgroundGenerator
 from ui.visuals.dashboard_effects import draw_border
-from ui.widgets import tile_text
+from ui.widgets import calendar_text, tile_text
 from ui.widgets.dashboard_button_painter import (
     DashboardButtonPainter,
     cover_crop,
@@ -256,6 +256,10 @@ class CardOverlay(SliderMotion, BaseOverlay):
         self._press_scale = 1.0
         self._press_anim = QPropertyAnimation(self, b"press_scale_prop")
         self._press_anim.finished.connect(self._on_press_anim_finished)
+        self._scroll = 0.0
+        self._scroll_to = 0.0
+        self._scroll_end = 0
+        self._scroll_anim = QPropertyAnimation(self, b"scroll")
         self._init_sliders()
 
     # ── Mouse ──
@@ -287,6 +291,23 @@ class CardOverlay(SliderMotion, BaseOverlay):
         self._press_anim.setStartValue(1.0)
         self._press_anim.setEndValue(self.PRESS_SCALE)
         self._press_anim.start()
+
+    # A list that is longer than the card
+
+    def get_scroll(self):
+        return self._scroll
+
+    def set_scroll(self, v):
+        self._scroll = v
+        self.update()
+
+    scroll = pyqtProperty(float, get_scroll, set_scroll)
+
+    def _scroll_by(self, event, step: float):
+        """One step for each notch of the wheel."""
+        to = self._scroll_to - event.angleDelta().y() / 120 * step
+        self._scroll_to = max(0, min(self._scroll_end, to))
+        self._animate(self._scroll_anim, self._scroll, self._scroll_to, motion.CHANGE)
 
     @contextmanager
     def _press_feedback(self, painter: QPainter, btn_rect: QRect):
@@ -837,10 +858,7 @@ class SpeakerOverlay(DimmerOverlay):
         self._timer.timeout.connect(self._tick)
         self._buttons = []  # (rect, what a click on it does)
         self._choosing = False  # a source, instead of the controls
-        self._scroll = 0.0
         self._scroll_to = None  # None: to the source it plays now
-        self._scroll_end = 0
-        self._scroll_anim = QPropertyAnimation(self, b"scroll")
 
     def _clear_rects(self):
         super()._clear_rects()
@@ -936,15 +954,6 @@ class SpeakerOverlay(DimmerOverlay):
         super().showEvent(event)
         self._run_timer()
 
-    def get_scroll(self):
-        return self._scroll
-
-    def set_scroll(self, v):
-        self._scroll = v
-        self.update()
-
-    scroll = pyqtProperty(float, get_scroll, set_scroll)
-
     # ── Mouse ──
 
     def _on_press(self, pos: QPoint):
@@ -968,9 +977,7 @@ class SpeakerOverlay(DimmerOverlay):
 
     def wheelEvent(self, event):
         if self._choosing and self._scroll_to is not None:
-            to = self._scroll_to - event.angleDelta().y() / 120 * self.ROW
-            self._scroll_to = max(0, min(self._scroll_end, to))
-            self._animate(self._scroll_anim, self._scroll, self._scroll_to, motion.CHANGE)
+            self._scroll_by(event, self.ROW)
         event.accept()
 
     def go_back(self):
@@ -1793,6 +1800,86 @@ class WeatherOverlay(CardOverlay):
             painter.setPen(self._muted())
             painter.drawText(area, Qt.AlignmentFlag.AlignCenter, t('overlay.weather.no_forecast'))
         painter.end()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class CalendarOverlay(CardOverlay):
+    """The coming two weeks of a calendar, day by day."""
+
+    HEADING, BLOCK, GAP = 22, 30, 5
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ''
+        self._events = None  # None while they aren't known
+
+    def set_events(self, events: list | None):
+        self._events = events
+        self.update()
+
+    def start_morph(
+        self, start_geo: QRect, target_geo: QRect, events: list | None, text: str, color: QColor, base_color: QColor
+    ):
+        self._events, self._text = events, text
+        self._color, self._base_color = color, base_color
+        self._scroll_anim.stop()
+        self._scroll = self._scroll_to = 0.0
+        self._start_morph_animations(start_geo, target_geo)
+
+    def wheelEvent(self, event):
+        self._scroll_by(event, self.BLOCK + self.GAP)
+        event.accept()
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        now = calendar_text.local_now()
+        date = (calendar_text.full_date(now),)
+        self._draw_header(painter, str(now.day), self._text, date, icon_font=tile_text.text_font(16, _BOLD))
+        days = calendar_text.agenda(self._events or [], now)
+        if days:
+            self._draw_days(painter, days)
+        else:
+            painter.setFont(tile_text.text_font(13))
+            painter.setPen(self._muted())
+            nothing = '--' if self._events is None else t('calendar.nothing')
+            area = self.rect().adjusted(MARGIN, HEADER_BOTTOM, -MARGIN, -MARGIN)
+            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, nothing)
+        painter.end()
+
+    def _draw_days(self, painter, days):
+        """A list that scrolls with the wheel, down to the card's edge: what is cut off there shows that there is more."""
+        top, width = HEADER_BOTTOM + 2, self.width() - 2 * MARGIN
+        blocks = sum(len(events) for _, events in days)
+        used = len(days) * self.HEADING + blocks * (self.BLOCK + self.GAP) + MARGIN - self.GAP
+        self._scroll_end = max(0, used - (self.height() - top))
+        y = top - min(self._scroll, self._scroll_end)
+        painter.save()
+        painter.setClipRect(QRect(0, top, self.width(), self.height() - top - 1))
+        for name, events in days:
+            self._draw_text(painter, self._place(MARGIN, y, width, 20), name, 12, self._muted(), _BOLD)
+            y += self.HEADING
+            for title, when in events:
+                if top - self.BLOCK < y < self.height():
+                    self._draw_event(painter, y, width, title, when)
+                y += self.BLOCK + self.GAP
+        painter.restore()
+
+    def _draw_event(self, painter, y: float, width: int, title: str, when: str):
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(self._place(MARGIN, y, width, self.BLOCK)), 8, 8)
+        painter.fillPath(shape, self._button_colors(None)[0])
+        edge = QPainterPath()
+        edge.addRect(QRectF(self._place(MARGIN, y, 4, self.BLOCK)))
+        painter.fillPath(shape.intersected(edge), self._color)
+        taken = QFontMetrics(tile_text.text_font(13)).horizontalAdvance(when) + 2
+        after = self._place(self.width() - MARGIN - 10 - taken, y, taken, self.BLOCK)
+        self._draw_text(painter, after, when, 13, self._muted())
+        name = self._place(MARGIN + 14, y, width - 14 - 10 - taken - 10, self.BLOCK)
+        self._draw_text(painter, name, title, 13, self._fg_color(), _BOLD)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

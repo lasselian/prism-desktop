@@ -137,7 +137,12 @@ def _scene(config: dict, entity_id: str) -> ServiceCall:
     return 'scene', 'turn_on', entity_id, {}
 
 
+def _nothing(config: dict, entity_id: str) -> None:
+    """There is nothing to do with it; its tile opens a card."""
+
+
 _STATIC_HANDLERS = {
+    'calendar': _nothing,
     'curtain': _curtain,
     'media_player': _media_player,
     'script': _script,
