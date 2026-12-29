@@ -136,6 +136,7 @@ def app(main_mod, qapp, tmp_path, monkeypatch):
     obj._image_pic_paths = {}
     obj._welcome_banner = None
     obj._sign_in_task = None
+    obj._leaving = False
     obj._assist_opened_dashboard = True
     obj.camera_pip = FakePip()
     obj._available_entities = []

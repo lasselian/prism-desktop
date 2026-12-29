@@ -10,7 +10,7 @@ import uuid
 import logging
 import aiohttp
 import psutil
-from typing import Optional
+from typing import Callable, Optional
 
 from core.build_info import APP_VERSION
 from services import system_sensors
@@ -266,10 +266,12 @@ async def fire_notification_action_event(ha_url: str, webhook_id: str, event_dat
         return False
 
 
-async def register_sensors(ha_url: str, webhook_id: str) -> None:
+async def register_sensors(ha_url: str, webhook_id: str, current_states: Optional[Callable[[], dict]] = None) -> None:
     """
     Register all sensors in SENSORS with the HA mobile app webhook.
-    Idempotent — HA accepts re-registration silently.
+    HA accepts re-registration, but it takes the state sent with it:
+    `current_states` returns {unique_id: value} for whatever must not fall back to
+    its default. It is called right before each request, as a state can change meanwhile.
     """
     url = ha_url.rstrip("/") + f"/api/webhook/{webhook_id}"
     # Hardware/OS-dependent sensors are only registered if this machine can read
@@ -281,11 +283,14 @@ async def register_sensors(ha_url: str, webhook_id: str) -> None:
         async with aiohttp.ClientSession() as session:
             for sensor in SENSORS:
                 uid = sensor["unique_id"]
+                states = current_states() if current_states else {}
                 if uid in system_sensors.COLLECTORS:
                     if uid not in probed:
                         logger.info(f"[MobileApp] Sensor '{uid}' not available on this machine — skipping")
                         continue
                     sensor = {**sensor, "state": probed[uid]}
+                if uid in states:
+                    sensor = {**sensor, "state": states[uid]}
                 payload = {"type": "register_sensor", "data": sensor}
                 async with session.post(url, json=payload, timeout=10) as resp:
                     if resp.status in (200, 201):
