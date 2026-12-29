@@ -126,6 +126,10 @@ CPU and RAM, battery, disk, idle time, screen lock, microphone and camera in use
 and optionally location. Sensor updates go to the device's webhook; the fast
 ones (lock, mic, camera) are polled every 10 s but only sent when they change.
 
+`services/session_watcher.py` tells Prism that the PC is about to shut down or
+sleep, so that logged_in follows. The system only waits a few seconds, so that
+push is synchronous.
+
 ## Rendering
 
 Tiles are `QFrame`s styled with generated stylesheets
