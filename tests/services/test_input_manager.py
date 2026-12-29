@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 
@@ -250,6 +252,59 @@ def test_wayland_portal_failure_falls_back_to_pynput(mgr, portal, fake_pynput):
     mgr.update_shortcut({"type": "keyboard", "value": "<ctrl>+a"})
     assert mgr._wayland_shortcut is None
     assert isinstance(mgr._keyboard_listener, fake_pynput.GlobalHotKeys)
+
+
+@pytest.fixture
+def im_without_x(load_service, monkeypatch, qapp):
+    """The module as it loads on a PC whose X server is missing or refuses pynput."""
+    monkeypatch.setitem(sys.modules, "pynput", None)
+    return load_service("input_manager")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a missing pynput is an error elsewhere")
+@pytest.mark.parametrize(
+    "kind, value", [("keyboard", "<ctrl>+a"), ("keyboard", "<ctrl>+<102>"), ("mouse", "Button.x1")]
+)
+def test_without_x_shortcuts_stay_off_instead_of_crashing(im_without_x, kind, value):
+    manager = im_without_x.InputManager()
+    manager.update_shortcut({"type": kind, "value": value})
+    manager.restore_shortcut()
+    manager._check_listener_alive()
+    assert manager._keyboard_listener is None and manager._mouse_listener is None
+    assert not manager._health_timer.isActive() and not im_without_x.CAN_RECORD
+
+    buttons = im_without_x.ButtonShortcutManager()
+    buttons.update_shortcuts([{"custom_shortcut": {"enabled": True, "value": value}}])
+    assert buttons._listener is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a missing pynput is an error elsewhere")
+def test_without_x_the_wayland_portal_still_works(im_without_x, monkeypatch):
+    FakePortal.instances, FakePortal.fail, FakePortal.declined = [], False, False
+    monkeypatch.setattr(im_without_x, "_WAYLAND_PORTAL_AVAILABLE", True)
+    monkeypatch.setattr(im_without_x, "WaylandGlobalShortcut", FakePortal)
+    monkeypatch.setattr(im_without_x, "is_wayland_session", lambda: True)
+    monkeypatch.setattr(im_without_x, "supports_wayland_global_shortcuts", lambda: True)
+    manager = im_without_x.InputManager()
+    manager.update_shortcut({"type": "keyboard", "value": "<ctrl>+a"})
+    assert FakePortal.instances[0].started
+    FakePortal.fail = True
+    manager.update_shortcut({"type": "keyboard", "value": "<ctrl>+a"})
+    assert manager._keyboard_listener is None
+    manager.stop_listening()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="python-xlib is only used on Linux")
+def test_x_login_accepts_an_entry_for_any_host(im):
+    from Xlib import error, xauth
+
+    cookie = b"MIT-MAGIC-COOKIE-1"
+    auth = xauth.Xauthority.__new__(xauth.Xauthority)
+    auth.entries = [(256, b"old-name", b"0", cookie, b"local"), (65535, b"old-name", b"0", cookie, b"wild")]
+    assert auth.get_best_auth(256, b"old-name", 0) == (cookie, b"local")
+    assert auth.get_best_auth(256, b"new-name", 0) == (cookie, b"wild")
+    with pytest.raises(error.XNoAuthError):
+        auth.get_best_auth(256, b"new-name", 1)
 
 
 def test_health_check_restarts_dead_keyboard_listener(mgr, fake_pynput):

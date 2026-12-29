@@ -15,6 +15,7 @@
 
 - Shutting down the PC or putting it to sleep now sets the **Logged In** sensor to `logged-out` in Home Assistant, and waking it sets it back to `logged-in`. Before, only a command sent from Home Assistant did, so the PC showed as logged in while it was off. This needs systemd-logind or elogind on Linux.
 - The **Logged In** sensor no longer goes to `logged-out` and straight back every time Prism reconnects, such as after sleep or a Home Assistant restart, which could set off automations.
+- Prism no longer crashes at start on Linux when the PC's name has changed since you logged in. If the desktop has no X server that Prism can use, it now starts on Wayland alone. Then you can't record shortcuts, and the dashboard may open in the middle of the screen.
 
 ## 2.0
 

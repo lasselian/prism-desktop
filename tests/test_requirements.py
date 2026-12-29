@@ -22,6 +22,7 @@ IMPORT_TO_DIST = {
     "psutil": "psutil",
     "pynput": "pynput",
     "pystray": "pystray",
+    "Xlib": "python-xlib",
     "qasync": "qasync",
     "dbus_next": "dbus-next",
     "secretstorage": "secretstorage",
