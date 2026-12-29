@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PyQt6.QtTest import QTest
 
 from services import mobile_app, session_watcher as ws
 
@@ -85,14 +86,47 @@ def test_native_messages_reach_the_hidden_window():
     assert result.stdout.strip() == "['leaving', 'resumed', 'leaving'] False True", result.stderr
 
 
-def test_leaving_cancels_the_resume_report_and_reports_logged_out(main_mod):
+@pytest.mark.parametrize(("connected", "expected"), [(True, ["cancel", False]), (False, ["cancel"])])
+def test_leaving_reports_logged_out_only_when_connected(main_mod, connected, expected):
+    """Out of reach, the push would only hold up the sleep until it times out."""
     calls = []
     app = SimpleNamespace(
+        _leaving=False,
+        _ws_connected=connected,
         _resume_task=SimpleNamespace(cancel=lambda: calls.append("cancel")),
         _push_sensor_state_sync=calls.append,
     )
     main_mod.PrismDesktopApp._on_pc_leaving(app)
-    assert calls == ["cancel", False]
+    assert calls == expected
+    assert app._leaving is True
+
+
+async def test_logged_in_is_not_sent_until_the_pc_is_back(main_mod, monkeypatch):
+    sent = []
+
+    async def fake_update(url, webhook_id, states):
+        sent.append(states["logged_in"])
+        return True
+
+    monkeypatch.setattr(main_mod, "update_sensor_states", fake_update)
+    monkeypatch.setattr(main_mod.QTimer, "singleShot", lambda ms, fn: None)
+    cls = main_mod.PrismDesktopApp
+    app = SimpleNamespace(
+        config={"mobile_app": {"webhook_id": "wh"}},
+        _ha_url=lambda: "http://ha",
+        _leaving=False,
+        _ws_connected=False,
+        _resume_task=None,
+    )
+    cls._on_pc_leaving(app)
+    assert await cls._push_sensor_state(app, True) is True
+    await cls._push_sensor_state(app, False)
+    assert sent == ["logged-out"]
+    assert cls._logged_in_state(app) == {}
+    cls._on_pc_resumed(app)
+    await cls._push_sensor_state(app, True)
+    assert sent == ["logged-out", "logged-in"]
+    assert cls._logged_in_state(app) == {"logged_in": "logged-in"}
 
 
 async def test_resume_report_retries_until_it_gets_through(main_mod, monkeypatch):
@@ -107,18 +141,25 @@ async def test_resume_report_retries_until_it_gets_through(main_mod, monkeypatch
     assert pushed == [True, True, True]
 
 
-@pytest.mark.parametrize(("send_logged_in", "states"), [(True, {"logged_in": "logged-in"}), (False, {})])
-async def test_reconnect_registers_logged_in_with_its_real_state(main_mod, monkeypatch, send_logged_in, states):
+@pytest.mark.parametrize(
+    ("send_logged_in", "leaving", "states"),
+    [(True, False, {"logged_in": "logged-in"}), (True, True, {}), (False, False, {})],
+)
+async def test_reconnect_registers_logged_in_with_its_real_state(
+    main_mod, monkeypatch, send_logged_in, leaving, states
+):
     registered, updated = [], []
 
     async def fake_register_app(**_):
         return "wh"
 
-    async def fake_register_sensors(url, webhook_id, initial):
-        registered.append(initial)
+    async def fake_register_sensors(url, webhook_id, current_states):
+        app._leaving = leaving  # the lid closes while Prism registers
+        registered.append(current_states())
 
     async def fake_update(url, webhook_id, new_states):
         updated.append(new_states)
+        return True
 
     async def nothing(**_):
         pass
@@ -133,7 +174,10 @@ async def test_reconnect_registers_logged_in_with_its_real_state(main_mod, monke
         save_config=lambda: None,
         _sync_power_buttons=nothing,
         _start_metrics_loop=lambda: None,
+        _leaving=False,
     )
+    app._logged_in_state = lambda: main_mod.PrismDesktopApp._logged_in_state(app)
+    app._push_sensor_state = lambda value: main_mod.PrismDesktopApp._push_sensor_state(app, value)
     await main_mod.PrismDesktopApp._register_mobile_app(app)
     assert registered == [states]
     assert updated == ([states] if states else [])
@@ -171,7 +215,7 @@ async def test_register_sensors_sends_the_given_state(monkeypatch):
 
     monkeypatch.setattr(mobile_app.aiohttp, "ClientSession", Session)
     monkeypatch.setattr(mobile_app.system_sensors, "collect", lambda ids: {})
-    await mobile_app.register_sensors("http://ha", "wh", {"logged_in": "logged-in"})
+    await mobile_app.register_sensors("http://ha", "wh", lambda: {"logged_in": "logged-in"})
     assert sent["logged_in"] == "logged-in"
     assert sent["cpu_usage"] == 0
 
@@ -215,7 +259,7 @@ async def test_logind_wake_up_reports_and_takes_a_new_lock():
 
 
 def test_mac_notifications(qapp, monkeypatch):
-    observers, later, calls = {}, [], []
+    observers, calls = {}, []
     center = SimpleNamespace(
         addObserverForName_object_queue_usingBlock_=lambda name, obj, queue, block: observers.update({name: block})
     )
@@ -228,16 +272,31 @@ def test_mac_notifications(qapp, monkeypatch):
         NSWorkspaceWillPowerOffNotification="off",
     )
     monkeypatch.setitem(sys.modules, "AppKit", appkit)
-    monkeypatch.setattr(ws.QTimer, "singleShot", lambda ms, fn: later.append((ms, fn)))
-    ws.MacSessionWatcher(lambda: calls.append("leaving"), lambda: calls.append("resumed")).start()
+    watcher = ws.MacSessionWatcher(lambda: calls.append("leaving"), lambda: calls.append("resumed"))
+    watcher.start()
+    timer = watcher._cancelled_timer
     observers["sleep"](None)
     observers["wake"](None)
     observers["off"](None)
     assert calls == ["leaving", "resumed", "leaving"]
     # Still running after a power off means it was cancelled.
-    assert later[0][0] == ws.CANCELLED_SHUTDOWN_GRACE * 1000
-    later[0][1]()
+    assert timer.isActive() and timer.isSingleShot()
+    assert timer.interval() == ws.CANCELLED_SHUTDOWN_GRACE * 1000
+    timer.timeout.emit()
     assert calls[-1] == "resumed"
+
+
+def test_mac_cancelled_shutdown_timer_does_not_outlive_its_shutdown(qapp):
+    calls = []
+    watcher = ws.MacSessionWatcher(lambda: calls.append("leaving"), lambda: calls.append("resumed"))
+    watcher._cancelled_timer.setInterval(300)
+    watcher._power_off()
+    QTest.qWait(200)
+    watcher._power_off()  # a second shutdown before the first timer ran out
+    QTest.qWait(200)
+    assert calls == ["leaving", "leaving"]
+    watcher._sleep()
+    assert not watcher._cancelled_timer.isActive()
 
 
 @pytest.mark.parametrize(

@@ -226,6 +226,7 @@ class PrismDesktopApp(QObject):
         self._ws_task: Optional[asyncio.Task] = None
         self._ws_connected = False
         self._offline_timer = self._make_offline_timer()
+        self._leaving = False  # shutting down or asleep: logged-in must not be sent
 
         # Location reporting (Windows only)
         self._location_task: Optional[asyncio.Task] = None
@@ -1008,11 +1009,16 @@ class PrismDesktopApp(QObject):
 
     def _on_pc_leaving(self):
         """The PC is about to shut down or sleep."""
+        self._leaving = True
         if self._resume_task:
-            self._resume_task.cancel()  # it must not report logged in after this
-        self._push_sensor_state_sync(False)
+            self._resume_task.cancel()
+        # The system waits for this push, so don't try when Home Assistant is out of reach.
+        if self._ws_connected:
+            self._push_sensor_state_sync(False)
 
     def _on_pc_resumed(self):
+        self._leaving = False
+
         def start():
             if self._resume_task:
                 self._resume_task.cancel()
@@ -1814,11 +1820,8 @@ class PrismDesktopApp(QObject):
         if webhook_id:
             # Registering again overwrites each sensor's state in HA, so register
             # logged_in with its real value: this runs on every reconnect.
-            send_logged_in = self.config.get('mobile_app', {}).get('send_logged_in', True)
-            logged_in = {"logged_in": "logged-in"} if send_logged_in else {}
-            await register_sensors(ha_url, webhook_id, logged_in)
-            if logged_in:
-                await update_sensor_states(ha_url, webhook_id, logged_in)
+            await register_sensors(ha_url, webhook_id, self._logged_in_state)
+            await self._push_sensor_state(True)
             # A new registration means a new device and notify service for the buttons.
             await self._sync_power_buttons(refresh=webhook_id != old_webhook_id)
 
@@ -1839,11 +1842,19 @@ class PrismDesktopApp(QObject):
             except Exception as e:
                 logger.warning(f"[PowerButtons] Sync failed: {type(e).__name__}: {e}")
 
+    def _logged_in_state(self) -> dict:
+        """The state to register logged_in with; empty for its default, logged-out."""
+        if self._leaving or not self.config.get('mobile_app', {}).get('send_logged_in', True):
+            return {}
+        return {"logged_in": "logged-in"}
+
     async def _push_sensor_state(self, value: bool) -> bool:
         """Push the logged_in sensor state to HA. Best-effort — errors are swallowed.
 
         False only if there was something to send and it did not get through.
         """
+        if value and self._leaving:
+            return True  # _on_pc_resumed reports it once the PC is back
         mobile_cfg = self.config.get('mobile_app', {})
         if not mobile_cfg.get('send_logged_in', True):
             return True

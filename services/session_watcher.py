@@ -134,7 +134,9 @@ class LogindSessionWatcher:
                 "delay",
             )
             if reply.unix_fds:
-                self._lock_fds.append(reply.unix_fds[reply.body[0]])
+                fd = reply.unix_fds[reply.body[0]]
+                os.set_inheritable(fd, False)  # or a browser opened by Prism would keep the lock
+                self._lock_fds.append(fd)
             else:
                 reason = reply.body or reply.error_name
                 logger.warning(
@@ -163,6 +165,10 @@ class MacSessionWatcher:
         self._on_leaving = on_leaving
         self._on_resumed = on_resumed
         self._observers = []
+        self._cancelled_timer = QTimer()
+        self._cancelled_timer.setSingleShot(True)
+        self._cancelled_timer.setInterval(CANCELLED_SHUTDOWN_GRACE * 1000)
+        self._cancelled_timer.timeout.connect(self._on_resumed)
 
     def start(self):
         try:
@@ -170,7 +176,7 @@ class MacSessionWatcher:
 
             center = AppKit.NSWorkspace.sharedWorkspace().notificationCenter()
             for name, handler in (
-                (AppKit.NSWorkspaceWillSleepNotification, lambda _: self._on_leaving()),
+                (AppKit.NSWorkspaceWillSleepNotification, lambda _: self._sleep()),
                 (AppKit.NSWorkspaceDidWakeNotification, lambda _: self._on_resumed()),
                 (AppKit.NSWorkspaceWillPowerOffNotification, lambda _: self._power_off()),
             ):
@@ -178,10 +184,14 @@ class MacSessionWatcher:
         except Exception as e:
             logger.warning(f"[Session] Shutdown and sleep will not be reported: {e}")
 
+    def _sleep(self):
+        self._cancelled_timer.stop()  # waking up reports the PC as back
+        self._on_leaving()
+
     def _power_off(self):
         """The user is shutting down or logging out."""
         self._on_leaving()
-        QTimer.singleShot(CANCELLED_SHUTDOWN_GRACE * 1000, self._on_resumed)
+        self._cancelled_timer.start()  # starts over if an earlier shutdown was cancelled
 
 
 def create_session_watcher(on_leaving: Callable[[], None], on_resumed: Callable[[], None]):

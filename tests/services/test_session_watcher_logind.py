@@ -89,6 +89,7 @@ async def test_locks_are_held_until_the_report_and_taken_again_after(bus_address
     try:
         await watcher._connect()
         assert len(watcher._lock_fds) == 2
+        assert not any(os.get_inheritable(fd) for fd in watcher._lock_fds)
         for _, write_end in logind.locks:
             os.close(write_end)  # only the watcher's copies of the locks are left
         assert logind.held(0) and logind.held(1)
