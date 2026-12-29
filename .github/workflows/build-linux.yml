@@ -61,7 +61,8 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         # Under Xvfb: PyInstaller's pynput hook finds pynput's backends by
         # importing them, and the X11 one needs a display. Without one the
-        # hook skips pynput.keyboard._xorg and the AppImage dies at start.
+        # hook skips pynput.keyboard._xorg and the AppImage has no shortcuts
+        # (the smoke test below looks for that).
         run: xvfb-run -a python build_linux.py
 
       - name: Check the glibc it needs
@@ -100,6 +101,10 @@ jobs:
           cat smoke.log
           if [ "$RC" -ne 124 ]; then
             echo "::error::The AppImage exited with code $RC within 20 seconds instead of staying up"
+            exit 1
+          fi
+          if grep -q "No X server to listen on" smoke.log; then
+            echo "::error::pynput does not work in the AppImage, so it has no global shortcuts"
             exit 1
           fi
           echo "Still running after 20 seconds."

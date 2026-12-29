@@ -23,13 +23,14 @@ from services.local_ipc import send_local_command
 # Force XWayland on Wayland sessions — Qt's QWidget.move() is silently ignored
 # under native Wayland, causing the dashboard to appear centered instead of
 # anchored to the system tray corner. The exception is Glass UI on a GNOME that
-# can blur behind windows, which only works on native Wayland. Assigned rather
-# than defaulted: a restart inherits the previous choice. Must be set before
-# QApplication is created.
+# can blur behind windows, which only works on native Wayland. Either one is the
+# other's fallback, so a PC without a usable X server still starts. Assigned
+# rather than defaulted: a restart inherits the previous choice. Must be set
+# before QApplication is created.
 if os.environ.get('XDG_SESSION_TYPE') == 'wayland' and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
     from ui.utils.wayland_blur import should_use_native_wayland
 
-    os.environ['QT_QPA_PLATFORM'] = 'wayland;xcb' if should_use_native_wayland() else 'xcb'
+    os.environ['QT_QPA_PLATFORM'] = 'wayland;xcb' if should_use_native_wayland() else 'xcb;wayland'
 
 # Configure Logging — stdout plus a rotating file next to config.json, so
 # packaged builds (no console) still produce a log users can attach to issues.
@@ -141,7 +142,7 @@ from ui.widgets.dashboard_button import pip_camera_entity
 
 from ui.tray_manager import TrayManager
 from services.notifications import NotificationManager
-from services.input_manager import InputManager, ButtonShortcutManager
+from services.input_manager import CAN_RECORD, InputManager, ButtonShortcutManager
 from services.assist_controller import AssistController
 from services.camera_pip import (
     CAMERA_PIP_COMMANDS,
@@ -585,7 +586,7 @@ class PrismDesktopApp(QObject):
         self.dashboard = Dashboard(
             config=self.config,
             theme_manager=self.theme_manager,
-            input_manager=self.input_manager,
+            input_manager=self.input_manager if CAN_RECORD else None,
             version=DISPLAY_VERSION,
             rows=rows,
             cols=cols,
@@ -623,7 +624,9 @@ class PrismDesktopApp(QObject):
             lambda entity_id, title: self.camera_pip.open(entity_id, title, remote=True)
         )
 
-        self.dashboard._init_settings_widget(self.config, self.input_manager, self.assist_input_manager)
+        # Without a manager the record buttons switch themselves off again.
+        recorders = (self.input_manager, self.assist_input_manager) if CAN_RECORD else (None, None)
+        self.dashboard._init_settings_widget(self.config, *recorders)
         sw = self.dashboard.settings_widget
         sw.shortcut_deleted.connect(self._update_button_shortcuts)
         sw.shortcut_deleted.connect(self.save_config)

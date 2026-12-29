@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+### Fixes
+
+- Prism no longer crashes at start on Linux when the PC's name has changed since you logged in. If the desktop has no X server that Prism can use, it now starts on Wayland alone. Then you can't record shortcuts, and the dashboard may open in the middle of the screen.
+
 ## 2.0
 
 Prism has a new design. Every tile says in plain words what its device is doing, colour shows what is on and what needs attention, and larger tiles make use of their space. You connect to Home Assistant with one button and your browser, and add a tile by searching for the device. The look you know is still there, as **Classic**.

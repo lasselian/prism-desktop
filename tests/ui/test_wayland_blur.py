@@ -221,10 +221,10 @@ print("PLATFORM:" + os.environ.get("QT_QPA_PLATFORM", "<unset>"))
     "session, preset, choice, expected",
     [
         ("wayland", None, "native", "wayland;xcb"),
-        ("wayland", None, "xwayland", "xcb"),
+        ("wayland", None, "xwayland", "xcb;wayland"),
         # A restart inherits the previous run's value, which must not stick.
-        ("wayland", "xcb", "native", "wayland;xcb"),
-        ("wayland", "wayland;xcb", "xwayland", "xcb"),
+        ("wayland", "xcb;wayland", "native", "wayland;xcb"),
+        ("wayland", "wayland;xcb", "xwayland", "xcb;wayland"),
         ("wayland", "offscreen", "native", "offscreen"),
         ("x11", None, "native", "<unset>"),
     ],
