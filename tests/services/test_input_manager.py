@@ -208,10 +208,11 @@ class FakePortal:
     fail = False
     declined = False
 
-    def __init__(self, shortcut, callback):
+    def __init__(self, shortcut, callback, assist_shortcut="", on_assist=None):
         if FakePortal.fail:
             raise RuntimeError("portal setup failed")
         self.shortcut, self.callback = shortcut, callback
+        self.assist_shortcut, self.on_assist = assist_shortcut, on_assist
         self.started = self.stopped = False
         self.alive = True
         FakePortal.instances.append(self)
@@ -245,6 +246,33 @@ def test_wayland_portal_backend_used_when_supported(mgr, portal):
     assert fired == [None]
     mgr.stop_listening()
     assert portal.instances[0].stopped and mgr._wayland_shortcut is None
+
+
+@pytest.mark.parametrize(
+    "config, keys",
+    [({}, ""), ({"type": "keyboard", "value": "<alt>+a"}, "<alt>+a"), ({"type": "mouse", "value": "Button.x1"}, "")],
+)
+def test_wayland_portal_registers_assist_while_it_is_on(mgr, portal, config, keys):
+    opened = collect(mgr.assist_triggered)
+    mgr.assist_shortcut = config
+    mgr.update_shortcut({"type": "keyboard", "value": "<ctrl>+a"})
+    assert mgr.registers_assist() and portal.instances[0].assist_shortcut == keys
+    portal.instances[0].on_assist()
+    assert opened == [None]
+    # Recording a tile's shortcut stops the portal; the next session must have both again.
+    mgr.stop_listening()
+    assert not mgr.registers_assist()
+    mgr.restore_shortcut()
+    assert portal.instances[1].on_assist is not None
+    mgr.assist_shortcut = None
+    mgr.update_shortcut({"type": "keyboard", "value": "<ctrl>+a"})
+    assert portal.instances[2].on_assist is None and not mgr.registers_assist()
+
+
+def test_without_the_portal_assist_keeps_its_own_manager(mgr):
+    mgr.assist_shortcut = {"type": "keyboard", "value": "<alt>+a"}
+    mgr.update_shortcut({"type": "keyboard", "value": "<ctrl>+a"})
+    assert not mgr.registers_assist()
 
 
 def test_wayland_portal_failure_falls_back_to_pynput(mgr, portal, fake_pynput):

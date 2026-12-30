@@ -490,13 +490,9 @@ class PrismDesktopApp(QObject):
 
     def init_shortcuts(self):
         """Initialize global shortcuts."""
-        shortcut_config = self.config.get('shortcut', {'type': 'keyboard', 'value': '<ctrl>+<alt>+h'})
-        self.input_manager.update_shortcut(shortcut_config)
+        self._update_global_shortcuts(self.config.get('shortcut', {'type': 'keyboard', 'value': '<ctrl>+<alt>+h'}))
         self.input_manager.triggered.connect(self._toggle_dashboard)
-
-        assist_enabled = self.config.get('assist', {}).get('enabled', False)
-        assist_shortcut_config = self.config.get('assist_shortcut', {}) if assist_enabled else {}
-        self.assist_input_manager.update_shortcut(assist_shortcut_config)
+        self.input_manager.assist_triggered.connect(self._open_assist)
         self.assist_input_manager.triggered.connect(self._open_assist)
 
         # Pause button shortcuts while either shortcut is being (re)recorded
@@ -507,6 +503,15 @@ class PrismDesktopApp(QObject):
 
         self.button_shortcut_manager.shortcut_triggered.connect(self._on_button_shortcut_triggered)
         self._update_button_shortcuts()
+
+    def _update_global_shortcuts(self, shortcut: dict):
+        """Start listening for the shortcuts that open Prism and Assist."""
+        assist_enabled = self.config.get('assist', {}).get('enabled', False)
+        assist_shortcut = self.config.get('assist_shortcut', {}) if assist_enabled else None
+        self.input_manager.assist_shortcut = assist_shortcut
+        self.input_manager.update_shortcut(shortcut)
+        shared = self.input_manager.registers_assist()
+        self.assist_input_manager.update_shortcut({} if shared else assist_shortcut or {})
 
     def init_local_ipc(self):
         """Listen for local CLI commands such as --toggle."""
@@ -1100,11 +1105,7 @@ class PrismDesktopApp(QObject):
             self.dashboard.refresh_tray_anchor(move_now=True, tray_geometry=self._tray_geometry())
 
     def _apply_shortcut_settings(self):
-        if self.input_manager:
-            self.input_manager.update_shortcut(self.config.get('shortcut', {}))
-        assist_enabled = self.config.get('assist', {}).get('enabled', False)
-        if self.assist_input_manager:
-            self.assist_input_manager.update_shortcut(self.config.get('assist_shortcut', {}) if assist_enabled else {})
+        self._update_global_shortcuts(self.config.get('shortcut', {}))
         self._apply_assist_visibility()
         self._update_button_shortcuts()
 

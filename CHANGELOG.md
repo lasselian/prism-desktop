@@ -5,6 +5,7 @@
 ### Fixes
 
 - Prism no longer crashes at start on Linux when the PC's name has changed since you logged in. If the desktop has no X server that Prism can use, it now starts on Wayland alone. Then you can't record shortcuts, and the dashboard may open in the middle of the screen.
+- The shortcut for Assist now shows up in KDE's shortcut settings on Wayland, where you choose its keys. KDE asks about it once, the first time Prism starts with Assist on.
 
 ## 2.0
 
