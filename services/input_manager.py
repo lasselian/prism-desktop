@@ -130,6 +130,7 @@ class InputManager(QObject):
     """
 
     triggered = pyqtSignal()
+    assist_triggered = pyqtSignal()  # only while registers_assist()
     recorded = pyqtSignal(dict)  # {type: 'keyboard'|'mouse', value: str}
     recording_started = pyqtSignal()
     recording_stopped = pyqtSignal()
@@ -139,6 +140,9 @@ class InputManager(QObject):
         self._keyboard_listener = None
         self._mouse_listener = None
         self._current_shortcut = None
+        # The Assist shortcut's config while Assist is on, else None. Set it before
+        # update_shortcut(): the Wayland portal has to register both at once.
+        self.assist_shortcut = None
         self._is_recording = False
         self._pressed_keys = set()
         self._wayland_shortcut = None
@@ -177,6 +181,10 @@ class InputManager(QObject):
 
         # Start health monitoring
         self._health_timer.start()
+
+    def registers_assist(self) -> bool:
+        """Return whether this manager's portal session has the Assist shortcut too."""
+        return self._wayland_shortcut is not None and self.assist_shortcut is not None
 
     def restore_shortcut(self):
         """Restore the previously configured shortcut listener.
@@ -237,7 +245,13 @@ class InputManager(QObject):
 
         if self._should_use_wayland_portal():
             try:
-                self._wayland_shortcut = WaylandGlobalShortcut(shortcut_str, self._on_trigger)
+                assist = self.assist_shortcut
+                self._wayland_shortcut = WaylandGlobalShortcut(
+                    shortcut_str,
+                    self._on_trigger,
+                    assist.get('value', '') if assist and assist.get('type') == 'keyboard' else '',
+                    None if assist is None else self.assist_triggered.emit,
+                )
                 self._wayland_shortcut.start()
                 logger.info(f"InputManager: Started Wayland portal shortcut registration for '{shortcut_str}'")
                 return

@@ -159,9 +159,10 @@ async def wait_until(condition, timeout=3.0):
 async def start(ws_mod, d):
     started = []
 
-    async def go(portal_kwargs=None, shortcut="<ctrl>+<alt>+h"):
+    async def go(portal_kwargs=None, shortcut="<ctrl>+<alt>+h", assist=None):
         triggered = []
-        shortcut_obj = ws_mod.WaylandGlobalShortcut(shortcut, lambda: triggered.append(1))
+        extra = () if assist is None else (assist, lambda: triggered.append("assist"))
+        shortcut_obj = ws_mod.WaylandGlobalShortcut(shortcut, lambda: triggered.append(1), *extra)
         portal = Portal(d, ws_mod, **(portal_kwargs or {}))
         original = d.FakeBus.__init__
 
@@ -217,6 +218,29 @@ async def test_activation_signal_triggers_callback_only_for_our_session(start, d
     assert triggered == []
     fire("/session/1", ws_mod.SHORTCUT_ID)
     assert triggered == [1]
+
+
+@pytest.mark.parametrize("keys, trigger", [("", None), ("<alt>+a", "ALT+a")])
+async def test_assist_shares_the_session_of_the_main_shortcut(start, d, ws_mod, keys, trigger):
+    shortcut, portal, triggered = await start(assist=keys)
+    await wait_until(lambda: bound(portal) and shortcut._session_handle)
+    binds = [c.body[1] for c in portal.bus.calls if c.member == "BindShortcuts"]
+    assert [[shortcut_id for shortcut_id, _ in bind] for bind in binds] == [
+        [ws_mod.SHORTCUT_ID, ws_mod.ASSIST_SHORTCUT_ID]
+    ]
+    options = binds[0][1][1]
+    assert options["description"].value == "Open Assist"
+    assert (options["preferred_trigger"].value if "preferred_trigger" in options else None) == trigger
+    for shortcut_id in (ws_mod.ASSIST_SHORTCUT_ID, ws_mod.SHORTCUT_ID):
+        portal.bus.deliver(
+            d.Message(
+                message_type=d.MessageType.SIGNAL,
+                interface=ws_mod.GLOBAL_SHORTCUTS_IFACE,
+                member="Activated",
+                body=["/session/1", shortcut_id, 0, {}],
+            )
+        )
+    assert triggered == ["assist", 1]
 
 
 async def test_session_closed_signal_stops_backend(start, d, ws_mod):
