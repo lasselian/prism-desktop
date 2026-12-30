@@ -7,11 +7,53 @@ Includes ButtonShortcutManager for per-button global shortcuts active while in t
 import sys
 import logging
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer
-from pynput import keyboard, mouse
 
 from core.shortcuts import format_combo, key_matches, modifier_name, parse_shortcut
 
 logger = logging.getLogger(__name__)
+
+
+def _accept_wildcard_xauthority():
+    """Let python-xlib (used by pynput) log in with an "any host" Xauthority entry.
+
+    It only accepts an entry for the current hostname, so once the hostname changes
+    after login, or in a container, X refuses it while Qt still connects.
+    """
+    from Xlib import error, xauth
+
+    family_wild = 65535
+    original = xauth.Xauthority.get_best_auth
+    if original.__module__ == __name__:
+        return  # already patched
+
+    def get_best_auth(self, family, address, dispno, types=(b"MIT-MAGIC-COOKIE-1",)):
+        try:
+            return original(self, family, address, dispno, types)
+        except error.XNoAuthError:
+            for entry_family, _address, number, name, data in self.entries:
+                if entry_family == family_wild and number in (b"", str(dispno).encode()) and name in types:
+                    return name, data
+            raise
+
+    xauth.Xauthority.get_best_auth = get_best_auth
+
+
+if sys.platform.startswith("linux"):
+    try:
+        _accept_wildcard_xauthority()
+    except ImportError:
+        pass  # no python-xlib: the pynput import below reports it
+
+try:
+    from pynput import keyboard, mouse
+except ImportError as _e:  # on Linux pynput connects to X as it is imported
+    if not sys.platform.startswith("linux"):
+        raise
+    keyboard = mouse = None
+    logger.warning(f"[InputManager] No X server to listen on, so shortcuts are limited: {_e}")
+
+# Recording a shortcut always needs pynput; the Wayland portal can only listen for one.
+CAN_RECORD = keyboard is not None
 
 # ---------------------------------------------------------------------------
 # macOS crash fix: Monkey-patch pynput's Carbon keyboard layout queries.
@@ -88,6 +130,7 @@ class InputManager(QObject):
     """
 
     triggered = pyqtSignal()
+    assist_triggered = pyqtSignal()  # only while registers_assist()
     recorded = pyqtSignal(dict)  # {type: 'keyboard'|'mouse', value: str}
     recording_started = pyqtSignal()
     recording_stopped = pyqtSignal()
@@ -97,6 +140,9 @@ class InputManager(QObject):
         self._keyboard_listener = None
         self._mouse_listener = None
         self._current_shortcut = None
+        # The Assist shortcut's config while Assist is on, else None. Set it before
+        # update_shortcut(): the Wayland portal has to register both at once.
+        self.assist_shortcut = None
         self._is_recording = False
         self._pressed_keys = set()
         self._wayland_shortcut = None
@@ -106,17 +152,12 @@ class InputManager(QObject):
         self._health_timer.setInterval(30000)  # Check every 30 seconds
         self._health_timer.timeout.connect(self._check_listener_alive)
 
-        # Mouse button mapping - x1/x2 (side buttons) may not exist on Linux
+        # Mouse button mapping - x1/x2 (side buttons, back/forward) may not exist on Linux
         self._mouse_map = {
-            mouse.Button.left: "Button.left",
-            mouse.Button.right: "Button.right",
-            mouse.Button.middle: "Button.middle",
+            getattr(mouse.Button, name): f"Button.{name}"
+            for name in ('left', 'right', 'middle', 'x1', 'x2')
+            if mouse and hasattr(mouse.Button, name)
         }
-        # Add side buttons if available (Windows only)
-        if hasattr(mouse.Button, 'x1'):
-            self._mouse_map[mouse.Button.x1] = "Button.x1"  # Back
-        if hasattr(mouse.Button, 'x2'):
-            self._mouse_map[mouse.Button.x2] = "Button.x2"  # Forward
 
     def update_shortcut(self, config: dict):
         """Update the active shortcut from config."""
@@ -129,8 +170,8 @@ class InputManager(QObject):
 
         logger.info(f"InputManager: Setting shortcut to {config}")
 
-        if self._is_unsupported_wayland_keyboard_shortcut():
-            logger.info("InputManager: Global keyboard shortcut disabled on this Wayland desktop")
+        if self._has_no_backend():
+            logger.info("InputManager: Global shortcut disabled, nothing on this desktop can listen for it")
             return
 
         if config.get('type') == 'keyboard':
@@ -141,6 +182,10 @@ class InputManager(QObject):
         # Start health monitoring
         self._health_timer.start()
 
+    def registers_assist(self) -> bool:
+        """Return whether this manager's portal session has the Assist shortcut too."""
+        return self._wayland_shortcut is not None and self.assist_shortcut is not None
+
     def restore_shortcut(self):
         """Restore the previously configured shortcut listener.
         Call this after recording ends or is cancelled to bring back the hotkey."""
@@ -148,8 +193,8 @@ class InputManager(QObject):
         if not self._current_shortcut:
             return
         logger.info(f"InputManager: Restoring shortcut {self._current_shortcut}")
-        if self._is_unsupported_wayland_keyboard_shortcut():
-            logger.info("InputManager: Global keyboard shortcut disabled on this Wayland desktop")
+        if self._has_no_backend():
+            logger.info("InputManager: Global shortcut disabled, nothing on this desktop can listen for it")
             return
         if self._current_shortcut.get('type') == 'keyboard':
             self._start_keyboard_listener()
@@ -200,13 +245,21 @@ class InputManager(QObject):
 
         if self._should_use_wayland_portal():
             try:
-                self._wayland_shortcut = WaylandGlobalShortcut(shortcut_str, self._on_trigger)
+                assist = self.assist_shortcut
+                self._wayland_shortcut = WaylandGlobalShortcut(
+                    shortcut_str,
+                    self._on_trigger,
+                    assist.get('value', '') if assist and assist.get('type') == 'keyboard' else '',
+                    None if assist is None else self.assist_triggered.emit,
+                )
                 self._wayland_shortcut.start()
                 logger.info(f"InputManager: Started Wayland portal shortcut registration for '{shortcut_str}'")
                 return
             except Exception as e:
                 logger.warning(f"InputManager: Wayland portal shortcut setup failed, falling back to pynput: {e}")
                 self._wayland_shortcut = None
+                if keyboard is None:
+                    return
 
         # VK-based keys like <102> (numpad with modifiers) cannot be reliably matched
         # by GlobalHotKeys on all platforms — use a manual listener instead.
@@ -274,7 +327,7 @@ class InputManager(QObject):
         """Periodic health check: restart listener if its thread died."""
         if self._is_recording or not self._current_shortcut:
             return
-        if self._is_unsupported_wayland_keyboard_shortcut():
+        if self._has_no_backend():
             return
         shortcut_type = self._current_shortcut.get('type')
         if shortcut_type == 'keyboard':
@@ -358,8 +411,10 @@ class InputManager(QObject):
             return False
         return is_wayland_session() and supports_wayland_global_shortcuts()
 
-    def _is_unsupported_wayland_keyboard_shortcut(self) -> bool:
-        """Return whether keyboard shortcuts are unsupported on this Wayland desktop."""
+    def _has_no_backend(self) -> bool:
+        """Return whether nothing on this desktop can listen for the current shortcut."""
+        if keyboard is None and not self._should_use_wayland_portal():
+            return True
         if not self._current_shortcut or self._current_shortcut.get('type') != 'keyboard':
             return False
         return is_wayland_session() and not supports_wayland_global_shortcuts()
@@ -409,6 +464,8 @@ class ButtonShortcutManager(QObject):
     # --- Internal ---
 
     def _start_listener(self):
+        if keyboard is None:
+            return
         self._pressed_mods = set()
         self._listener = keyboard.Listener(
             on_press=self._on_press,

@@ -23,13 +23,14 @@ from services.local_ipc import send_local_command
 # Force XWayland on Wayland sessions — Qt's QWidget.move() is silently ignored
 # under native Wayland, causing the dashboard to appear centered instead of
 # anchored to the system tray corner. The exception is Glass UI on a GNOME that
-# can blur behind windows, which only works on native Wayland. Assigned rather
-# than defaulted: a restart inherits the previous choice. Must be set before
-# QApplication is created.
+# can blur behind windows, which only works on native Wayland. Either one is the
+# other's fallback, so a PC without a usable X server still starts. Assigned
+# rather than defaulted: a restart inherits the previous choice. Must be set
+# before QApplication is created.
 if os.environ.get('XDG_SESSION_TYPE') == 'wayland' and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
     from ui.utils.wayland_blur import should_use_native_wayland
 
-    os.environ['QT_QPA_PLATFORM'] = 'wayland;xcb' if should_use_native_wayland() else 'xcb'
+    os.environ['QT_QPA_PLATFORM'] = 'wayland;xcb' if should_use_native_wayland() else 'xcb;wayland'
 
 # Configure Logging — stdout plus a rotating file next to config.json, so
 # packaged builds (no console) still produce a log users can attach to issues.
@@ -144,7 +145,7 @@ from ui.widgets.dashboard_button import pip_camera_entity
 
 from ui.tray_manager import TrayManager
 from services.notifications import NotificationManager
-from services.input_manager import InputManager, ButtonShortcutManager
+from services.input_manager import CAN_RECORD, InputManager, ButtonShortcutManager
 from services.assist_controller import AssistController
 from services.camera_pip import (
     CAMERA_PIP_COMMANDS,
@@ -495,13 +496,9 @@ class PrismDesktopApp(QObject):
 
     def init_shortcuts(self):
         """Initialize global shortcuts."""
-        shortcut_config = self.config.get('shortcut', {'type': 'keyboard', 'value': '<ctrl>+<alt>+h'})
-        self.input_manager.update_shortcut(shortcut_config)
+        self._update_global_shortcuts(self.config.get('shortcut', {'type': 'keyboard', 'value': '<ctrl>+<alt>+h'}))
         self.input_manager.triggered.connect(self._toggle_dashboard)
-
-        assist_enabled = self.config.get('assist', {}).get('enabled', False)
-        assist_shortcut_config = self.config.get('assist_shortcut', {}) if assist_enabled else {}
-        self.assist_input_manager.update_shortcut(assist_shortcut_config)
+        self.input_manager.assist_triggered.connect(self._open_assist)
         self.assist_input_manager.triggered.connect(self._open_assist)
 
         # Pause button shortcuts while either shortcut is being (re)recorded
@@ -512,6 +509,15 @@ class PrismDesktopApp(QObject):
 
         self.button_shortcut_manager.shortcut_triggered.connect(self._on_button_shortcut_triggered)
         self._update_button_shortcuts()
+
+    def _update_global_shortcuts(self, shortcut: dict):
+        """Start listening for the shortcuts that open Prism and Assist."""
+        assist_enabled = self.config.get('assist', {}).get('enabled', False)
+        assist_shortcut = self.config.get('assist_shortcut', {}) if assist_enabled else None
+        self.input_manager.assist_shortcut = assist_shortcut
+        self.input_manager.update_shortcut(shortcut)
+        shared = self.input_manager.registers_assist()
+        self.assist_input_manager.update_shortcut({} if shared else assist_shortcut or {})
 
     def init_local_ipc(self):
         """Listen for local CLI commands such as --toggle."""
@@ -591,7 +597,7 @@ class PrismDesktopApp(QObject):
         self.dashboard = Dashboard(
             config=self.config,
             theme_manager=self.theme_manager,
-            input_manager=self.input_manager,
+            input_manager=self.input_manager if CAN_RECORD else None,
             version=DISPLAY_VERSION,
             rows=rows,
             cols=cols,
@@ -629,7 +635,9 @@ class PrismDesktopApp(QObject):
             lambda entity_id, title: self.camera_pip.open(entity_id, title, remote=True)
         )
 
-        self.dashboard._init_settings_widget(self.config, self.input_manager, self.assist_input_manager)
+        # Without a manager the record buttons switch themselves off again.
+        recorders = (self.input_manager, self.assist_input_manager) if CAN_RECORD else (None, None)
+        self.dashboard._init_settings_widget(self.config, *recorders)
         sw = self.dashboard.settings_widget
         sw.shortcut_deleted.connect(self._update_button_shortcuts)
         sw.shortcut_deleted.connect(self.save_config)
@@ -1135,11 +1143,7 @@ class PrismDesktopApp(QObject):
             self.dashboard.refresh_tray_anchor(move_now=True, tray_geometry=self._tray_geometry())
 
     def _apply_shortcut_settings(self):
-        if self.input_manager:
-            self.input_manager.update_shortcut(self.config.get('shortcut', {}))
-        assist_enabled = self.config.get('assist', {}).get('enabled', False)
-        if self.assist_input_manager:
-            self.assist_input_manager.update_shortcut(self.config.get('assist_shortcut', {}) if assist_enabled else {})
+        self._update_global_shortcuts(self.config.get('shortcut', {}))
         self._apply_assist_visibility()
         self._update_button_shortcuts()
 

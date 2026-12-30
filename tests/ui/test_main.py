@@ -801,19 +801,36 @@ async def test_sync_mobile_app_features_starts_and_stops_loops(main_mod):
         assert rec.calls == expected and pushed == [True]
 
 
-def test_apply_shortcut_settings_only_passes_assist_shortcut_when_enabled(main_mod):
+@pytest.mark.parametrize(
+    'enabled, shared, for_portal, for_assist_manager',
+    [
+        (True, False, {'value': 'x'}, {'value': 'x'}),
+        (True, True, {'value': 'x'}, {}),  # KDE: the main shortcut's portal session has both
+        (False, False, None, {}),
+    ],
+)
+def test_assist_shortcut_is_registered_once_and_only_when_enabled(
+    main_mod, enabled, shared, for_portal, for_assist_manager
+):
     from unittest import mock
 
-    for enabled, expected in ((True, {'value': 'x'}), (False, {})):
-        rec = _Recorder(
-            config={'shortcut': {'value': 's'}, 'assist': {'enabled': enabled}, 'assist_shortcut': {'value': 'x'}},
-            input_manager=mock.Mock(),
-            assist_input_manager=mock.Mock(),
-        )
-        main_mod.PrismDesktopApp._apply_shortcut_settings(rec)
-        rec.input_manager.update_shortcut.assert_called_once_with({'value': 's'})
-        rec.assist_input_manager.update_shortcut.assert_called_once_with(expected)
-        assert rec.calls == ['_apply_assist_visibility', '_update_button_shortcuts']
+    rec = _Recorder(
+        config={'assist': {'enabled': enabled}, 'assist_shortcut': {'value': 'x'}},
+        input_manager=mock.Mock(),
+        assist_input_manager=mock.Mock(),
+    )
+    rec.input_manager.registers_assist.return_value = shared
+    seen = []
+    rec.input_manager.update_shortcut.side_effect = lambda sc: seen.append((sc, rec.input_manager.assist_shortcut))
+    main_mod.PrismDesktopApp._update_global_shortcuts(rec, {'value': 's'})
+    assert seen == [({'value': 's'}, for_portal)]  # set before the portal session starts
+    rec.assist_input_manager.update_shortcut.assert_called_once_with(for_assist_manager)
+
+
+def test_apply_shortcut_settings_updates_every_shortcut(main_mod):
+    rec = _Recorder(config={'shortcut': {'value': 's'}})
+    main_mod.PrismDesktopApp._apply_shortcut_settings(rec)
+    assert rec.calls == ['_update_global_shortcuts', '_apply_assist_visibility', '_update_button_shortcuts']
 
 
 def test_adopt_config_reports_glass_ui_switching_on(main_mod):

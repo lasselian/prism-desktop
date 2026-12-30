@@ -30,6 +30,7 @@ DBUS_IFACE = "org.freedesktop.DBus"
 DBUS_OBJECT_PATH = "/org/freedesktop/DBus"
 REGISTRY_IFACE = "org.freedesktop.host.portal.Registry"
 SHORTCUT_ID = "toggle-dashboard"
+ASSIST_SHORTCUT_ID = "open-assist"
 APP_ID = "prism-desktop"
 
 logger = logging.getLogger(__name__)
@@ -40,11 +41,23 @@ class PortalDeclined(RuntimeError):
 
 
 class WaylandGlobalShortcut:
-    """Registers one global keyboard shortcut through the desktop portal."""
+    """Registers Prism's global keyboard shortcuts through the desktop portal.
 
-    def __init__(self, shortcut_str: str, on_trigger: Callable[[], None]):
-        self.shortcut_str = shortcut_str
-        self.on_trigger = on_trigger
+    They share one session: KDE asks the user once per session about new shortcuts,
+    and its code is meant to forget those that an app's newest session leaves out.
+    """
+
+    def __init__(
+        self,
+        shortcut_str: str,
+        on_trigger: Callable[[], None],
+        assist_shortcut_str: str = "",
+        on_assist: Callable[[], None] | None = None,
+    ):
+        # id -> (name in the desktop's settings, keys to suggest or "", callback)
+        self._shortcuts = {SHORTCUT_ID: ("Toggle Prism Desktop", shortcut_str, on_trigger)}
+        if on_assist:
+            self._shortcuts[ASSIST_SHORTCUT_ID] = ("Open Assist", assist_shortcut_str, on_assist)
 
         self._bus: MessageBus | None = None
         self._task: asyncio.Task | None = None
@@ -74,7 +87,7 @@ class WaylandGlobalShortcut:
 
     async def _run(self):
         try:
-            preferred_trigger = _pynput_to_portal_shortcut(self.shortcut_str)
+            shortcuts = self._portal_shortcuts()
             _ensure_desktop_file()
             self._bus = await MessageBus(bus_type=BusType.SESSION).connect()
             await self._register_app_id()
@@ -98,12 +111,8 @@ class WaylandGlobalShortcut:
                 "member='Closed',"
                 f"path='{self._session_handle}'"
             )
-            await self._bind_shortcut(self._session_handle, preferred_trigger)
-            logger.info(
-                "Wayland portal shortcut bound: shortcut=%s preferred_trigger=%s",
-                SHORTCUT_ID,
-                preferred_trigger,
-            )
+            await self._bind_shortcuts(self._session_handle, shortcuts)
+            logger.info("Wayland portal shortcuts bound: %s", ", ".join(self._shortcuts))
 
             # Keep the session alive until the backend is stopped.
             await asyncio.Future()
@@ -136,8 +145,8 @@ class WaylandGlobalShortcut:
 
         if message.interface == GLOBAL_SHORTCUTS_IFACE and message.member == "Activated" and len(message.body) >= 2:
             session_handle, shortcut_id = message.body[:2]
-            if session_handle == self._session_handle and shortcut_id == SHORTCUT_ID:
-                self.on_trigger()
+            if session_handle == self._session_handle and shortcut_id in self._shortcuts:
+                self._shortcuts[shortcut_id][2]()
             return
 
         if message.interface == SESSION_IFACE and message.member == "Closed" and message.path == self._session_handle:
@@ -181,7 +190,18 @@ class WaylandGlobalShortcut:
             session_handle = session_handle.value
         return session_handle
 
-    async def _bind_shortcut(self, session_handle: str, preferred_trigger: str):
+    def _portal_shortcuts(self) -> list:
+        """The shortcuts in the form BindShortcuts takes."""
+        result = []
+        for shortcut_id, (description, keys, _callback) in self._shortcuts.items():
+            options = {"description": Variant("s", description)}
+            # Assist has no default keys: the user picks them in the desktop's settings.
+            if keys or shortcut_id == SHORTCUT_ID:
+                options["preferred_trigger"] = Variant("s", _pynput_to_portal_shortcut(keys))
+            result.append([shortcut_id, options])
+        return result
+
+    async def _bind_shortcuts(self, session_handle: str, shortcuts: list):
         request_token = _random_token("prism_bind")
         response_future = await self._prepare_request(request_token)
 
@@ -190,15 +210,7 @@ class WaylandGlobalShortcut:
             signature="oa(sa{sv})sa{sv}",
             body=[
                 session_handle,
-                [
-                    [
-                        SHORTCUT_ID,
-                        {
-                            "description": Variant("s", "Toggle Prism Desktop"),
-                            "preferred_trigger": Variant("s", preferred_trigger),
-                        },
-                    ]
-                ],
+                shortcuts,
                 "",
                 {"handle_token": Variant("s", request_token)},
             ],
