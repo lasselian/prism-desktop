@@ -845,6 +845,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         button.number_requested.connect(self._on_number_requested)
         button.weather_requested.connect(self._on_weather_requested)
         button.calendar_requested.connect(self._on_calendar_requested)
+        button.card_requested.connect(self._on_card_requested)
         button.camera_requested.connect(self._on_camera_requested)
         button.pip_requested.connect(self.camera_pip_requested)
         button.printer_requested.connect(self._on_printer_requested)
@@ -1708,6 +1709,9 @@ class Dashboard(WindowMoveMixin, QWidget):
             self.overlay_manager.start_calendar(slot, rect, config, self._events.get(entity_id))
             self.calendar_events_requested.emit(entity_id)
 
+    def _on_card_requested(self, slot: int, rect: QRect):
+        self.overlay_manager.start_card(slot, rect, self._get_button_config(slot))
+
     def _on_printer_requested(self, slot: int, rect: QRect, config: dict):
         self.overlay_manager.start_printer(slot, rect, config)
 
@@ -1734,7 +1738,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         # Update internal state cache? Or just push to button?
         # Find buttons
         for btn in self.buttons:
-            if btn.config.get('entity_id') == entity_id and btn.config.get('type') == 'media_player':
+            if btn.config.get('entity_id') == entity_id and btn.config.get('type') in ('media_player', 'person'):
                 btn.set_album_art(pixmap)
         self.overlay_manager.update_media_art(entity_id, pixmap)
 

@@ -75,11 +75,19 @@ async def test_click_without_entity_id_does_nothing(dispatcher, ha):
     ha.call_service.assert_not_awaited()
 
 
-async def test_a_calendar_is_never_switched(dispatcher, ha):
-    config = {"type": "calendar", "entity_id": "calendar.home"}
+@pytest.mark.parametrize("kind", ["calendar", "person", "select", "water_heater"])
+async def test_what_has_no_switch_is_never_switched(dispatcher, ha, kind):
+    config = {"type": kind, "entity_id": f"{kind}.home"}
     assert await dispatcher.handle_button_click(config) is None  # False would tell the user that it failed
     assert await dispatcher.handle_button_click({**config, "skip_debounce": True}) is None
     ha.call_service.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state,service", [("active", "pause"), ("paused", "start"), ("idle", "start")])
+async def test_a_timer_starts_or_pauses(dispatcher, ha, state, service):
+    ha.get_state.return_value = {"state": state}
+    await dispatcher.handle_button_click({"type": "timer", "entity_id": "timer.x"})
+    ha.call_service.assert_awaited_once_with("timer", service, "timer.x", {})
 
 
 async def test_script_with_variables_calls_script_by_name(dispatcher, ha):

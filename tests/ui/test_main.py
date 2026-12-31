@@ -380,6 +380,8 @@ def test_pin_window_click_toggles_and_saves(clickable):
         ("light.k", "unknown", True),
         ("light.k", "on", False),
         ("scene.s", "unknown", False),
+        ("select.s", "unknown", False),
+        ("water_heater.w", "unknown", False),
         ("scene.s", "unavailable", True),
         ("button.b", "unknown", False),
     ],

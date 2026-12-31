@@ -506,7 +506,7 @@ def test_back_returns_to_the_search_and_then_cancels(make, qtbot):
 
 
 def test_search_offers_only_what_can_be_a_tile(make):
-    w = make(entities=[*ENTITIES, {'entity_id': 'person.me', 'attributes': {'friendly_name': 'Me'}}])
+    w = make(entities=[*ENTITIES, {'entity_id': 'zone.me', 'attributes': {'friendly_name': 'Me'}}])
     names = {w.picker.results.item(i).text() for i in range(w.picker.results.count())}
     assert names == {'Kitchen Light', 'Fan', 'Temp', 'Print state', 'Go', 'Hall'}
 

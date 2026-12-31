@@ -612,7 +612,7 @@ def _drawing_colors(button) -> tuple[QColor, QColor]:
         return ink, track
     if ink.lightnessF() > 0.5:
         track.setAlpha(36)  # as quiet as the dark line on a light tile
-    if button.config.get('type') == 'climate' and button._state == 'off':
+    if button.config.get('type') in ('climate', 'humidifier', 'water_heater') and button._state == 'off':
         return QColor('#8a8a8a'), track
     color = button.config.get('color')
     if not color or color.lower() == _DEFAULT_SENSOR_COLOR:  # the "default sensor colour" counts as unset
@@ -1126,8 +1126,10 @@ def _draw_edge(painter, button):
 
 
 def _draw_values(painter, button):
-    """A sensor's reading in the style chosen for it, a thermostat's dial, or a calendar's day."""
-    if button.dial is not None:
+    """A sensor's reading in the style chosen for it, a thermostat's dial, a calendar's day, or a person's picture."""
+    if button.portrait is not None:
+        _draw_portrait(painter, button)
+    elif button.dial is not None:
         _draw_dial(painter, button, *button.dial)
     elif button.edge is not None:
         _draw_edge(painter, button)
@@ -1135,6 +1137,20 @@ def _draw_values(painter, button):
         _draw_day(painter, button)
     elif button.day_line is not None:
         _draw_day_line(painter, button, *button.day_line)
+
+
+def _draw_portrait(painter, button):
+    """A person's picture in a circle, where other tiles have their icon."""
+    size = 28 if button.span_y == 1 else 44
+    circle = QRectF(button.width() - 9 - size if is_rtl() else 9, 8, size, size)
+    ratio = button.devicePixelRatioF()
+    crop, x, y = cover_crop(button.portrait, round(size * ratio), round(size * ratio))
+    path = QPainterPath()
+    path.addEllipse(circle)
+    painter.save()
+    painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
+    painter.drawPixmap(circle, crop, QRectF(x, y, size * ratio, size * ratio))
+    painter.restore()
 
 
 def _draw_day_line(painter, button, now: float, events):

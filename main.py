@@ -94,6 +94,8 @@ def _friendly_name(state: Optional[dict]) -> str:
 
 # Domains whose entities sit at 'unknown' until they are first activated.
 STATELESS_TRIGGER_DOMAINS = ('scene', 'button', 'input_button')
+# These can be 'unknown' too and still be set: a dropdown before its first choice, a water heater without modes.
+SETTABLE_WHILE_UNKNOWN = (*STATELESS_TRIGGER_DOMAINS, 'select', 'water_heater')
 
 # After a remote sleep/hibernate: how long to wait for the PC to suspend before
 # treating the command as inhibited, and the stall that counts as a resume.
@@ -1518,9 +1520,7 @@ class PrismDesktopApp(QObject):
             # Stateless trigger entities (scenes, buttons) report 'unknown' until
             # first used, so only 'unavailable' means they can't be triggered.
             blocked = (
-                ('unavailable',)
-                if entity_id.split('.', 1)[0] in STATELESS_TRIGGER_DOMAINS
-                else ('unavailable', 'unknown')
+                ('unavailable',) if entity_id.split('.', 1)[0] in SETTABLE_WHILE_UNKNOWN else ('unavailable', 'unknown')
             )
             if state and state.get('state') in blocked:
                 from ui.notifications import notify_entity_unavailable

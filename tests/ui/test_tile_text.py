@@ -33,7 +33,8 @@ def test_every_state_word_is_translated():
     [
         ('docked', 'Docked'),
         ('armed_home', 'Armed · Home'),
-        ('not_home', 'Not home'),
+        ('not_home', 'Away'),
+        ('half_open', 'Half open'),
         (None, 'Unknown'),
         ('', 'Unknown'),
     ],

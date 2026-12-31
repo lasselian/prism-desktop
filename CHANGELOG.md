@@ -11,6 +11,16 @@
 - Turn on **Day line** when you edit a calendar that is two columns wide or more, and the tile has a line of today with its events and a dot for now.
 - Calendar tiles belong to the new design. In Classic they show only an icon and a name.
 
+### Timers, dropdowns, humidifiers, water heaters and people
+
+- A **timer** counts down on its tile, with a line that empties. Press it to start, pause, resume or cancel.
+- A **dropdown** (`select` and `input_select`) shows the option that is chosen. Press it for the others.
+- A **humidifier** or dehumidifier shows the humidity in the room and what it is on its way to. Press it to set the humidity and choose a mode.
+- A **water heater** shows the temperature of the water and what it is set to. Press it to set the temperature and choose a mode.
+- A **person** is *Home*, *Away* or in one of your zones, with their picture from Home Assistant.
+- A sensor tile for a phone or another tracked device now says *Away* instead of *Not home*.
+- These tiles belong to the new design. In Classic they show only an icon and a name.
+
 ### Fixes
 
 - Shutting down the PC or putting it to sleep now sets the **Logged In** sensor to `logged-out` in Home Assistant, and waking it sets it back to `logged-in`. Before, only a command sent from Home Assistant did, so the PC showed as logged in while it was off. This needs systemd-logind or elogind on Linux.

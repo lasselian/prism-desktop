@@ -47,11 +47,11 @@ Click a tile to switch something on or off. Its card has the rest: brightness an
 
 | | What you can put on a tile |
 |---|---|
-| **Around the house** | Lights, switches, fans, blinds, thermostats |
+| **Around the house** | Lights, switches, fans, blinds, thermostats, humidifiers, water heaters |
 | **Security** | Locks, alarm panels, cameras |
 | **Media and machines** | Media players, robot vacuums, lawn mowers, 3D printers |
-| **Readings** | Sensors, weather, sun |
-| **Automation** | Scenes, scripts, automations, buttons, numbers |
+| **Readings** | Sensors, weather, sun, calendars, people |
+| **Automation** | Scenes, scripts, automations, buttons, numbers, dropdowns, timers |
 
 Need something that isn't on your dashboard? Press <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac) while Prism is open and search for it.
 

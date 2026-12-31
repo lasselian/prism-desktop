@@ -185,6 +185,10 @@ def test_click_empty_button_emits_empty_config(make, qtbot):
         ('lawn_mower', 'mower_requested'),
         ('vacuum', 'vacuum_requested'),
         ('alarm_control_panel', 'alarm_requested'),
+        ('humidifier', 'card_requested'),
+        ('select', 'card_requested'),
+        ('timer', 'card_requested'),
+        ('water_heater', 'card_requested'),
     ],
 )
 def test_click_opens_overlay_for_type(make, qtbot, btype, signal):
@@ -207,8 +211,9 @@ def test_click_camera_and_printer_pass_config(make, qtbot):
         assert got[0][2] == b.config
 
 
-def test_click_sun_emits_nothing(make, qtbot):
-    b = make(cfg('sun'))
+@pytest.mark.parametrize("btype", ['sun', 'person'])
+def test_click_on_what_only_informs_emits_nothing(make, qtbot, btype):
+    b = make(cfg(btype))
     got = []
     b.clicked.connect(got.append)
     press_release(qtbot, b)

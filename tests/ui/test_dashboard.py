@@ -1068,6 +1068,9 @@ def shown_on(tile):
         {'type': 'camera'},
         {'type': 'sun'},
         {'type': 'lock'},
+        {'type': 'timer'},
+        {'type': 'person'},
+        {'type': 'humidifier'},
     ],
     ids=lambda extra: extra['type'],
 )

@@ -196,6 +196,17 @@ def test_a_calendar_is_an_icon_and_a_name(qtbot):
     assert b.name_label.text().lower() == 'family' and not b.grab().isNull()
 
 
+@pytest.mark.parametrize(
+    "kind,state",
+    [('timer', 'active'), ('select', 'eco'), ('person', 'home'), ('humidifier', 'on'), ('water_heater', 'eco')],
+)
+def test_tiles_of_the_new_design_are_an_icon_and_a_name(qtbot, kind, state):
+    b = DashboardButton(0, {'type': kind, 'entity_id': f'{kind}.x', 'label': 'Thing'})
+    qtbot.addWidget(b)
+    b.apply_ha_state({'state': state, 'attributes': {}})
+    assert b.value_label.text() and b.name_label.text().lower() == 'thing' and not b.grab().isNull()
+
+
 def test_everything_the_app_uses_is_there(dash):
     """main.py is shared, so something new in the dashboard, its settings or the tray must also be in Classic."""
     dash._init_settings_widget({'appearance': {}})

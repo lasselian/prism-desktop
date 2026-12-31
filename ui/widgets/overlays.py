@@ -31,7 +31,7 @@ from ui import motion
 from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
 from ui.visuals.background_generator import BackgroundGenerator
 from ui.visuals.dashboard_effects import draw_border
-from ui.widgets import calendar_text, tile_text
+from ui.widgets import appliance, calendar_text, tile_text, timer_text
 from ui.widgets.dashboard_button_painter import (
     DashboardButtonPainter,
     cover_crop,
@@ -245,6 +245,7 @@ class CardOverlay(SliderMotion, BaseOverlay):
     """
 
     PRESS_SCALE = 0.85
+    ROW = 44  # from one row of options to the next
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -511,6 +512,46 @@ class CardOverlay(SliderMotion, BaseOverlay):
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute,
                 label,
             )
+
+    def _draw_options(self, painter, area: QRect, options, chosen, color: str | None, word=str) -> list[tuple]:
+        """Two columns that scroll with the wheel; a row that is cut off shows that there is more.
+
+        Returns the (rect, option) of those in sight. The first time, that is where the chosen one is.
+        """
+        gap, height = 8, self.ROW - 8
+        used = (len(options) + 1) // 2 * self.ROW - gap
+        self._scroll_end = max(0, used - area.height())
+        if self._scroll_to is None:
+            row = options.index(chosen) // 2 if chosen in options else 0
+            self._scroll = self._scroll_to = float(min(self._scroll_end, row * self.ROW))
+        top = area.y() + max(0, area.height() - used) - self._scroll
+        width = (area.width() - gap) // 2
+        shown = []
+        painter.save()
+        painter.setClipRect(area)
+        for i, option in enumerate(options):
+            row, column = divmod(i, 2)
+            x = area.x() + (column != is_rtl()) * (width + gap)
+            rect = QRect(x, round(top + row * self.ROW), width, height)
+            if rect.intersects(area):
+                self._draw_button(
+                    painter, rect, '', word(option), color if option == chosen else None, option == chosen
+                )
+                shown.append((rect.intersected(area), option))
+        painter.restore()
+        return shown
+
+    def _draw_progress(self, painter, line: QRectF, part: float, color: str | None, mirrored: bool = False):
+        """A slim line. Songs fill it from the left in every language."""
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._fg_color(50))
+        painter.drawRoundedRect(line, 2.5, 2.5)
+        done = QRectF(line)
+        done.setWidth(max(5.0, line.width() * part))
+        if mirrored:
+            done.moveRight(line.right())
+        painter.setBrush(QColor(color) if color else self._muted())
+        painter.drawRoundedRect(done, 2.5, 2.5)
 
     # ── Sliders ──
 
@@ -844,7 +885,6 @@ class SpeakerOverlay(DimmerOverlay):
     command_requested = pyqtSignal(str, dict)  # a service of media_player and its data
 
     SMALL_COVER = 40
-    ROW = 44  # from one row of sources to the next
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1099,35 +1139,12 @@ class SpeakerOverlay(DimmerOverlay):
         progress = self._progress()
         if progress is not None:
             line = QRectF(self._place(x, bottom - 5, width, 5))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._fg_color(50))
-            painter.drawRoundedRect(line, 2.5, 2.5)
-            line.setWidth(max(5.0, width * progress))
-            painter.setBrush(QColor(color) if color else self._muted())
-            painter.drawRoundedRect(line, 2.5, 2.5)
+            self._draw_progress(painter, line, progress, color)
 
     def _draw_sources(self, painter, area: QRect):
-        """Two columns that scroll with the wheel; a row that is cut off shows that there is more."""
         sources, playing = self._attrs.get('source_list') or [], self._attrs.get('source')
-        gap, height = 8, self.ROW - 8
-        used = (len(sources) + 1) // 2 * self.ROW - gap
-        self._scroll_end = max(0, used - area.height())
-        if self._scroll_to is None:
-            row = sources.index(playing) // 2 if playing in sources else 0
-            self._scroll = self._scroll_to = float(min(self._scroll_end, row * self.ROW))
-        top = area.y() + max(0, area.height() - used) - self._scroll
-        width = (area.width() - gap) // 2
-        painter.save()
-        painter.setClipRect(area)
-        for i, source in enumerate(sources):
-            row, column = divmod(i, 2)
-            x = area.x() + (column != is_rtl()) * (width + gap)
-            rect = QRect(x, round(top + row * self.ROW), width, height)
-            if rect.intersects(area):
-                chosen = source == playing
-                self._draw_button(painter, rect, '', source, self._playing_color() if chosen else None, chosen)
-                self._buttons.append((rect.intersected(area), partial(self._select_source, source)))
-        painter.restore()
+        for rect, source in self._draw_options(painter, area, sources, playing, self._playing_color()):
+            self._buttons.append((rect, partial(self._select_source, source)))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1516,6 +1533,275 @@ class ClimateOverlay(StepperOverlay):
         key, chosen = _FAN_WORDS.get(mode.lower()), mode == self._current_fan_mode
         color = self._mode_button(self._current_hvac_mode)[2] if chosen else None  # one colour for all that is chosen
         return '', t(key) if key else tile_text.state_word(mode), color, chosen
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+_MODE_ICONS = {
+    'off': 'power',
+    'on': 'check',
+    'normal': 'water-percent',
+    'eco': 'leaf',
+    'away': 'home-export-outline',
+    'boost': 'rocket-launch',
+    'comfort': 'sofa',
+    'home': 'home',
+    'sleep': 'power-sleep',
+    'auto': 'refresh-auto',
+    'baby': 'baby-carriage',
+    'electric': 'lightning-bolt',
+    'performance': 'speedometer',
+    'high_demand': 'fire',
+    'heat_pump': 'heat-pump',
+    'gas': 'gas-burner',
+}
+
+
+class ApplianceOverlay(StepperOverlay):
+    """A humidifier or a water heater: what it measures, the target with - and +, and its modes."""
+
+    commands_requested = pyqtSignal(list)  # [(service, data), …], one after the other
+    _send_timer = None  # a card hides itself while it is being made
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._kind, self._text, self._preference, self._state_obj = 'humidifier', '', '', {}
+        self._reading = appliance.read(self._kind, {}, '')
+        self._mode = ''
+        self._mode_btns = []
+        # A few quick presses count as one change.
+        self._send_timer = QTimer(self)
+        self._send_timer.setSingleShot(True)
+        self._send_timer.setInterval(300)
+        self._send_timer.timeout.connect(self._send_target)
+        self.value_changed.connect(self._send_timer.start)
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._mode_btns = []
+
+    def update_state(self, state: dict):
+        self._read(state)
+        self._report_targets(self._targets_of(self._reading))
+        self.update()
+
+    def _read(self, state: dict):
+        self._state_obj = state
+        self._reading = appliance.read(self._kind, state, self._preference)
+        self._mode = self._reading.mode
+        self._low, self._high, self._step = self._reading.low, self._reading.high, self._reading.step
+
+    @staticmethod
+    def _targets_of(reading) -> tuple:
+        return (reading.target,) if reading.settable and reading.target is not None else ()
+
+    def start_morph(self, start_geo, target_geo, state, text, kind, preference='', color=None, base_color=None):
+        self._kind, self._text, self._preference = kind, text, preference
+        self._read(state)
+        self._start_with(self._targets_of(self._reading))
+        self._color, self._base_color = QColor(color or '#0078d4'), QColor(base_color or '#2d2d2d')
+        self._start_morph_animations(start_geo, target_geo)
+
+    def hideEvent(self, event):
+        if self._send_timer and self._send_timer.isActive():
+            self._send_target()  # a press just before closing
+        super().hideEvent(event)
+
+    def _send_target(self):
+        self._send_timer.stop()
+        call = appliance.target_call(self._kind, self._state_obj, self._targets[0], self._preference)
+        self.commands_requested.emit([call])
+
+    def _on_press(self, pos: QPoint):
+        super()._on_press(pos)
+        mode = next((mode for rect, mode in self._mode_btns if rect.contains(pos)), None)
+        if mode is None:
+            return
+        if self._send_timer.isActive():
+            self._send_target()
+        self._mode = mode
+        self._own_target_timer.stop()  # each mode can have its own target
+        self.commands_requested.emit(appliance.mode_calls(self._kind, self._reading, mode))
+        self.update()
+
+    def _target_text(self) -> str:
+        return self._reading.text(self._targets[0]) if self._targets else ''
+
+    def _widest_target(self) -> str:
+        whole = float(self._step).is_integer() and float(self._low).is_integer()
+        return '0' * len(str(int(self._high))) + ('' if whole else '.0') + self._reading.unit
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        rows = self._mode_rows()
+        top = 0 if rows else (self.height() - 64) // 2  # the header alone is in the middle
+        taken = self._draw_stepper(painter, top)
+        reading = self._reading
+        icon = get_icon_for_type(self._kind, reading.activity)
+        color = self._colour_of(self._kind, reading.activity)
+        self._draw_header(painter, icon, self._text, reading.card_states(), color, end=taken, top=top)
+        if rows:
+            gap = 8
+            room = self.height() - HEADER_BOTTOM - 10 - MARGIN - gap * (len(rows) - 1)
+            height = min(room / len(rows), 64 if len(rows) == 1 else 44)
+            y = self.height() - MARGIN - len(rows) * height - gap * (len(rows) - 1)
+            for row in rows:
+                rects = self._draw_row(painter, y, height, [self._mode_button(mode) for mode in row])
+                self._mode_btns += zip(rects, row, strict=True)
+                y += height + gap
+        painter.end()
+
+    def _mode_rows(self) -> list[tuple]:
+        modes = self._reading.modes
+        if modes in ((), (self._mode,)):
+            return []  # nothing to choose from
+        half = (len(modes) + 1) // 2
+        return [modes] if len(modes) <= 5 else [modes[:half], modes[half:]]
+
+    def _mode_button(self, mode: str) -> tuple:
+        chosen = mode == self._mode
+        color = self._color.name() if chosen and mode != 'off' else None
+        # A label can only make way for an icon that says the same.
+        icons = _MODE_ICONS if all(mode in _MODE_ICONS for mode in self._reading.modes) else {}
+        icon = get_icon(icons[mode]) if icons else ''
+        return icon, tile_text.option_word(mode), color, chosen
+
+
+class SelectOverlay(CardOverlay):
+    """The options of a dropdown."""
+
+    commands_requested = pyqtSignal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text, self._chosen, self._options = '', '', []
+        self._option_btns = []
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._option_btns = []
+
+    def update_state(self, state: dict):
+        self._chosen = state.get('state') or 'unknown'
+        self._options = (state.get('attributes') or {}).get('options') or []
+        self.update()
+
+    def start_morph(self, start_geo, target_geo, state, text, kind='', preference='', color=None, base_color=None):
+        self._text = text
+        self._color, self._base_color = QColor(color or '#0078d4'), QColor(base_color or '#2d2d2d')
+        self._scroll_anim.stop()
+        self._scroll_to = None  # to the chosen one
+        self.update_state(state)
+        self._start_morph_animations(start_geo, target_geo)
+
+    def wheelEvent(self, event):
+        if self._scroll_to is not None:
+            self._scroll_by(event, self.ROW)
+        event.accept()
+
+    def _on_press(self, pos: QPoint):
+        option = next((option for rect, option in self._option_btns if rect.contains(pos)), None)
+        if option is not None:
+            self._chosen = option
+            self.commands_requested.emit([('select_option', {'option': option})])
+            self.update()
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        word = tile_text.option_word
+        self._draw_header(painter, get_icon_for_type('select', ''), self._text, (word(self._chosen),))
+        area = self.rect().adjusted(MARGIN, HEADER_BOTTOM + 6, -MARGIN, -MARGIN)
+        color = self._color.name()
+        self._option_btns = self._draw_options(painter, area, self._options, self._chosen, color, word)
+        painter.end()
+
+
+class TimerOverlay(CardOverlay):
+    """A timer: what is left of it, and buttons to start, pause and cancel it."""
+
+    commands_requested = pyqtSignal(list)
+    _timer = None  # a card hides itself while it is being made
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text, self._state, self._attributes = '', 'idle', {}
+        self._buttons = []  # (rect, service)
+        self._timer = QTimer(self)  # until another second shows
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._tick)
+
+    def _clear_rects(self):
+        super()._clear_rects()
+        self._buttons = []
+
+    def update_state(self, state: dict):
+        self._state, self._attributes = state.get('state') or 'unknown', state.get('attributes') or {}
+        self._tick()
+
+    def start_morph(self, start_geo, target_geo, state, text, kind='', preference='', color=None, base_color=None):
+        self._text = text
+        self._color, self._base_color = QColor(color or '#0078d4'), QColor(base_color or '#2d2d2d')
+        self._start_morph_animations(start_geo, target_geo)
+        self.update_state(state)
+
+    def hideEvent(self, event):
+        if self._timer:
+            self._timer.stop()
+        super().hideEvent(event)
+
+    def _tick(self):
+        self.update()
+        wait = timer_text.next_change(self._state, self._attributes, calendar_text.local_now())
+        if wait is None or not self.isVisible():
+            self._timer.stop()
+        else:
+            self._timer.start(wait)
+
+    def _on_press(self, pos: QPoint):
+        service = next((service for rect, service in self._buttons if rect.contains(pos)), None)
+        if service:
+            self.commands_requested.emit([(service, {})])
+
+    def _controls(self) -> list[tuple]:
+        """(icon, label, colour, chosen, service)"""
+        color = self._color.name()
+        cancel = (get_icon('close'), t('notification_banner.cancel'), None, False, 'cancel')
+        if self._state == 'active':
+            return [(get_icon('pause'), t('overlay.robot.pause_btn'), color, False, 'pause'), cancel]
+        if self._state == 'paused':
+            return [(get_icon('play'), t('overlay.printer.resume_btn'), color, False, 'start'), cancel]
+        return [(get_icon('play'), t('overlay.robot.start_btn'), color, False, 'start')]
+
+    def paintEvent(self, event):
+        painter = self._begin()
+        if painter is None:
+            return
+        left = timer_text.countdown(self._state, self._attributes, calendar_text.local_now())
+        font = tile_text.text_font(24, _BOLD)
+        width = QFontMetrics(font).horizontalAdvance(re.sub(r'\d', '0', left.time)) + 2
+        painter.setFont(font)
+        painter.setPen(self._fg_color())
+        beside = self._place(self.width() - MARGIN - 28 - 14 - width, 14, width, 36)
+        painter.drawText(beside, Qt.AlignmentFlag.AlignCenter, left.time)
+        icon, color = get_icon_for_type('timer', self._state), self._colour_of('timer', self._state)
+        self._draw_header(painter, icon, self._text, left.note, color, end=width + 14)
+
+        height, bottom = 44, self.height() - MARGIN
+        if left.part is None:
+            y = (HEADER_BOTTOM + bottom - height) / 2
+        else:
+            y = bottom - height
+            line = QRectF(self._place(MARGIN, (HEADER_BOTTOM + y - 5) / 2 + 2, self.width() - 2 * MARGIN, 5))
+            self._draw_progress(painter, line, left.part, color, mirrored=is_rtl())
+        controls = self._controls()
+        rects = self._draw_row(painter, y, height, [control[:4] for control in controls])
+        self._buttons = [(rect, control[4]) for rect, control in zip(rects, controls, strict=True)]
+        painter.end()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,8 +1,9 @@
 import copy
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
-from PyQt6.QtGui import QKeyEvent, QPixmap
+from PyQt6.QtGui import QColor, QKeyEvent, QPixmap
 
 from ui.dashboard import Dashboard
 from ui.managers.grid_manager import GridManager, VirtualButton
@@ -636,3 +637,105 @@ def test_escape_goes_back_one_layer_at_a_time(dash, om, alarm_keypad, qtbot):
     assert closed == []
     press(dash, Qt.Key.Key_Escape)
     assert closed == [True]
+
+
+@pytest.fixture
+def card(qtbot):
+    """Opens the card of the only tile, and returns it with what it sent."""
+
+    def _open(kind, state, attributes=None, rows=3):
+        d = Dashboard({'appearance': {}}, ThemeManager(), None, "1.0", rows=rows, cols=4)
+        qtbot.addWidget(d)
+        lights = [{'entity_id': f'light.{r}', 'type': 'switch', 'row': r, 'col': 3} for r in range(rows)]
+        d.set_buttons([{'entity_id': f'{kind}.x', 'type': kind, 'row': 0, 'col': 0}, *lights], {'pages': 1})
+        d.show()
+        d.update_entity_state(f'{kind}.x', {'state': state, 'attributes': attributes or {}})
+        sent = []
+        d.overlay_manager.service_request.connect(sent.append)
+        tile = btn(d, f'{kind}.x')
+        tile.card_requested.emit(tile.slot, rect_of(d, f'{kind}.x'))
+        o = d.overlay_manager._active_card
+        qtbot.waitUntil(lambda: o.get_content_opacity() >= 1.0, timeout=5000)
+        o.grab()
+        return d, o, sent
+
+    return _open
+
+
+def press_card(qtbot, o, rect):
+    qtbot.mouseClick(o, Qt.MouseButton.LeftButton, pos=rect.center())
+    o.grab()
+
+
+def asked(sent):
+    return [(call['service'], call['service_data']) for call in sent]
+
+
+def test_timer_card_offers_what_the_timer_can_do_now(card, qtbot):
+    d, o, sent = card('timer', 'idle', {'duration': '0:05:00'})
+    assert [service for _, service in o._buttons] == ['start'] and not o._timer.isActive()
+    press_card(qtbot, o, o._buttons[0][0])
+    ends = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    d.update_entity_state('timer.x', {'state': 'active', 'attributes': {'duration': '0:05:00', 'finishes_at': ends}})
+    o.grab()
+    assert [service for _, service in o._buttons] == ['pause', 'cancel']
+    assert o._timer.isActive() and btn(d, 'timer.x')._countdown_timer.isActive()
+    press_card(qtbot, o, o._buttons[1][0])
+    assert asked(sent) == [('timer.start', {}), ('timer.cancel', {})]
+    d.overlay_manager.close_all_overlays()
+    assert d.overlay_manager._active_card is None and not o._timer.isActive()
+    d.hide()
+    assert not btn(d, 'timer.x')._countdown_timer.isActive()
+
+
+def test_dropdown_card_sends_the_option_as_it_is_called(card, qtbot):
+    options = ['home', 'Movie night', 'guest_mode', 'd', 'e', 'f', 'g', 'h', 'i', 'j']
+    d, o, sent = card('select', 'j', {'options': options})
+    assert o._scroll == o._scroll_end > 0  # it opens at the one that is chosen
+    rect, option = o._option_btns[-2]
+    press_card(qtbot, o, rect)
+    assert asked(sent) == [('select.select_option', {'option': option})] and o._chosen == option == 'i'
+    d.update_entity_state('select.x', {'state': 'home', 'attributes': {'options': options}})
+    assert o._chosen == 'home'
+
+
+@pytest.mark.parametrize("rows,tall", [(1, 2), (2, 2), (4, 3)])
+def test_dropdown_card_has_room_for_its_options(card, rows, tall):
+    _, o, _ = card('select', 'a', {'options': list('abcdefgh')}, rows=rows)
+    assert o._option_btns and o.height() == tall * 88 - 8
+
+
+def test_humidifier_card_turns_it_on_before_it_sets_a_mode(card, qtbot):
+    attributes = {'humidity': 50, 'current_humidity': 41, 'available_modes': ['auto', 'eco'], 'mode': None}
+    d, o, sent = card('humidifier', 'off', attributes)
+    press_card(qtbot, o, o._btn_plus_click)
+    press_card(qtbot, o, o._btn_plus_click)
+    assert sent == []  # a few quick presses are one change
+    press_card(qtbot, o, next(rect for rect, mode in o._mode_btns if mode == 'eco'))
+    assert asked(sent) == [('humidifier.set_humidity', {'humidity': 52}), ('humidifier.turn_on', {})]
+    sent[-1]['when_done']()
+    assert asked(sent)[2:] == [('humidifier.set_mode', {'mode': 'eco'})]
+
+
+def test_water_heater_press_just_before_closing_is_sent(card, qtbot):
+    attributes = {'temperature': 55, 'min_temp': 30, 'max_temp': 65, 'temperature_unit': '°C', 'supported_features': 1}
+    d, o, sent = card('water_heater', 'unknown', attributes)
+    assert o._mode_btns == []
+    press_card(qtbot, o, o._btn_minus_click)
+    d.overlay_manager.close_all_overlays()
+    assert asked(sent) == [('water_heater.set_temperature', {'temperature': 54.5})]
+
+
+def test_a_person_has_their_picture_where_the_icon_was(qtbot):
+    d = Dashboard({'appearance': {}}, ThemeManager(), None, "1.0", rows=2, cols=4)
+    qtbot.addWidget(d)
+    d.set_buttons([{'entity_id': 'person.x', 'type': 'person', 'label': 'A', 'row': 0, 'col': 0}], {'pages': 1})
+    tile, picture = btn(d, 'person.x'), QPixmap(40, 60)
+    picture.fill(QColor('#ff0000'))
+    d.update_entity_state('person.x', {'state': 'not_home', 'attributes': {'entity_picture': '/p'}})
+    assert tile.state_label.text() == 'Away' and tile.value_label.text()
+    d.update_media_art('person.x', picture)
+    assert not tile.value_label.text()
+    assert tile.grab().toImage().pixelColor(23, 22) == QColor('#ff0000')
+    d.update_entity_state('person.x', {'state': 'home', 'attributes': {}})  # the picture was removed
+    assert tile.state_label.text() == 'Home' and tile.value_label.text()

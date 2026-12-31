@@ -32,7 +32,7 @@ from ui.icons import get_icon, get_icon_for_type, get_mdi_font
 from ui.styles import KIND_COLORS, SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, rgba, scroll_bar_stylesheet
 from ui.utils.key_events import event_matches_shortcut
 from ui.widgets.dashboard_button_styles import state_tone
-from ui.widgets.tile_text import climate_activity, state_word
+from ui.widgets.tile_text import activity, state_word
 
 _ENTITY_ROLE = Qt.ItemDataRole.UserRole
 _STATE_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -64,7 +64,7 @@ def _tone(entity_id: str, state: dict) -> str:
         return 'on' if is_active(state) else 'neutral'
     if domain == 'automation':
         return 'neutral'  # Enter runs it; "on" only means that it is allowed to run
-    return state_tone(btn_type, climate_activity(state) if btn_type == 'climate' else state.get('state'))
+    return state_tone(btn_type, activity(btn_type, state))
 
 
 def _glyph(entity: dict) -> str:

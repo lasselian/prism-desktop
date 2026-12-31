@@ -191,5 +191,8 @@ _ON_STATES = {
     'lawn_mower': {'mowing', 'returning'},
     '3d_printer': {'printing', 'heating', 'preparing'},
     'media_player': {'playing', 'paused', 'buffering', 'on'},
+    'timer': {'active'},
+    'person': {'home'},
+    'humidifier': {'humidifying', 'drying', 'on'},  # see tile_text.humidifier_activity
     'calendar': {'on'},  # worked out from its events, not Home Assistant's state
 }

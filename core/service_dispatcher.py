@@ -100,6 +100,10 @@ class ServiceDispatcher:
         service = 'pause' if current in ('cleaning', 'returning') else 'start'
         return 'vacuum', service, entity_id, {}
 
+    async def _timer(self, config: dict, entity_id: str) -> ServiceCall:
+        service = 'pause' if await self._current_state(entity_id) == 'active' else 'start'
+        return 'timer', service, entity_id, {}
+
     async def _current_state(self, entity_id: str) -> str | None:
         state = await self.ha_client.get_state(entity_id)
         return state.get('state') if state else None
@@ -109,6 +113,7 @@ class ServiceDispatcher:
         'lock': _lock,
         'lawn_mower': _lawn_mower,
         'vacuum': _vacuum,
+        'timer': _timer,
     }
 
 
@@ -138,11 +143,14 @@ def _scene(config: dict, entity_id: str) -> ServiceCall:
 
 
 def _nothing(config: dict, entity_id: str) -> None:
-    """There is nothing to do with it; its tile opens a card."""
+    """There is nothing that a press alone could do with it."""
 
 
 _STATIC_HANDLERS = {
     'calendar': _nothing,
+    'person': _nothing,
+    'select': _nothing,
+    'water_heater': _nothing,
     'curtain': _curtain,
     'media_player': _media_player,
     'script': _script,

@@ -16,6 +16,9 @@ from ui.widgets.overlays import (
     MowerOverlay,
     VacuumOverlay,
     AlarmOverlay,
+    ApplianceOverlay,
+    SelectOverlay,
+    TimerOverlay,
 )
 from ui.constants import BUTTON_HEIGHT, BUTTON_SPACING, BUTTON_WIDTH
 from ui.icons import Icons
@@ -117,6 +120,21 @@ class OverlayManager(QObject):
         self.number_overlay.finished.connect(self.on_number_finished)
         self.number_overlay.morph_changed.connect(self.on_morph_changed)
 
+        # One card for each of these types; they open and close alike.
+        self.appliance_overlay = ApplianceOverlay(parent)
+        self.select_overlay = SelectOverlay(parent)
+        self.timer_overlay = TimerOverlay(parent)
+        self._cards = {
+            'humidifier': self.appliance_overlay,
+            'water_heater': self.appliance_overlay,
+            'select': self.select_overlay,
+            'timer': self.timer_overlay,
+        }
+        for card in dict.fromkeys(self._cards.values()):
+            card.commands_requested.connect(self.on_card_commands)
+            card.finished.connect(self.on_card_finished)
+            card.morph_changed.connect(self.on_morph_changed)
+
         # Per-overlay state: siblings faded by the overlay, and the source button it morphed from
         # Every overlay, with the name of the handler that cleans up after it closes.
         self._overlay_finishers = {
@@ -131,6 +149,7 @@ class OverlayManager(QObject):
             self.mower_overlay: 'on_mower_finished',
             self.vacuum_overlay: 'on_vacuum_finished',
             self.alarm_overlay: 'on_alarm_finished',
+            **dict.fromkeys(self._cards.values(), 'on_card_finished'),
         }
         self._overlay_state = {overlay: {'siblings': [], 'source': None} for overlay in self._overlay_finishers}
 
@@ -158,6 +177,8 @@ class OverlayManager(QObject):
         self._active_mower_entity = None
         self._active_vacuum_entity = None
         self._active_alarm_entity = None
+        self._active_card = None  # of those in _cards
+        self._active_card_entity = None
 
         # Throttling Timers
         self.dimmer_timer = QTimer(self)
@@ -311,6 +332,9 @@ class OverlayManager(QObject):
         if self.alarm_overlay.isVisible() and self._active_alarm_entity == entity_id:
             self.alarm_overlay.update_state(state)
 
+        if self._active_card and self._active_card_entity == entity_id:
+            self._active_card.update_state(state)
+
     def update_camera_image(self, entity_id: str, pixmap):
         """Update active overlays with new camera image."""
         if self.printer_overlay.isVisible() and self._active_printer_config:
@@ -386,16 +410,8 @@ class OverlayManager(QObject):
 
     def set_border_effect(self, effect: str):
         self._border_effect = effect
-        self.dimmer_overlay.set_border_effect(effect)
-        self.speaker_overlay.set_border_effect(effect)
-        self.climate_overlay.set_border_effect(effect)
-        self.number_overlay.set_border_effect(effect)
-        self.printer_overlay.set_border_effect(effect)
-        self.weather_overlay.set_border_effect(effect)
-        self.calendar_overlay.set_border_effect(effect)
-        self.mower_overlay.set_border_effect(effect)
-        self.vacuum_overlay.set_border_effect(effect)
-        self.alarm_overlay.set_border_effect(effect)
+        for overlay in self._overlay_finishers:
+            overlay.set_border_effect(effect)
 
     def set_temperature_unit_preference(self, preference: str):
         self._temperature_unit_preference = preference
@@ -553,6 +569,7 @@ class OverlayManager(QObject):
             'mower': self.mower_overlay,
             'vacuum': self.vacuum_overlay,
             'alarm': self.alarm_overlay,
+            **self._cards,
         }
         return overlays.get(overlay_type, self.dimmer_overlay)
 
@@ -949,6 +966,59 @@ class OverlayManager(QObject):
         self._active_printer_entity = None
         self._active_printer_config = None
         self._restore_overlay_state(self.printer_overlay)
+        self.parent_widget.activateWindow()
+        self._check_pending_actions()
+
+    # ==========================
+    # Humidifiers, water heaters, dropdowns and timers
+    # ==========================
+
+    def start_card(self, slot: int, global_rect: QRect, config: dict):
+        if self._queue_or_start_overlay(self.start_card, slot, global_rect, config):
+            return
+        entity_id, kind = (config or {}).get('entity_id'), (config or {}).get('type')
+        source_btn = self._button_at(slot)
+        if not entity_id or not source_btn or kind not in self._cards:
+            return
+        card = self._active_card = self._cards[kind]
+        self._active_card_entity = entity_id
+        state = self._entity_states.get(entity_id) or {}
+        base_color, accent_color = self._overlay_colors(config, "#0078d4")
+        target_rect = self._calculate_target_rect_and_siblings(source_btn, slot, overlay_type=kind)
+        if len((state.get('attributes') or {}).get('options') or ()) > 4:
+            self._grow_to_rows(target_rect, source_btn, 3)
+        self._grow_to_min_height(target_rect, source_btn, TWO_ROW_MIN_HEIGHT)
+        self._add_covered_siblings(card, source_btn, target_rect)
+        card.set_border_effect(self._border_effect)
+        card.start_morph(
+            self._local_rect(global_rect),
+            target_rect,
+            state,
+            config.get('label') or t(f'button_editor.type.{kind}'),
+            kind,
+            self._temperature_unit_preference,
+            color=accent_color,
+            base_color=base_color,
+        )
+
+    def on_card_commands(self, calls: list):
+        if self._active_card_entity:
+            self._send_in_order(self._active_card_entity, calls)
+
+    def _send_in_order(self, entity_id: str, calls: list):
+        """Each (service, data) once Home Assistant has answered the one before."""
+        if not calls:
+            return
+        (service, data), *later = calls
+        request = {"service": f"{entity_domain(entity_id)}.{service}", "entity_id": entity_id, "service_data": data}
+        if later:
+            request['when_done'] = lambda: self._send_in_order(entity_id, later)
+        self._emit_service(request)
+
+    def on_card_finished(self):
+        card, self._active_card, self._active_card_entity = self._active_card, None, None
+        if card:
+            self._restore_overlay_state(card)
         self.parent_widget.activateWindow()
         self._check_pending_actions()
 

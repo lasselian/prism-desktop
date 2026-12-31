@@ -44,7 +44,7 @@ from ui.widgets.dashboard_button_painter import (
 )
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager, tile_tone
 from ui.visuals.weather_sky import SKIES
-from ui.widgets import calendar_text, tile_text
+from ui.widgets import appliance, calendar_text, tile_text, timer_text
 import math
 import re
 import time
@@ -85,6 +85,9 @@ _RAW_STATE_DEFAULTS = {
     'vacuum': 'unknown',
     'alarm_control_panel': 'disarmed',
     'automation': 'off',
+    'person': 'unknown',
+    'select': 'unknown',
+    'timer': 'unknown',
 }
 
 # Tile type -> (signal that opens its overlay, whether the signal also carries the config)
@@ -98,6 +101,10 @@ _OVERLAY_REQUESTS = {
     'lawn_mower': ('mower_requested', False),
     'vacuum': ('vacuum_requested', False),
     'alarm_control_panel': ('alarm_requested', False),
+    'humidifier': ('card_requested', False),
+    'select': ('card_requested', False),
+    'timer': ('card_requested', False),
+    'water_heater': ('card_requested', False),
 }
 
 
@@ -302,6 +309,7 @@ class DashboardButton(QFrame):
     mower_requested = pyqtSignal(int, QRect)  # slot, geometry (for mower overlay)
     vacuum_requested = pyqtSignal(int, QRect)  # slot, geometry (for vacuum overlay)
     alarm_requested = pyqtSignal(int, QRect)  # slot, geometry (for alarm control panel overlay)
+    card_requested = pyqtSignal(int, QRect)  # slot, geometry (for every type without a signal of its own)
     volume_scroll = pyqtSignal(str, float)  # entity_id, new_volume (for scroll wheel)
     media_command_requested = pyqtSignal(dict)
     resize_requested = pyqtSignal(int, int, int)  # slot, span_x, span_y
@@ -418,6 +426,11 @@ class DashboardButton(QFrame):
         self.sky_motion = QTimeLine(motion.SKY, self)
         self.sky_motion.setUpdateInterval(50)
         self.sky_motion.valueChanged.connect(lambda _: self.update())
+
+        # A running timer: until another second shows
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setSingleShot(True)
+        self._countdown_timer.timeout.connect(self.refresh_countdown)
 
         # Bounce animation on click
         self._bounce_offset = 0.0
@@ -835,6 +848,10 @@ class DashboardButton(QFrame):
         if btn_type == 'calendar':
             now = calendar_text.local_now()
             return now.day, calendar_text.tile_text(self.coming_events, now), self._day_line(now)
+        if btn_type == 'timer':
+            return self._countdown()
+        if btn_type == 'person':
+            return self.portrait is not None
         return (
             tile_text.percent(btn_type, self._attributes),
             self._attributes.get('battery_level'),
@@ -853,6 +870,14 @@ class DashboardButton(QFrame):
         if self.offline:
             return None
         return next((pixmap for pixmap in candidates if pixmap is not None and not pixmap.isNull()), None)
+
+    @property
+    def portrait(self) -> QPixmap | None:
+        """The picture of a person, which takes the place of the icon unless one was chosen for the tile."""
+        wanted = self.config.get('type') == 'person' and self._attributes.get('entity_picture')
+        if not wanted or self.config.get('icon') or self.offline:
+            return None
+        return self._album_art if self._album_art is not None and not self._album_art.isNull() else None
 
     @property
     def sky(self) -> str | None:
@@ -1058,12 +1083,14 @@ class DashboardButton(QFrame):
         self._update_anim_bg_timer()
         if self.config.get('type') == 'sun':
             self.update_content()  # the countdown stood still while hidden
+        self.refresh_countdown()
         if self.entry_anim.state() == QPropertyAnimation.State.Paused:
             self.play_entry_animation()  # emptied, but the window opened on the settings and not on the grid
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self._anim_bg_timer.stop()
+        self._countdown_timer.stop()
         self._rest_sky()
 
     def resizeEvent(self, event):
@@ -1132,6 +1159,60 @@ class DashboardButton(QFrame):
             self._show_tile('calendar', icon, text.short if text.is_on else name, headline=(big,))
         else:
             self._show_tile('calendar', icon, text.short if self.span_x == 1 else text.long)
+
+    def _countdown(self) -> timer_text.Countdown:
+        state = 'unknown' if self._state == 'off' else self._state
+        return timer_text.countdown(state, self._attributes, calendar_text.local_now())
+
+    def refresh_countdown(self):
+        """Show how much is left of a timer, and look again when that changes."""
+        if self.config.get('type') != 'timer':
+            return
+        self.update_content()
+        wait = timer_text.next_change(self._state, self._attributes, calendar_text.local_now())
+        if wait is None or self.offline or not self.isVisible():
+            self._countdown_timer.stop()
+        else:
+            self._countdown_timer.start(wait)
+
+    def _update_timer_view(self):
+        left = self._countdown()
+        self.level = left.part
+        states, headline = (f"{left.time} · {left.note[0]}", left.time), ()
+        if self.span_y >= 2:
+            states, headline = left.note, (left.time,)
+        icon = self._icon_or(get_icon_for_type('timer', self._state))
+        self._show_tile('timer', icon, states, headline=headline)
+
+    def _update_select_view(self):
+        """The option that is chosen, in large type where it fits."""
+        option = tile_text.option_word('unknown' if self._state == 'off' and not self._attributes else self._state)
+        icon = self._icon_or(get_icon_for_type('select', self._state))
+        if self.span_y >= 2 and tile_text.fit_large((option,), self.width_for_text, 28)[0]:
+            self._show_tile('select', icon, '', headline=(option,))
+        else:
+            self._show_tile('select', icon, option)
+
+    def _update_person_view(self):
+        icon = '' if self.portrait else self._icon_or(get_icon_for_type('person', self._state))
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        lines = 1 if self.portrait and self.span_y == 1 else 0
+        self._show_tile('person', icon, self._state_word('person'), max_lines=lines)
+
+    def _update_appliance_view(self):
+        """A humidifier or a water heater, laid out like a thermostat."""
+        kind = self.config['type']
+        reading = appliance.read(kind, self._value or {}, self.temperature_unit_preference)
+        states, both = reading.tile_states()
+        now, headline = _compute_fraction(reading.now, reading.low, reading.high), ()
+        if self.large and now is not None:
+            target = None if self._state == 'off' else _compute_fraction(reading.target, reading.low, reading.high)
+            self.dial = (now, () if target is None else (target,))
+        if self.span_y >= 2 and reading.now is not None:
+            headline = (reading.text(reading.now),)
+        else:
+            states = both
+        self._show_tile(kind, self._icon_or(get_icon_for_type(kind, self._state)), states, headline=headline)
 
     def _update_widget_view(self):
         """Update generic sensor widget."""
@@ -1302,7 +1383,7 @@ class DashboardButton(QFrame):
         if self.config.get('entity_id', '').startswith(('button.', 'input_button.')):
             return ''  # their state is the time of the last press
         # "off" is also what a tile starts with, and a lock is never off: nothing is known about it yet.
-        never_off = btn_type in ('lock', 'curtain', 'vacuum', 'lawn_mower', 'alarm_control_panel')
+        never_off = btn_type in ('lock', 'curtain', 'vacuum', 'lawn_mower', 'alarm_control_panel', 'person')
         return tile_text.state_word('unknown' if never_off and self._state == 'off' else self._state)
 
     _VIEW_UPDATERS = {
@@ -1317,6 +1398,11 @@ class DashboardButton(QFrame):
         'camera': _update_camera_view,
         '3d_printer': _update_3d_printer_view,
         'input_number': _update_input_number_view,
+        'timer': _update_timer_view,
+        'select': _update_select_view,
+        'person': _update_person_view,
+        'humidifier': _update_appliance_view,
+        'water_heater': _update_appliance_view,
         'sun': _update_sun_view,
         'pin_window': _update_pin_window_view,
     }
@@ -1441,6 +1527,7 @@ class DashboardButton(QFrame):
         if btn_type in _RAW_STATE_DEFAULTS:
             # The raw HA state drives both the view text and the "on" styling.
             self.set_state(state.get('state', _RAW_STATE_DEFAULTS[btn_type]))
+            self.refresh_countdown()
             return
         applier = self._STATE_APPLIERS.get(btn_type)
         if applier is None:
@@ -1472,6 +1559,10 @@ class DashboardButton(QFrame):
     def _apply_climate_state(self, state: dict, attributes: dict):
         self._value = state  # the view needs the room temperature, the target and the unit
         self.set_state(tile_text.climate_activity(state))
+
+    def _apply_appliance_state(self, state: dict, attributes: dict):
+        self._value = state  # the view needs what it measures, the target and the modes
+        self.set_state(appliance.read(self.config['type'], state, self.temperature_unit_preference).activity)
 
     def _apply_curtain_state(self, state: dict, attributes: dict):
         self.set_state(state.get('state', 'closed'))
@@ -1513,6 +1604,8 @@ class DashboardButton(QFrame):
     _STATE_APPLIERS = {
         'widget': _apply_widget_state,
         'climate': _apply_climate_state,
+        'humidifier': _apply_appliance_state,
+        'water_heater': _apply_appliance_state,
         'curtain': _apply_curtain_state,
         'weather': _apply_weather_state,
         'calendar': _apply_calendar_state,
@@ -1688,6 +1781,9 @@ class DashboardButton(QFrame):
         elif btn_type == 'input_number':
             self._ignore_release = True
             self.number_requested.emit(self.slot, rect)
+        elif btn_type in ('humidifier', 'select', 'timer', 'water_heater'):
+            self._ignore_release = True
+            self.card_requested.emit(self.slot, rect)
 
     def _lock_resolve_action(self):
         """What a tap on this lock button would do right now: 'lock', 'unlock', or None."""
@@ -1962,7 +2058,7 @@ class DashboardButton(QFrame):
         if self.config:
             self.trigger_feedback(pos)  # Show feedback BEFORE emit
         btn_type = self.config.get('type') if self.config else None
-        if btn_type == 'sun':
+        if btn_type in ('sun', 'person'):
             return  # informational only: feedback, no service call
         if btn_type == 'media_player':
             self.clicked.emit({**self.config, 'action': self._media_action_at(pos)})

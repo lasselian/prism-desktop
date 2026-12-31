@@ -39,6 +39,8 @@ _WORDS = frozenset(
         'finished',
         'offline',
         'unknown',
+        'home',
+        'away',
     }
 )
 _CLIMATE_WORDS = frozenset({'heat', 'cool', 'auto', 'dry', 'fan_only', 'heat_cool'})
@@ -59,8 +61,7 @@ _ALARM_WORDS = {
 def state_word(state) -> str:
     """'docked' -> 'Docked', in the app's language where there is a word for it."""
     state = str(state or 'unknown')
-    if state == 'unavailable':
-        state = 'offline'
+    state = {'unavailable': 'offline', 'not_home': 'away'}.get(state, state)
     if state in _CLIMATE_WORDS:
         return t(f'overlay.climate.{state}')
     if state in _WORDS:
@@ -68,6 +69,33 @@ def state_word(state) -> str:
     if state in _ALARM_WORDS:
         return t(f'overlay.alarm.state_{_ALARM_WORDS[state]}')
     return state[:1].upper() + state[1:].replace('_', ' ')
+
+
+# Modes of humidifiers and water heaters with a translation under "mode"
+_MODES = frozenset(
+    {
+        'normal',
+        'eco',
+        'boost',
+        'comfort',
+        'sleep',
+        'baby',
+        'electric',
+        'performance',
+        'high_demand',
+        'heat_pump',
+        'gas',
+    }
+)
+
+
+def option_word(option: str) -> str:
+    """A mode or an option of a dropdown: 'heat_pump' -> 'Heat pump', but one that somebody typed stays as it is."""
+    if option in _MODES:
+        return t(f'mode.{option}')
+    if option == 'auto':
+        return t('overlay.climate.auto')
+    return option if option != option.lower() or ' ' in option else state_word(option)
 
 
 # Every 3D printer integration has its own names for the same thing.
@@ -175,6 +203,29 @@ def climate_activity(state_obj: dict) -> str:
     return 'on'
 
 
+def humidifier_activity(state_obj: dict) -> str:
+    """'humidifying', 'drying', 'idle', 'on' (it doesn't say more), 'off' or 'unknown'."""
+    if state_obj.get('state') != 'on':
+        return 'off' if state_obj.get('state') == 'off' else 'unknown'
+    attrs = state_obj.get('attributes') or {}
+    if attrs.get('action') in ('humidifying', 'drying', 'idle'):
+        return attrs['action']
+    # Not every one reports what it is doing: compare the room with the target.
+    try:
+        gap = float(attrs['humidity']) - float(attrs['current_humidity'])
+    except (KeyError, TypeError, ValueError):
+        return 'on'
+    if attrs.get('device_class') == 'dehumidifier':
+        return 'drying' if gap < 0 else 'idle'
+    return 'humidifying' if gap > 0 else 'idle'
+
+
+def activity(btn_type: str, state_obj: dict) -> str | None:
+    """What a tile's colour depends on: for some types that is more than Home Assistant's state."""
+    read = {'climate': climate_activity, 'humidifier': humidifier_activity}.get(btn_type)
+    return read(state_obj) if read else state_obj.get('state')
+
+
 def climate_text(state_obj: dict, unit_preference) -> tuple[str, tuple, tuple]:
     """('16°', ('Heating to 21.5°', '→ 21.5°'), ('16° · Heating to 21.5°', '16 → 21.5°', '16°')): the room, the state, both."""
     attrs = state_obj.get('attributes') or {}
@@ -189,7 +240,7 @@ def climate_text(state_obj: dict, unit_preference) -> tuple[str, tuple, tuple]:
     if not target and degrees('target_temp_low') and degrees('target_temp_high'):
         target = f"{degrees('target_temp_low')}–{degrees('target_temp_high')}"
     room, states = degrees('current_temperature'), _climate_state(state_obj, target)
-    return room, states, _with_room(room, states, target)
+    return room, states, with_room(room, states, target)
 
 
 def climate_card_text(state_obj: dict, target: str, unit: str) -> tuple:
@@ -203,10 +254,10 @@ def climate_card_text(state_obj: dict, target: str, unit: str) -> tuple:
         states = (state_word('idle' if attrs.get('hvac_action') == 'idle' else state_obj['state']),)
     else:
         states = _climate_state(state_obj, target)
-    return _with_room('' if room is None else f"{room:.1f}".removesuffix('.0') + '°', states, target)
+    return with_room('' if room is None else f"{room:.1f}".removesuffix('.0') + '°', states, target)
 
 
-def _with_room(room: str, states: tuple, target: str) -> tuple:
+def with_room(room: str, states: tuple, target: str) -> tuple:
     """From long to short; two temperatures without a word or an arrow between them would say nothing."""
     if not room:
         return states

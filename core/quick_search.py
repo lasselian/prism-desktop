@@ -52,14 +52,19 @@ ENTITY_DOMAINS = {
     'climate': {'climate'},
     'curtain': {'cover'},
     'fan': {'fan'},
+    'humidifier': {'humidifier'},
     'media_player': {'media_player'},
     'script': {'script'},
     'scene': {'scene'},
+    'select': {'select', 'input_select'},
+    'timer': {'timer'},
+    'person': {'person'},
     'camera': {'camera', 'image'},
     'weather': {'weather'},
     'lock': {'lock'},
     'lawn_mower': {'lawn_mower'},
     'vacuum': {'vacuum'},
+    'water_heater': {'water_heater'},
     'sun': {'sun'},
 }
 
@@ -165,6 +170,11 @@ _DOMAIN_ICONS = {
     'calendar': 'calendar-blank',
     'alarm_control_panel': 'shield-home',
     'image': 'image',
+    'timer': 'timer-outline',
+    'select': 'form-dropdown',
+    'input_select': 'form-dropdown',
+    'water_heater': 'water-boiler',
+    'person': 'account',
 }
 # States that pick the "active" icon of a pair (an unlocked lock counts as active).
 _ACTIVE_STATES = frozenset({'on', 'open', 'opening', 'unlocked', 'unlocking'})

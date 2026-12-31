@@ -47,6 +47,11 @@ def cfg(btype='switch', **extra):
         'alarm_control_panel',
         'input_number',
         'sun',
+        'select',
+        'timer',
+        'person',
+        'humidifier',
+        'water_heater',
         'pin_window',
         'unknown_type',
     ],
@@ -62,7 +67,7 @@ def test_widget_numeric_value_formatting(make):
     b.set_value("21.456C")
     assert b.state_label.text() == "21.5 C"
     b.set_value("not_home")
-    assert b.state_label.text() == "Not home"
+    assert b.state_label.text() == "Away"
 
 
 def test_widget_without_value_shows_dashes(make):

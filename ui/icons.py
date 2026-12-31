@@ -390,5 +390,10 @@ _TYPE_ICONS = {
     "input_number": Icons.GAUGE,
     "weather": Icons.WEATHER_CLOUDY,
     "calendar": Icons.CALENDAR,
+    "timer": lambda state: get_icon("timer-pause-outline" if state == "paused" else "timer-outline"),
+    "select": lambda state: get_icon("form-dropdown"),
+    "person": lambda state: get_icon("account"),
+    "humidifier": lambda state: get_icon("air-humidifier-off" if state == "off" else "air-humidifier"),
+    "water_heater": lambda state: get_icon("water-boiler-off" if state == "off" else "water-boiler"),
     "sun": Icons.WEATHER_SUNNY,  # MDI fallback; the painter draws the real sun tile
 }
