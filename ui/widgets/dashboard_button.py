@@ -201,9 +201,10 @@ def _parse_sensor_value(raw, precision=1):
 
 def _number(value) -> float | None:
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None  # "nan" is a float too
 
 
 def _compute_fraction(num, vmin, vmax):
@@ -403,10 +404,14 @@ class DashboardButton(QFrame):
         self.meter_anim = QPropertyAnimation(self, b"meter_fraction")
         self.meter_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-        # Sun entity entry animation
-        self._sun_entry_fraction = 1.0
-        self.sun_entry_anim = QPropertyAnimation(self, b"sun_entry_fraction")
-        self.sun_entry_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        # How much of what the painter draws (a dial, a line, the sun on its arc) is there yet, after the window
+        # opened or the page changed. The drawings multiply by it, so new readings don't get in its way.
+        self._entry_fraction = 1.0
+        self.entry_anim = QPropertyAnimation(self, b"entry_fraction")
+        self.entry_anim.setDuration(motion.SWEEP)
+        self.entry_anim.setStartValue(0.0)
+        self.entry_anim.setEndValue(1.0)
+        self.entry_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         # The weather on a large tile. It plays once and doesn't loop: the window's shadow makes Qt draw every tile
         # again for each frame.
@@ -577,14 +582,14 @@ class DashboardButton(QFrame):
 
     lock_hold_progress = pyqtProperty(float, get_lock_hold_progress, set_lock_hold_progress)
 
-    def get_sun_entry_fraction(self):
-        return self._sun_entry_fraction
+    def get_entry_fraction(self):
+        return self._entry_fraction
 
-    def set_sun_entry_fraction(self, val):
-        self._sun_entry_fraction = val
+    def set_entry_fraction(self, val):
+        self._entry_fraction = val
         self.update()
 
-    sun_entry_fraction = pyqtProperty(float, get_sun_entry_fraction, set_sun_entry_fraction)
+    entry_fraction = pyqtProperty(float, get_entry_fraction, set_entry_fraction)
 
     def get_bounce_offset(self):
         return self._bounce_offset
@@ -738,30 +743,24 @@ class DashboardButton(QFrame):
         self.update_content()
 
     def play_entry_animation(self, hold: bool = False):
-        """Sweep gauge/perimeter/sun from zero to their current value; hold only empties them. Weather moves a while."""
-        if not self.config.get('entry_animation', True):
+        """Let what the tile draws grow from nothing; hold only empties it. Weather moves a while."""
+        self.entry_anim.stop()
+        self.set_entry_fraction(1.0)  # also if there is nothing to draw any more since it was emptied
+        if not (motion.decorate and self.config.get('entry_animation', True)):
             return
-        if self.config.get('type') == 'sun':
-            self._sweep(self.sun_entry_anim, 1.0, hold)
-        elif self.config.get('display_style') in ('gauge', 'perimeter') and self._sensor_fraction is not None:
-            self._sweep(self.meter_anim, self._sensor_fraction, hold)
-        elif self.sky and motion.decorate and not hold and self._morph_eff.get_opacity() == 1:
+        parts = (self.level, self.dial, self.edge, self.day_line)
+        if hold:  # also a tile that has nothing to draw yet
+            self.entry_anim.start()
+            self.entry_anim.pause()
+        elif self.config.get('type') == 'sun' or self.day or any(part is not None for part in parts):
+            self.entry_anim.start()
+        elif self.sky and self._morph_eff.get_opacity() == 1:
             if self.sky_motion.state() == QTimeLine.State.NotRunning:
                 self.sky_motion.start()
 
     def _rest_sky(self):
         self.sky_motion.stop()
         self.sky_motion.setCurrentTime(0)
-
-    @staticmethod
-    def _sweep(anim, target: float, hold: bool):
-        anim.stop()
-        anim.setDuration(motion.SWEEP)
-        anim.setStartValue(0.0)
-        anim.setEndValue(target)
-        anim.start()
-        if hold:
-            anim.pause()
 
     def update_content(self):
         """Update button content from config."""
@@ -1059,6 +1058,8 @@ class DashboardButton(QFrame):
         self._update_anim_bg_timer()
         if self.config.get('type') == 'sun':
             self.update_content()  # the countdown stood still while hidden
+        if self.entry_anim.state() == QPropertyAnimation.State.Paused:
+            self.play_entry_animation()  # emptied, but the window opened on the settings and not on the grid
 
     def hideEvent(self, event):
         super().hideEvent(event)

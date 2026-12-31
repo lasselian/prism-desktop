@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QPoint, QPointF
 from PyQt6.QtGui import QFontMetricsF, QImage, QMouseEvent, QPixmap
@@ -8,7 +10,7 @@ from ui import motion
 from ui.icons import Icons
 from ui.theme_manager import ThemeManager
 from ui.visuals.weather_sky import SKIES
-from ui.widgets import dashboard_button as db
+from ui.widgets import calendar_text, dashboard_button as db, dashboard_button_painter as painter_mod
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager
 from ui.widgets.dashboard_button import (
     _parse_sensor_value,
@@ -643,13 +645,79 @@ def test_a_meter_glides_only_to_a_new_reading_you_can_see(make, monkeypatch):
     assert b.meter_fraction == first
 
 
-def test_the_dial_waits_empty_until_the_window_has_faded_in(make):
-    b = gauge(make)
-    b.show()
+DRAWINGS = {
+    'gauge': (cfg('widget', display_style='gauge'), '62'),
+    'perimeter': (cfg('widget', display_style='perimeter'), '62'),
+    'bar': (cfg('widget', display_style='bar'), '62'),
+    'last 24 hours': (cfg('widget', display_style='history', span_x=2, span_y=2), '62'),
+    'light': (cfg(span_y=2), 'on', {'brightness': 150}),
+    'thermostat': (cfg('climate', span_x=2, span_y=2), 'heat', {'current_temperature': 21, 'temperature': 23}),
+    'number': (cfg('input_number', span_x=2, span_y=2), '62', {'min': 0, 'max': 100}),
+    'calendar': (cfg('calendar', span_x=2, day_line=True), 'off'),
+    'sun': (cfg('sun'), 'above_horizon'),
+}
+
+
+@pytest.fixture
+def drawing(make, monkeypatch):
+    monkeypatch.setattr(calendar_text, 'local_now', lambda: datetime(2026, 6, 21, 12).astimezone())
+    monkeypatch.setattr(painter_mod, '_day_fraction', lambda *_: 0.6)
+
+    def _make(what, **extra):
+        config, state, *attributes = DRAWINGS[what]
+        b = make({**config, **extra})
+        b._events = {'calendar.x': []}  # a tile on its own is its own window
+        b._histories = {'widget.x': ([20.0, 60.0, 45.0] * 8, False)}
+        b.apply_ha_state({'state': state, 'attributes': attributes[0] if attributes else {}})
+        b.update_content()
+        b.grab()  # the new text is laid out
+        return b
+
+    return _make
+
+
+@pytest.mark.parametrize("what", DRAWINGS)
+def test_what_a_tile_draws_grows_to_its_value(drawing, what):
+    b = drawing(what)
+    still = b.grab().toImage()
     b.play_entry_animation(hold=True)
-    assert b.meter_fraction == 0 and b.meter_anim.state() == b.meter_anim.State.Paused
+    empty = b.grab().toImage()
+    assert empty != still and b.entry_anim.state() == b.entry_anim.State.Paused  # until the window has faded in
     b.play_entry_animation()
-    assert b.meter_anim.state() == b.meter_anim.State.Running
+    assert b.entry_anim.state() == b.entry_anim.State.Running and b.grab().toImage() == empty
+    b.entry_anim.setCurrentTime(motion.SWEEP // 5)
+    assert b.grab().toImage() not in (empty, still)
+    b.entry_anim.setCurrentTime(motion.SWEEP)
+    assert b.grab().toImage() == still
+
+
+def test_a_tile_that_was_emptied_never_stays_empty(drawing):
+    b = drawing('gauge')
+    b.play_entry_animation(hold=True)
+    b.show()  # the window opened on the settings, and then the grid came back
+    assert b.entry_anim.state() == b.entry_anim.State.Running
+    b.play_entry_animation(hold=True)
+    b.apply_ha_state({'state': 'unavailable', 'attributes': {}})
+    b.play_entry_animation()  # there is nothing to draw now, but there will be
+    assert b.entry_anim.state() == b.entry_anim.State.Stopped and b.entry_fraction == 1
+
+
+def test_a_level_that_arrives_while_the_window_opens_starts_empty_too(drawing):
+    b = drawing('light')
+    b.set_connection_lost(True)
+    b.play_entry_animation(hold=True)
+    b.set_connection_lost(False)
+    assert b.level and b.entry_fraction == 0
+
+
+@pytest.mark.parametrize("what", ['bar', 'last 24 hours', 'sun'])
+@pytest.mark.parametrize("off", ['on this tile', 'in the system'])
+def test_a_tile_whose_animation_is_off_is_there_at_once(drawing, monkeypatch, what, off):
+    monkeypatch.setattr(motion, 'decorate', off == 'on this tile')
+    b = drawing(what, entry_animation=off == 'in the system')
+    for hold in (True, False):
+        b.play_entry_animation(hold)
+        assert b.entry_anim.state() == b.entry_anim.State.Stopped and b.entry_fraction == 1
 
 
 def weather(make, condition='rainy', span=(2, 2)):

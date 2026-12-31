@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "当日时间线",
   "button_editor.day_line_tooltip": "以时间线显示今天的日程（2x1 及以上）",
   "button_editor.entry_animation_toggle": "打开时播放动画",
-  "button_editor.entry_animation_tooltip": "每次打开仪表盘或切换页面时，弧线从零开始扫过",
+  "button_editor.entry_animation_tooltip": "每次打开仪表盘或切换页面时，从零开始播放动画",
   "button_editor.type.alarm_control_panel": "报警控制面板",
   "button_editor.type.automation": "自动化",
   "button_editor.type.calendar": "日历",

@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "קו היום",
   "button_editor.day_line_tooltip": "הצגת היום כקו עם האירועים שבו, מגודל 2x1",
   "button_editor.entry_animation_toggle": "הנפשה בפתיחה",
-  "button_editor.entry_animation_tooltip": "סריקת הקשת מאפס בכל פעם שלוח המחוונים נפתח או שעוברים בין עמודים",
+  "button_editor.entry_animation_tooltip": "התחלה מאפס בכל פעם שלוח המחוונים נפתח או שעוברים בין עמודים",
   "button_editor.type.alarm_control_panel": "לוח בקרת אזעקה",
   "button_editor.type.automation": "אוטומציה",
   "button_editor.type.calendar": "יומן",

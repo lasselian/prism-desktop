@@ -1616,7 +1616,7 @@ class Dashboard(WindowMoveMixin, QWidget):
         self._trigger_button_entry_animations()
 
     def _trigger_button_entry_animations(self):
-        """Fire entry animations on all currently visible gauge/perimeter/sun buttons."""
+        """Let what the visible tiles draw grow from nothing."""
         for btn in self.buttons:
             if btn.isVisible():
                 btn.play_entry_animation()

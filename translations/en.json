@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "Day line",
   "button_editor.day_line_tooltip": "Show today as a line with its events, from 2x1",
   "button_editor.entry_animation_toggle": "Animate on open",
-  "button_editor.entry_animation_tooltip": "Sweep the arc from zero every time the dashboard opens or you switch pages",
+  "button_editor.entry_animation_tooltip": "Start from zero every time the dashboard opens or you switch pages",
   "button_editor.type.alarm_control_panel": "Alarm control panel",
   "button_editor.type.automation": "Automation",
   "button_editor.type.calendar": "Calendar",

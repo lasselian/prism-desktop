@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "Dagslinje",
   "button_editor.day_line_tooltip": "Visa dagen som en linje med dess händelser, från 2x1",
   "button_editor.entry_animation_toggle": "Animera vid öppning",
-  "button_editor.entry_animation_tooltip": "Svep bågen från noll varje gång dashboarden öppnas eller du byter sidor",
+  "button_editor.entry_animation_tooltip": "Börja från noll varje gång dashboarden öppnas eller du byter sidor",
   "button_editor.type.alarm_control_panel": "Larmpanel",
   "button_editor.type.automation": "Automatisering",
   "button_editor.type.calendar": "Kalender",

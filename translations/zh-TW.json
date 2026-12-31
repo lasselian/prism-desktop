@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "當日時間軸",
   "button_editor.day_line_tooltip": "以時間軸顯示今天的行程（2x1 以上）",
   "button_editor.entry_animation_toggle": "開啟時播放動畫",
-  "button_editor.entry_animation_tooltip": "每次開啟儀表板或切換頁面時，弧線從零開始掃過",
+  "button_editor.entry_animation_tooltip": "每次開啟儀表板或切換頁面時，從零開始播放動畫",
   "button_editor.type.alarm_control_panel": "警報控制面板",
   "button_editor.type.automation": "自動化",
   "button_editor.type.calendar": "行事曆",

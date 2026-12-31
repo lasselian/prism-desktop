@@ -8,7 +8,7 @@ Read these when an animation starts or is made (motion.OPEN), so that reduce() r
 TOUCH = 100  # a press, and fades of what is inside something
 CHANGE = 180  # leaving, switches, small changes
 OPEN = 260  # opening, and anything that gets another size or value
-SWEEP = 800  # dials that fill when the window opens
+SWEEP = 800  # dials and lines that fill when the window opens or the page changes
 GLOW = 1300  # the coloured border and a script's pulse
 SKY = 6000  # the weather on a large tile after the window opens; only if decorate
 

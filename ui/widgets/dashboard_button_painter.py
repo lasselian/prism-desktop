@@ -662,7 +662,7 @@ def _draw_level(painter, button):
     path.addRoundedRect(line, height / 2, height / 2)
     painter.fillPath(path, track)
     done = QRectF(line)
-    done.setWidth(line.width() * button.level)
+    done.setWidth(line.width() * button.level * button.entry_fraction)
     if is_rtl():
         done.moveRight(line.right())
     path = QPainterPath()
@@ -966,7 +966,7 @@ def _draw_sun(painter, button):
     fraction = (_day_fraction if above else _night_fraction)(button.sun_next_rising, button.sun_next_setting)
     if fraction is not None:
         pulse = (1.0 + math.sin(button.sun_pulse_phase * 2.0 * math.pi)) / 2.0
-        (_draw_sun_dot if above else _draw_moon)(painter, arc_rect, fraction * button._sun_entry_fraction, pulse)
+        (_draw_sun_dot if above else _draw_moon)(painter, arc_rect, fraction * button.entry_fraction, pulse)
 
 
 WIDE_DRAWING = 76  # how wide the sun's arc or the line of a day is beside the text
@@ -1099,7 +1099,7 @@ def _draw_dial(painter, button, fraction, marks=()):
     thickness = size / 8
     square = _corner(button, size, size * 0.86)  # nothing is drawn below that: it is open at the bottom
     square.setHeight(size)
-    DashboardButtonPainter.draw_gauge_arc(painter, square, fraction, fill, track, thickness)
+    DashboardButtonPainter.draw_gauge_arc(painter, square, fraction * button.entry_fraction, fill, track, thickness)
     inset = thickness / 2
     for mark in marks:
         point = QPointF(*_arc_point(square.adjusted(inset, inset, -inset, -inset), mark, 270.0))
@@ -1118,7 +1118,8 @@ def _draw_edge(painter, button):
     painter.setPen(QPen(track, 3))
     painter.drawRoundedRect(line, 10.5, 10.5)
     painter.save()
-    painter.setClipRect(rect.adjusted(0, rect.height() * (1 - button.edge), 0, 0), Qt.ClipOperation.IntersectClip)
+    dark = rect.height() * (1 - button.edge * button.entry_fraction)
+    painter.setClipRect(rect.adjusted(0, dark, 0, 0), Qt.ClipOperation.IntersectClip)
     painter.setPen(QPen(fill, 3))
     painter.drawRoundedRect(line, 10.5, 10.5)
     painter.restore()
@@ -1152,7 +1153,7 @@ def _draw_day_line(painter, button, now: float, events):
     block(0, 1, track)
     for start, end in events:
         block(start, end, _ink(button.state_label))
-    x = 4 + now * (line.width() - 8)
+    x = 4 + now * button.entry_fraction * (line.width() - 8)
     painter.setPen(QPen(QColor(0, 0, 0, 90), 1))  # or a white dot can't be seen on a white block
     painter.setBrush(fill)
     painter.drawEllipse(QPointF(line.right() - x if is_rtl() else line.x() + x, line.center().y()), 4, 4)
@@ -1200,9 +1201,16 @@ def _draw_day(painter, button):
         line.cubicTo(this + QPointF(third, slopes[i]), after - QPointF(third, slopes[i + 1]), after)
     ink = QColor(_ink(button.state_label))
     ink.setAlpha(170)
-    painter.setPen(QPen(ink, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    pen = QPen(ink, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    dot = points[0]
+    if button.entry_fraction < 1:  # the dot is on its way here from yesterday: one dash, from there to the dot
+        dot = line.pointAtPercent(1 - button.entry_fraction)
+        length = line.length() / pen.widthF()
+        pen.setDashPattern([length, length])
+        pen.setDashOffset(length * (1 + button.entry_fraction))  # the path starts at now
+    painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawPath(line)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(_drawing_colors(button)[0])
-    painter.drawEllipse(points[0], radius, radius)
+    painter.drawEllipse(dot, radius, radius)

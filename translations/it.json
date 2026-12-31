@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "Linea del giorno",
   "button_editor.day_line_tooltip": "Mostra la giornata di oggi come una linea con i suoi eventi, da 2x1",
   "button_editor.entry_animation_toggle": "Anima all'apertura",
-  "button_editor.entry_animation_tooltip": "Fa partire l'arco da zero ogni volta che si apre il pannello o si cambia pagina",
+  "button_editor.entry_animation_tooltip": "Parte da zero ogni volta che si apre il pannello o si cambia pagina",
   "button_editor.type.alarm_control_panel": "Pannello di allarme",
   "button_editor.type.automation": "Automazione",
   "button_editor.type.calendar": "Calendario",

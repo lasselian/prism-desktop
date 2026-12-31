@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "Päiväviiva",
   "button_editor.day_line_tooltip": "Näytä tämä päivä viivana tapahtumineen, koosta 2x1 alkaen",
   "button_editor.entry_animation_toggle": "Animoi avattaessa",
-  "button_editor.entry_animation_tooltip": "Pyyhkäise kaari nollasta joka kerta kun kojelauta avataan tai vaihdat sivuja",
+  "button_editor.entry_animation_tooltip": "Aloita nollasta joka kerta kun kojelauta avataan tai vaihdat sivuja",
   "button_editor.type.alarm_control_panel": "Hälytyksen ohjauspaneeli",
   "button_editor.type.automation": "Automaatio",
   "button_editor.type.calendar": "Kalenteri",

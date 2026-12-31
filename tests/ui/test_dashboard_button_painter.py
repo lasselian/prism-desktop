@@ -802,8 +802,24 @@ def test_the_line_of_a_day_ends_with_the_reading_of_now(make):
     b._histories = {'widget.x': ([20.0] * 5, False)}
     assert b.day == []
     b._histories = {'widget.x': ([20.0] * 24, False)}
-    b.apply_ha_state({'state': 'unknown', 'attributes': {}})
-    assert b.day == []
+    for no_number in ('unknown', 'nan', 'inf'):
+        b.apply_ha_state({'state': no_number, 'attributes': {}})
+        assert b.day == []
+
+
+@pytest.mark.parametrize("language", ['en', 'he'])
+def test_the_line_of_a_day_never_runs_ahead_of_its_dot(make, language):
+    init_localization(language)
+    b = make(cfg('widget', display_style='history', span_x=2, span_y=2))
+    b.apply_ha_state({'state': '0', 'attributes': {'unit_of_measurement': 'W'}})
+    without = b.grab().toImage()
+    b._histories = {'widget.x': ([0.0, 2000.0] * 12, False)}  # as steep as it gets
+    b.update_content()
+    b.grab()  # the new text is laid out
+    b.set_entry_fraction(0)
+    dot = b.grab().toImage()
+    drawn = [y for x in range(b.width()) for y in range(b.height()) if dot.pixelColor(x, y) != without.pixelColor(x, y)]
+    assert drawn and max(drawn) - min(drawn) <= 10  # only the dot
 
 
 @pytest.mark.parametrize("span", [(1, 1), (2, 1), (1, 2), (2, 2), (4, 3)])

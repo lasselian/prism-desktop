@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "1日のライン",
   "button_editor.day_line_tooltip": "今日の予定をラインで表示します（2x1以上）",
   "button_editor.entry_animation_toggle": "開くときにアニメーション",
-  "button_editor.entry_animation_tooltip": "ダッシュボードを開いたときやページを切り替えたときに、毎回ゲージの弧をゼロから動かします",
+  "button_editor.entry_animation_tooltip": "ダッシュボードを開いたときやページを切り替えたときに、毎回ゼロから動かします",
   "button_editor.type.alarm_control_panel": "アラームコントロールパネル",
   "button_editor.type.automation": "オートメーション",
   "button_editor.type.calendar": "カレンダー",

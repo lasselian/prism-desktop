@@ -15,6 +15,8 @@
 
 - Shutting down the PC or putting it to sleep now sets the **Logged In** sensor to `logged-out` in Home Assistant, and waking it sets it back to `logged-in`. Before, only a command sent from Home Assistant did, so the PC showed as logged in while it was off. This needs systemd-logind or elogind on Linux.
 - The **Logged In** sensor no longer goes to `logged-out` and straight back every time Prism reconnects, such as after sleep or a Home Assistant restart, which could set off automations.
+- In the new design, everything a tile draws now fills up when the dashboard opens and when you change pages: bars, the 24-hour line, the dial of a thermostat, and how bright a light is or how far a blind is open. Before, only the styles **Gauge** and **Perimeter** and the sun did. You can turn it off for a sensor with **Animate on open**, now also in the styles **Bar** and **24-hour line**.
+- In the new design on GNOME, a gauge no longer stays empty when you close the dashboard in its settings, open it again and go back to your tiles.
 
 ## 2.0.1
 

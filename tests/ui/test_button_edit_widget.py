@@ -246,12 +246,10 @@ def test_display_style_controls_range_rows(make):
     w.size_changed.connect(lambda: sizes.append(1))
     w.display_style_combo.setCurrentIndex(2)
     assert sizes
-    assert w.form.isRowVisible(w.sensor_min_spin) and not w.form.isRowVisible(w.entry_animation_toggle)
-    w.display_style_combo.setCurrentIndex(1)
-    assert w.form.isRowVisible(w.entry_animation_toggle)
-    for style in (0, 4):  # normal, and a line of the last 24 hours
+    for style in range(5):  # normal, gauge, bar, perimeter, and a line of the last 24 hours
         w.display_style_combo.setCurrentIndex(style)
-        assert not w.form.isRowVisible(w.sensor_min_spin) and not w.form.isRowVisible(w.entry_animation_toggle)
+        assert w.form.isRowVisible(w.sensor_min_spin) is (style in (1, 2, 3))
+        assert w.form.isRowVisible(w.entry_animation_toggle) is (style != 0)
 
 
 @pytest.mark.parametrize("style", ['normal', 'gauge', 'bar', 'perimeter', 'history'])

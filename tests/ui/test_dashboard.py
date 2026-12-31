@@ -822,6 +822,16 @@ def test_window_opacity_is_left_alone_on_wayland_and_gnome(dash, monkeypatch, qt
     assert seen == calls
 
 
+def test_a_level_grows_when_the_window_opens_and_when_the_page_changes(make_dashboard):
+    lamp = {'type': 'switch', 'label': 'Lamp', 'row': 0, 'col': 0, 'span_y': 2}
+    d = make_dashboard([{**lamp, 'entity_id': 'light.a'}, {**lamp, 'entity_id': 'light.b', 'page': 1}])
+    for entity, go in (('light.a', d.show_near_tray), ('light.b', lambda: d.jump_to_page(1))):
+        d.update_entity_state(entity, {'state': 'on', 'attributes': {'brightness': 150}})
+        go()
+        tile = by_entity(d, entity)
+        assert tile.level and tile.entry_anim.state() == tile.entry_anim.State.Running
+
+
 # -- Wayland stage -------------------------------------------------------------
 
 

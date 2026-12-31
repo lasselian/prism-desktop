@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "Linija dana",
   "button_editor.day_line_tooltip": "Prikazuje današnji dan kao liniju sa događajima, od veličine 2x1",
   "button_editor.entry_animation_toggle": "Animirati pri otvaranju",
-  "button_editor.entry_animation_tooltip": "Prebriši luk od nule svaki put kada se otvori ili prebaci strana ekrana",
+  "button_editor.entry_animation_tooltip": "Počni od nule svaki put kada se otvori ili prebaci strana ekrana",
   "button_editor.type.alarm_control_panel": "Alarmni panel",
   "button_editor.type.automation": "Automatika",
   "button_editor.type.calendar": "Kalendar",

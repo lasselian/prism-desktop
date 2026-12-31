@@ -203,7 +203,7 @@
   "button_editor.day_line_toggle": "Линия дня",
   "button_editor.day_line_tooltip": "Показывает сегодняшний день в виде линии с событиями, начиная с размера 2x1",
   "button_editor.entry_animation_toggle": "Анимировать при открытии",
-  "button_editor.entry_animation_tooltip": "Запускает анимацию дуги с нуля при каждом открытии панели или смене страниц",
+  "button_editor.entry_animation_tooltip": "Запускает анимацию с нуля при каждом открытии панели или смене страниц",
   "button_editor.type.alarm_control_panel": "Панель управления сигнализацией",
   "button_editor.type.automation": "Автоматизация",
   "button_editor.type.calendar": "Календарь",

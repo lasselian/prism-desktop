@@ -881,7 +881,7 @@ class ButtonEditWidget(QWidget):
         self.form.setRowVisible(self.sensor_min_spin, needs_range)
         self.form.setRowVisible(self.sensor_max_spin, needs_range)
 
-        needs_anim = is_sensor and style_idx in (1, 3)  # the gauge and perimeter styles
+        needs_anim = is_sensor and style_idx != 0  # every style but Normal draws something
         self.form.setRowVisible(self.entry_animation_toggle, needs_anim)
 
         # Hide color palette for sensor with Normal display style
@@ -982,7 +982,7 @@ class ButtonEditWidget(QWidget):
         if hasattr(self, 'icon_label'):
             self.icon_label.setVisible(show_icon)
 
-        # Sun: show the animate-on-open toggle (sensor gauge/perimeter are handled by _on_display_style_changed)
+        # Sun: show the animate-on-open toggle (sensors are handled by _on_display_style_changed)
         if is_sun:
             self.form.setRowVisible(self.entry_animation_toggle, True)
         elif current_type != 'widget':
