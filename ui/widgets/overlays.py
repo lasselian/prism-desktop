@@ -24,13 +24,14 @@ from PyQt6.QtGui import (
     QPainter,
     QPainterPath,
 )
-from ui.icons import get_icon, get_icon_for_type, get_mdi_font, Icons, weather_font, weather_icon
+from ui.icons import get_icon, get_icon_for_type, get_mdi_font, Icons
 from core.temperature_utils import format_temperature
 from core.localization_manager import is_rtl, t
 from ui import motion
 from ui.styles import SECONDARY_ON_DARK, SECONDARY_ON_LIGHT, hover_fill
 from ui.visuals.background_generator import BackgroundGenerator
 from ui.visuals.dashboard_effects import draw_border
+from ui.visuals.weather_sky import draw_sky_icon
 from ui.widgets import appliance, calendar_text, tile_text, timer_text
 from ui.widgets.dashboard_button_painter import (
     DashboardButtonPainter,
@@ -2074,9 +2075,10 @@ class WeatherOverlay(CardOverlay):
             readings.append((Icons.GAUGE, f"{attrs['pressure']} {attrs.get('pressure_unit', '')}".strip()))
         beside = QRectF(self._place(MARGIN, 22, self.width() - 2 * MARGIN - 28 - 14, 20))
         taken = draw_readings(painter, readings, beside, self.width() * 0.45, self._muted())
-        icon = weather_icon(self._current_state.get('state', 'unknown'))
         states = (f"{now} · {span}" if span else now, now)
-        self._draw_header(painter, icon, self._text, states, end=int(taken) + 10, icon_font=weather_font(22))
+        self._draw_header(painter, '', self._text, states, end=int(taken) + 10)
+        icon = QRectF(self._place(MARGIN + 5, 19, 26, 26))  # in the header's circle
+        draw_sky_icon(painter, icon, self._current_state.get('state', 'unknown'), self._fg_color())
 
         area = self.rect().adjusted(MARGIN, HEADER_BOTTOM, -MARGIN, -MARGIN)
         if days:

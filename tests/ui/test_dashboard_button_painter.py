@@ -1,18 +1,19 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QPropertyAnimation, QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap
 
 from core.localization_manager import init_localization
 from ui.icons import _WEATHER_ICONS, Icons, load_mdi_font, weather_icon
 from ui.theme_manager import ThemeManager
-from ui.visuals.weather_sky import SKIES
+from ui.visuals.weather_sky import SKIES, _falling, draw_sky_icon
 from ui.widgets import dashboard_button as db
 from ui.widgets import dashboard_button_painter as painter_mod
 from ui.widgets import dashboard_button_styles as styles_mod
 from ui.widgets.dashboard_button_painter import DashboardButtonPainter as P
 from ui.widgets.dashboard_button_styles import DashboardButtonStyleManager as SM
+from ui.widgets.overlays import WeatherOverlay
 
 
 @pytest.fixture
@@ -255,6 +256,68 @@ def test_weather_without_a_sky_keeps_its_icon(make, condition):
     assert b.sky is None and b.value_label.text() == weather_icon(condition)
 
 
+def sky_icon(condition, opacity=1.0):
+    """The icon in a box of 26 pixels with a margin of 10, eight times as large."""
+    image = QImage(46 * 8, 46 * 8, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.scale(8, 8)
+    painter.setOpacity(opacity)
+    draw_sky_icon(painter, QRectF(10, 10, 26, 26), condition, QColor('white'))
+    painter.end()
+    return image
+
+
+@pytest.mark.parametrize("condition", [*SKIES, 'exceptional'])
+def test_weather_card_icons_fit_and_fade_with_the_card(qapp, condition):
+    load_mdi_font()
+    icon = sky_icon(condition)
+    drawn = [(x, y) for x in range(icon.width()) for y in range(icon.height()) if icon.pixelColor(x, y).alpha() > 25]
+    xs, ys = zip(*drawn, strict=True)
+    assert min(xs) >= 80 and max(xs) < 288 and min(ys) >= 80 and max(ys) < 288
+    assert abs(min(ys) + max(ys) - 367) < 16  # in the middle, give or take a pixel
+    blank = sky_icon(condition, opacity=0)
+    assert not any(blank.pixelColor(*at).alpha() for at in drawn)
+
+
+def test_falling_drops_leave_the_opacity_as_it_was(qapp):
+    """Or the snow in sleet would fade with the last drop of rain."""
+    image = QImage(8, 8, QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    painter.setOpacity(0.5)
+    assert len(list(_falling(painter, ((1, 1), (2, 2)), 0.07, 4))) == 2
+    assert painter.opacity() == 0.5
+    painter.end()
+
+
+def test_every_weather_has_its_own_icon(qapp):
+    load_mdi_font()
+    icons = [sky_icon(condition) for condition in (*SKIES, 'exceptional')]
+    assert all(a != b for i, a in enumerate(icons) for b in icons[:i])
+    assert sky_icon('') == sky_icon('definitely-not-weather') == sky_icon('cloudy')
+
+
+@pytest.mark.parametrize("platform", ['win32', 'darwin'])
+def test_the_weather_card_has_no_emoji(qapp, monkeypatch, platform):
+    """It looks the same on every system."""
+
+    def card():
+        overlay = WeatherOverlay()
+        forecast = {'datetime': f'{datetime.now().date()}T12:00:00', 'condition': 'rainy', 'temperature': 18}
+        state = {'state': 'exceptional', 'attributes': {'temperature': 20}}
+        overlay.start_morph(QRect(0, 0, 90, 90), QRect(0, 0, 370, 190), state, [forecast], 'Weather')
+        for anim in overlay.findChildren(QPropertyAnimation):
+            anim.stop()
+        overlay.set_morph_progress(1.0)
+        overlay.set_border_progress(1.0)
+        overlay.set_content_opacity(1.0)
+        return overlay.grab().toImage()
+
+    linux = card()
+    monkeypatch.setattr('sys.platform', platform)
+    assert card() == linux
+
+
 def test_values_in_large_type_have_one_size(make):
     """It follows the tile's width, not how long the value is."""
     sizes = set()
@@ -321,6 +384,7 @@ def test_wide_robot_tile_shows_its_battery(make, btype, state):
 
 def test_weather_icon_known_and_unknown():
     assert weather_icon('sunny') != weather_icon('cloudy') == weather_icon('definitely-not-weather')
+    assert all(ord(weather_icon(condition)) > 0xF0000 for condition in _WEATHER_ICONS)  # in the icon font: no emoji
 
 
 def test_reset_state_restores_defaults(make):

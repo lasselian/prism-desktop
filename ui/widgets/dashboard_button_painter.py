@@ -14,13 +14,13 @@ from PyQt6.QtGui import (
     QLinearGradient,
     QRadialGradient,
 )
-from ui.icons import TILE_ICON, get_icon, get_mdi_font, Icons, weather_font, weather_icon
+from ui.icons import TILE_ICON, get_icon, get_mdi_font, Icons
 from core.utils import SYSTEM_FONT
 from core.localization_manager import is_rtl
 from core.temperature_utils import format_temperature
 from ui.visuals.background_generator import BackgroundGenerator
 from ui.visuals.dashboard_effects import draw_border
-from ui.visuals.weather_sky import draw_sky
+from ui.visuals.weather_sky import draw_sky, draw_sky_icon
 from ui.widgets import tile_text
 from ui.widgets.dashboard_button_styles import TONE_COLOURS, readable, tile_tone
 
@@ -706,24 +706,24 @@ def draw_forecast(painter, rect: QRectF, days, ink: QColor, muted: QColor):
     where there is room for it."""
     if not days:
         return
-    icon_h = 26
-    rows = [(14, lambda day: day.name, muted), (icon_h, None, ink), (16, lambda day: day.high, ink)]
+    rows = [(14, lambda day: day.name, muted), (26, None, ink), (16, lambda day: day.high, ink)]
     rows += [(14, lambda day: day.low, muted)] if any(day.low for day in days) else []
     if any(day.rain for day in days) and sum(height for height, *_ in rows) + 14 <= rect.height():
         rows.append((14, lambda day: day.rain, QColor(_RAIN[ink.lightnessF() > 0.5])))
     top = rect.y() + max(0.0, rect.height() - sum(height for height, *_ in rows)) / 2
     width = rect.width() / len(days)
-    small, icon_font = tile_text.text_font(11), weather_font(22)
+    small = tile_text.text_font(11)
     for i, day in enumerate(reversed(days) if is_rtl() else days):
         y = top
         for height, text, color in rows:
             cell = QRectF(rect.x() + i * width, y, width, height)
             y += height
+            if text is None:
+                draw_sky_icon(painter, cell, day.condition, ink)
+                continue
             painter.setPen(color)
-            painter.setFont(icon_font if text is None else small)
-            if color is ink and text is not None:
-                painter.setFont(tile_text.text_font(12, QFont.Weight.DemiBold))
-            painter.drawText(cell, Qt.AlignmentFlag.AlignCenter, text(day) if text else weather_icon(day.condition))
+            painter.setFont(tile_text.text_font(12, QFont.Weight.DemiBold) if color is ink else small)
+            painter.drawText(cell, Qt.AlignmentFlag.AlignCenter, text(day))
 
 
 _RAIN = {True: '#8ab4f8', False: '#1a5fb4'}  # on a dark and on a light background

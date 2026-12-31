@@ -1,11 +1,13 @@
-"""The weather on a large weather tile, as a small picture."""
+"""The weather as a small picture: on a large weather tile, and as an icon on the weather card."""
 
 import math
+from functools import partial
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainterPath, QPen, QPolygonF, QRadialGradient
 
 from core.localization_manager import is_rtl
+from ui.icons import Icons, get_mdi_font
 
 # Home Assistant's condition: what is in the sky, from back to front.
 SKIES = {
@@ -40,13 +42,35 @@ def draw_sky(painter, rect: QRectF, condition: str, ink: QColor, phase: float):
     unit = rect.height() / 118
     painter.scale(-unit if is_rtl() else unit, unit)
     painter.translate(-98, 1)
-    for part in SKIES[condition].split():
+    _draw_parts(painter, _PARTS, SKIES[condition], ink, phase)
+    painter.restore()
+
+
+def draw_sky_icon(painter, rect: QRectF, condition: str, ink: QColor):
+    """The same picture as an icon in the middle of rect. It is drawn, because emoji differ from system to system."""
+    if condition == 'exceptional':  # not a kind of weather
+        painter.setFont(get_mdi_font(round(rect.height() * 0.85)))
+        painter.setPen(ink)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, Icons.ALERT_CIRCLE)
+        return
+    if condition not in SKIES:
+        condition = 'cloudy'
+    x, y, height = _ICON_VIEWS[condition]
+    painter.save()
+    painter.translate(rect.center())
+    painter.scale(rect.height() / height, rect.height() / height)
+    painter.translate(-x, -y)
+    _draw_parts(painter, _ICON_PARTS, SKIES[condition], ink, 0)
+    painter.restore()
+
+
+def _draw_parts(painter, parts: dict, sky: str, ink: QColor, phase: float):
+    for part in sky.split():
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(ink)
-        _PARTS[part](painter, ink, phase)
+        parts[part](painter, ink, phase)
         painter.restore()
-    painter.restore()
 
 
 def _faint(ink: QColor, alpha: float) -> QColor:
@@ -69,12 +93,14 @@ def _swell(phase: float, start: float = 0.0, length: float = 1.0) -> float:
 def _falling(painter, spots, phase: float, times: int):
     """Where each drop is and how far that is below its spot. They fade in and out, and no two next to each other
     fall equally fast."""
+    opacity = painter.opacity()  # a card fades in
     for i, (x, y) in enumerate(spots):
         spot = (0.3, 0.65, 0.4, 0.7, 0.35)[i]
         at = (spot + phase * (times + i % 3)) % 1
-        painter.setOpacity(min(1, 4 * at, 4 * (1 - at)))
+        painter.setOpacity(opacity * min(1, 4 * at, 4 * (1 - at)))
         fallen = 16 * (at - spot)
         yield x, y + fallen, fallen
+    painter.setOpacity(opacity)  # sleet draws rain and then snow
 
 
 def _glow(painter, x: float, y: float, strength: float):
@@ -99,8 +125,8 @@ def _moon(painter, ink, phase):
     painter.drawPath(disc.subtracted(shadow))
 
 
-def _stars(painter, ink, phase):
-    for i, (x, y, radius) in enumerate(((38, 32, 1.2), (47, 12, 1.5), (91, 55, 1.3), (54, 53, 1.1))):
+def _stars(painter, ink, phase, stars=((38, 32, 1.2), (47, 12, 1.5), (91, 55, 1.3), (54, 53, 1.1))):
+    for i, (x, y, radius) in enumerate(stars):
         twinkle = _swell(phase, i / 4, 1 / 4)  # one star at a time
         painter.setBrush(_faint(ink, 0.6 + 0.4 * twinkle))
         radius += 0.6 * twinkle
@@ -128,8 +154,8 @@ def _far_cloud(painter, ink, phase):
     _draw_cloud(painter, 55 + 2 * _drift(phase, 1), 12, 36)
 
 
-def _rain(painter, ink, phase, drops=((49, 62), (59, 66), (69, 62), (79, 66))):
-    painter.setPen(QPen(_faint(ink, 0.7), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+def _rain(painter, ink, phase, drops=((49, 62), (59, 66), (69, 62), (79, 66)), thick=2):
+    painter.setPen(QPen(_faint(ink, 0.7), thick, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     for x, y, fallen in _falling(painter, drops, phase, 4):
         x -= fallen * 3 / 8
         painter.drawLine(QPointF(x, y), QPointF(x - 3, y + 8))
@@ -169,8 +195,8 @@ def _side_rain(painter, ink, phase):
     _rain(painter, ink, phase, ((47, 62), (83, 62)))
 
 
-def _wind(painter, ink, phase, lines=((36, 32, 70, 7), (28, 41, 82, 8), (42, 50, 64, 6))):
-    painter.setPen(QPen(ink, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+def _wind(painter, ink, phase, lines=((36, 32, 70, 7), (28, 41, 82, 8), (42, 50, 64, 6)), thick=3):
+    painter.setPen(QPen(ink, thick, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     for i, (x, y, end, radius) in enumerate(lines):
         x, end = x + 3 * _drift(phase, i), end + 3 * _drift(phase, i)
@@ -201,4 +227,40 @@ _PARTS = {
     'fog': _fog,
     'wind': _wind,
     'gust': _gust,
+}
+
+
+def _icon_sleet(painter, ink, phase):
+    _rain(painter, ink, phase, ((51, 62), (78, 62)), 4)
+    _snow(painter, ink, phase, ((63, 68),), 3.2)
+
+
+# An icon has fewer and larger drops: those of the tile would be less than a pixel.
+_ICON_PARTS = {
+    **_PARTS,
+    'stars': partial(_stars, stars=((46, 21, 2.5), (53, 45, 2))),
+    'rain': partial(_rain, drops=((51, 62), (65, 62), (79, 62)), thick=4),
+    'side_rain': partial(_rain, drops=((46, 62), (86, 62)), thick=4),
+    'snow': partial(_snow, flakes=((49, 64), (63, 70), (77, 64)), radius=3.2),
+    'sleet': _icon_sleet,
+    'hail': partial(_snow, flakes=((49, 65), (63, 71), (77, 65)), radius=4.5),
+    'wind': partial(_wind, thick=4),
+    'gust': partial(_wind, lines=((42, 65, 78, 6),), thick=4),
+}
+# The part of the picture that the icon shows: its middle and its height. All clouds are equally large.
+_ICON_VIEWS = {
+    'sunny': (73, 29, 44),
+    'clear-night': (66, 31, 48),
+    'partlycloudy': (63, 35, 72),
+    'cloudy': (63, 35, 72),
+    'fog': (58, 37, 72),
+    'windy': (59, 40, 72),
+    'windy-variant': (63, 50, 72),
+    'rainy': (63, 48, 72),
+    'pouring': (63, 43, 72),
+    'snowy': (63, 48, 72),
+    'snowy-rainy': (63, 48, 72),
+    'hail': (63, 49, 72),
+    'lightning': (63, 47, 72),
+    'lightning-rainy': (63, 52, 72),
 }
