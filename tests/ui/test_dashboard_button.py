@@ -757,7 +757,7 @@ def test_weather_moves_a_while_and_ends_as_the_still_picture(make, condition):
         lambda b: b.hide(),
         lambda b: b.set_connection_lost(True),
         lambda b: b.apply_ha_state({'state': 'unavailable', 'attributes': {}}),
-        lambda b: b.apply_ha_state({'state': 'exceptional', 'attributes': {}}),
+        lambda b: b.apply_ha_state({'state': 'unknown', 'attributes': {}}),
         lambda b: b.set_spans(2, 1),
         lambda b: b.set_opacity(0.4),  # partly behind an open card
         lambda b: b.reset_state(),

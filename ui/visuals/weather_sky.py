@@ -7,7 +7,6 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainterPath, QPen, QPolygonF, QRadialGradient
 
 from core.localization_manager import is_rtl
-from ui.icons import Icons, get_mdi_font
 
 # Home Assistant's condition: what is in the sky, from back to front.
 SKIES = {
@@ -25,6 +24,7 @@ SKIES = {
     'hail': 'hail cloud',
     'lightning': 'far_cloud bolt cloud',
     'lightning-rainy': 'side_rain bolt cloud',
+    'exceptional': 'warning',
 }
 # Softer than the sun tile's dot and the icons, because these areas are larger. Both show on dark and light tiles.
 _YELLOW = QColor('#e6b83f')
@@ -33,7 +33,7 @@ _GREY = QColor('#909090')
 
 def draw_sky(painter, rect: QRectF, condition: str, ink: QColor, phase: float):
     """In the upper corner across from the text, which "-12°C" doesn't reach. Greys on the tile's own background,
-    but for the sun and lightning: a tile that is all coloured is one that is on.
+    but for the sun, lightning and a warning: a tile that is all coloured is one that is on.
 
     From phase 0 to 1 it moves a little; at both ends it is the still picture, so everything goes round a whole
     number of times."""
@@ -48,11 +48,6 @@ def draw_sky(painter, rect: QRectF, condition: str, ink: QColor, phase: float):
 
 def draw_sky_icon(painter, rect: QRectF, condition: str, ink: QColor):
     """The same picture as an icon in the middle of rect. It is drawn, because emoji differ from system to system."""
-    if condition == 'exceptional':  # not a kind of weather
-        painter.setFont(get_mdi_font(round(rect.height() * 0.85)))
-        painter.setPen(ink)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, Icons.ALERT_CIRCLE)
-        return
     if condition not in SKIES:
         condition = 'cloudy'
     x, y, height = _ICON_VIEWS[condition]
@@ -184,6 +179,16 @@ def _bolt(painter, ink, phase):
     painter.drawPolygon(QPolygonF([QPointF(*point) for point in points]))
 
 
+def _warning(painter, ink, phase):
+    _glow(painter, 70, 31, _swell(phase))
+    painter.setBrush(_YELLOW)
+    painter.setPen(QPen(_YELLOW, 8, join=Qt.PenJoinStyle.RoundJoin))  # round corners
+    painter.drawPolygon(QPolygonF([QPointF(70, 17), QPointF(84, 41), QPointF(56, 41)]))
+    painter.setPen(QPen(QColor('#1e1e1e'), 4.5, cap=Qt.PenCapStyle.RoundCap))
+    painter.drawLine(QPointF(70, 23), QPointF(70, 30.5))
+    painter.drawPoint(QPointF(70, 38.5))
+
+
 def _fog(painter, ink, phase):
     lines = ((34, 18, 50, 0.5), (48, 29, 42, 0.9), (26, 40, 62, 0.7), (52, 51, 38, 0.45))
     for i, (x, y, width, alpha) in enumerate(lines):
@@ -224,6 +229,7 @@ _PARTS = {
     'sleet': _sleet,
     'hail': _hail,
     'bolt': _bolt,
+    'warning': _warning,
     'fog': _fog,
     'wind': _wind,
     'gust': _gust,
@@ -263,4 +269,5 @@ _ICON_VIEWS = {
     'hail': (63, 49, 72),
     'lightning': (63, 47, 72),
     'lightning-rainy': (63, 52, 72),
+    'exceptional': (70, 29, 44),
 }

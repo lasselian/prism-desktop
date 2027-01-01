@@ -27,6 +27,7 @@
 - The **Logged In** sensor no longer goes to `logged-out` and straight back every time Prism reconnects, such as after sleep or a Home Assistant restart, which could set off automations.
 - In the new design, everything a tile draws now fills up when the dashboard opens and when you change pages: bars, the 24-hour line, the dial of a thermostat, and how bright a light is or how far a blind is open. Before, only the styles **Gauge** and **Perimeter** and the sun did. You can turn it off for a sensor with **Animate on open**, now also in the styles **Bar** and **24-hour line**.
 - In the new design, weather has the same icons on Windows, macOS and Linux. Before, Windows and macOS showed their own emoji. The icons on the weather card are now in the style of the picture on a large weather tile.
+- In the new design, exceptional weather has a yellow warning sign on the weather card and on a large weather tile.
 - In the new design on GNOME, a gauge no longer stays empty when you close the dashboard in its settings, open it again and go back to your tiles.
 
 ## 2.0.1

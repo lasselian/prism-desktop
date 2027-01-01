@@ -226,7 +226,7 @@ def test_every_kind_of_weather_has_its_own_sky(make):
         image = b.grab().toImage()
         pictures.add(bytes(image.constBits().asstring(image.sizeInBytes())))
     assert len(pictures) == len(SKIES)
-    assert set(_WEATHER_ICONS) - set(SKIES) == {'exceptional'}
+    assert set(_WEATHER_ICONS) == set(SKIES)
 
 
 @pytest.mark.parametrize("theme", ['dark', 'light'])
@@ -248,12 +248,11 @@ def test_weather_picture_is_on_an_ordinary_tile(make, theme):
         assert 100 < drawn < len(area) / 2, condition
 
 
-@pytest.mark.parametrize("condition", ['exceptional', 'unknown'])
-def test_weather_without_a_sky_keeps_its_icon(make, condition):
+def test_unknown_weather_keeps_its_icon(make):
     b = make(cfg('weather'))
     b.set_spans(2, 2)
-    b.set_weather_state({'state': condition, 'attributes': {}})
-    assert b.sky is None and b.value_label.text() == weather_icon(condition)
+    b.set_weather_state({'state': 'unknown', 'attributes': {}})
+    assert b.sky is None and b.value_label.text() == weather_icon('unknown')
 
 
 def sky_icon(condition, opacity=1.0):
@@ -268,7 +267,7 @@ def sky_icon(condition, opacity=1.0):
     return image
 
 
-@pytest.mark.parametrize("condition", [*SKIES, 'exceptional'])
+@pytest.mark.parametrize("condition", SKIES)
 def test_weather_card_icons_fit_and_fade_with_the_card(qapp, condition):
     load_mdi_font()
     icon = sky_icon(condition)
@@ -292,7 +291,7 @@ def test_falling_drops_leave_the_opacity_as_it_was(qapp):
 
 def test_every_weather_has_its_own_icon(qapp):
     load_mdi_font()
-    icons = [sky_icon(condition) for condition in (*SKIES, 'exceptional')]
+    icons = [sky_icon(condition) for condition in SKIES]
     assert all(a != b for i, a in enumerate(icons) for b in icons[:i])
     assert sky_icon('') == sky_icon('definitely-not-weather') == sky_icon('cloudy')
 
