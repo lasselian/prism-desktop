@@ -96,7 +96,10 @@ jobs:
       - name: Write the release notes
         run: |
           python3 .github/scripts/release_notes.py "$VERSION" > notes.md
-          [ -s dist/PrismDesktopSetup-arm64.exe ] || sed -i '/^| Windows (Arm64) |/d' notes.md
+          if [ ! -s dist/PrismDesktopSetup-arm64.exe ]; then
+            echo "::warning::PrismDesktopSetup-arm64.exe is missing; re-run the Arm64 job"
+            sed -i '/^| Windows (Arm64) |/d' notes.md
+          fi
 
       - name: Write SHA256SUMS
         working-directory: dist
