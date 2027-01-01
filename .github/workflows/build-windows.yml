@@ -1,8 +1,9 @@
 name: Build Windows Installer
 
 # Builds PrismDesktop.exe with PyInstaller (build_exe.py) and packs it into
-# PrismDesktopSetup.exe with Inno Setup (setup.iss). The GitHub Windows
-# runners ship with Inno Setup 6, so nothing has to be installed for it.
+# PrismDesktopSetup.exe (x64) or PrismDesktopSetup-arm64.exe with Inno Setup
+# (setup.iss). The GitHub Windows runners ship with Inno Setup 6, so nothing has
+# to be installed for it.
 
 on:
   # release.yml calls this on a version tag and publishes once every platform has built.
@@ -17,8 +18,21 @@ on:
 
 jobs:
   build-windows:
-    name: Build installer (x64)
-    runs-on: windows-2025
+    name: Build installer (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            setup: PrismDesktopSetup
+          - arch: arm64
+            runner: windows-11-arm
+            setup: PrismDesktopSetup-arm64
+            iscc-args: /DArm64
+    runs-on: ${{ matrix.runner }}
+    # A release goes on without the arm64 installer if its build fails or is cancelled.
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
     permissions:
       contents: read
     defaults:
@@ -35,7 +49,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
-          architecture: x64
+          architecture: ${{ matrix.arch }}
 
       # The installer's version comes from the app's own APP_VERSION, which
       # the auto-updater compares with the release tag. A tag that does not
@@ -57,14 +71,17 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Install Dependencies
+        timeout-minutes: ${{ matrix.arch == 'arm64' && 30 || 360 }}
         run: |
           python -m pip install --upgrade pip
           python -m pip install --prefer-binary --no-cache-dir -r requirements.txt pyinstaller
 
       - name: Build PrismDesktop.exe
+        timeout-minutes: ${{ matrix.arch == 'arm64' && 30 || 360 }}
         run: python build_exe.py
 
       - name: Build PrismDesktopSetup.exe
+        timeout-minutes: ${{ matrix.arch == 'arm64' && 10 || 360 }}
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) {
@@ -72,12 +89,12 @@ jobs:
             if (-not $found) { Write-Error "Inno Setup (ISCC.exe) not found on the runner"; exit 1 }
             $iscc = $found.Source
           }
-          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" setup.iss
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" ${{ matrix.iscc-args }} setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path installer/PrismDesktopSetup.exe)) {
-            Write-Error "installer/PrismDesktopSetup.exe was not produced"; exit 1
+          if (-not (Test-Path installer/${{ matrix.setup }}.exe)) {
+            Write-Error "installer/${{ matrix.setup }}.exe was not produced"; exit 1
           }
-          Get-Item installer/PrismDesktopSetup.exe | Format-List Name, Length
+          Get-Item installer/${{ matrix.setup }}.exe | Format-List Name, Length
 
       # Replays the in-app update: a stand-in PrismDesktop.exe starts the
       # installer exactly like services/auto_updater.py (_apply_windows) and,
@@ -87,7 +104,7 @@ jobs:
       - name: In-app update test
         timeout-minutes: 10
         run: |
-          $inst = (Resolve-Path installer/PrismDesktopSetup.exe).Path
+          $inst = (Resolve-Path installer/${{ matrix.setup }}.exe).Path
           $appDir = Join-Path $env:LOCALAPPDATA 'Programs\Prism Desktop'
           $tmp = $env:RUNNER_TEMP
 
@@ -144,6 +161,6 @@ jobs:
       - name: Upload Artifact to GitHub Actions Run
         uses: actions/upload-artifact@v7
         with:
-          name: PrismDesktop-Windows-x64
-          path: installer/PrismDesktopSetup.exe
+          name: PrismDesktop-Windows-${{ matrix.arch }}
+          path: installer/${{ matrix.setup }}.exe
           if-no-files-found: error

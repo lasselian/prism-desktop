@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Windows on Arm
+
+- Prism has its own installer for Windows PCs with an Arm processor: `PrismDesktopSetup-arm64.exe`. If you already use Prism on such a PC, run it once to switch. Later updates then stay with the Arm version.
+
 ### Fixes
 
 - Shutting down the PC or putting it to sleep now sets the **Logged In** sensor to `logged-out` in Home Assistant, and waking it sets it back to `logged-in`. Before, only a command sent from Home Assistant did, so the PC showed as logged in while it was off. This needs systemd-logind or elogind on Linux.

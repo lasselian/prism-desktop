@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from pathlib import Path
 
@@ -38,7 +39,8 @@ _update_in_progress = False
 def _platform_asset_name() -> str | None:
     """Return the expected GitHub release asset filename for this platform/arch."""
     if sys.platform == "win32":
-        return "PrismDesktopSetup.exe"
+        # What this build is for, not the PC: the x64 build also runs on Arm64 PCs.
+        return "PrismDesktopSetup-arm64.exe" if sysconfig.get_platform() == "win-arm64" else "PrismDesktopSetup.exe"
     if sys.platform.startswith("linux"):
         machine = platform.machine().lower()
         arch = "aarch64" if machine in ("aarch64", "arm64") else "x86_64"

@@ -75,6 +75,18 @@ def release(http_stub, monkeypatch):
 def test_platform_asset_name(monkeypatch, platform_name, machine, expected):
     monkeypatch.setattr(au.sys, "platform", platform_name)
     monkeypatch.setattr(au.platform, "machine", lambda: machine)
+    monkeypatch.setattr(au.sysconfig, "get_platform", lambda: "win-amd64")
+    assert au._platform_asset_name() == expected
+
+
+@pytest.mark.parametrize(
+    "build,expected",
+    [("win-amd64", "PrismDesktopSetup.exe"), ("win-arm64", "PrismDesktopSetup-arm64.exe")],
+)
+def test_windows_asset_matches_the_build(monkeypatch, build, expected):
+    monkeypatch.setattr(au.sys, "platform", "win32")
+    monkeypatch.setattr(au.platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(au.sysconfig, "get_platform", lambda: build)
     assert au._platform_asset_name() == expected
 
 
