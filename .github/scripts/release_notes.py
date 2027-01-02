@@ -32,6 +32,7 @@ INSTALL = """---
 | Platform | File |
 |---|---|
 | Windows | `PrismDesktopSetup.exe` |
+| Windows (Arm64) | `PrismDesktopSetup-arm64.exe` |
 | Linux | `PrismDesktop-x86_64.AppImage` |
 | macOS (Apple Silicon) | `PrismDesktop-macOS-arm64.dmg` |
 | macOS (Intel) | `PrismDesktop-macOS-x86_64.dmg` |

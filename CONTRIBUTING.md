@@ -76,9 +76,10 @@ a file in `translations/`.
 
 The Release workflow does the rest: it builds every platform, then publishes
 the release as "Prism Desktop v1.8.3" with the notes, every installer and
-`SHA256SUMS`. If a build fails, nothing is published; fix it and re-run the
-failed jobs. To check the whole pipeline without publishing, run the Release
-workflow by hand (Actions > Release > Run workflow) with the version.
+`SHA256SUMS`. If a build fails, nothing is published (only Windows Arm64 may be
+missing); fix it and re-run the failed jobs. To check the whole pipeline
+without publishing, run the Release workflow by hand (Actions > Release > Run
+workflow) with the version.
 
 ## Reporting bugs
 

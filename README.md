@@ -165,7 +165,7 @@ Get the file for your system from the [latest release](https://github.com/lassel
 
 ### Windows
 
-Run `PrismDesktopSetup.exe`. It can also start Prism together with Windows.
+Run `PrismDesktopSetup.exe`, or `PrismDesktopSetup-arm64.exe` if your PC has an Arm processor (Windows on Arm). It can also start Prism together with Windows.
 
 ### Linux
 

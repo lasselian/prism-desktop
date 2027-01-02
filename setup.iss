@@ -20,7 +20,12 @@ DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=installer
+#ifdef Arm64
+OutputBaseFilename=PrismDesktopSetup-arm64
+ArchitecturesAllowed=arm64
+#else
 OutputBaseFilename=PrismDesktopSetup
+#endif
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern

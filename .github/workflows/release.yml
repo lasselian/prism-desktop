@@ -7,6 +7,7 @@ name: Release
 #
 # One job owns the release, after all three builds have passed:
 # - If any build fails, no release is created. Fix it and re-run the failed jobs.
+#   Windows Arm64 is the exception: the release goes out without its installer.
 # - The release is created as a draft and published last, so "latest" never
 #   points at a release that is still missing files.
 # - A tag with no matching section in CHANGELOG.md fails the release.
@@ -46,6 +47,11 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [windows, linux, macos]
+    # A cancelled Arm64 build counts as a cancelled Windows build. A missing x64
+    # installer is caught below.
+    if: >-
+      ${{ !cancelled() && needs.windows.result != 'failure'
+      && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -88,7 +94,12 @@ jobs:
           ls -l dist
 
       - name: Write the release notes
-        run: python3 .github/scripts/release_notes.py "$VERSION" > notes.md
+        run: |
+          python3 .github/scripts/release_notes.py "$VERSION" > notes.md
+          if [ ! -s dist/PrismDesktopSetup-arm64.exe ]; then
+            echo "::warning::PrismDesktopSetup-arm64.exe is missing; re-run the Arm64 job"
+            sed -i '/^| Windows (Arm64) |/d' notes.md
+          fi
 
       - name: Write SHA256SUMS
         working-directory: dist
